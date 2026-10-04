@@ -1,0 +1,912 @@
+; ReDesktop Inno Setup Script
+; 便利アプリシリーズ
+
+#define MyAppName "ReDesktop"
+#define MyAppVersion "1.17"
+#define MyAppPublisher "便利アプリシリーズ"
+#define MyAppExeName "ReDesktop.exe"
+#define MyLegacyAppExeName "Resume.exe"
+#define MyAppDescription "PCの終了時に画面配置を記録し、次回起動時にそのまま差し出すデスクトップ常駐アプリ"
+
+[Setup]
+AppId={{2C6E4C4E-6F2D-4B7A-9F0E-5A3D8C7B2E11}}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppComments={#MyAppDescription}
+DefaultDirName=C:\MyApps\{#MyAppName}
+UsePreviousAppDir=no
+DefaultGroupName={#MyAppName}
+OutputDir=..\builds
+OutputBaseFilename=ReDesktop_v{#MyAppVersion}_setup
+SetupIconFile=app.ico
+Uninstallable=yes
+AppReadmeFile={app}\ご利用にあたって.txt
+Compression=lzma
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=admin
+UsedUserAreasWarning=no
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+DisableWelcomePage=yes
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DisableFinishedPage=yes
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} Setup
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
+VersionInfoTextVersion={#MyAppVersion}
+#ifdef SIGN
+SignTool=ArtifactSign
+SignedUninstaller=yes
+#endif
+
+[Languages]
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "デスクトップにショートカットを作成"; GroupDescription: "追加タスク:"; Flags: unchecked
+
+[Files]
+Source: "publish\*"; Excludes: "*.pdb"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "ご利用にあたって.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: ".redesktop-installation"; DestDir: "{app}"; Flags: ignoreversion
+Source: "RefreshTray.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "RefreshTray.ps1"; Flags: dontcopy
+
+[Dirs]
+; 保存データ・ログはアプリホルダー内のdataへ書き込む（StartFormと同じ）。
+Name: "{app}\data"; Permissions: users-modify
+Name: "{app}\data\logs"
+
+[Registry]
+Root: HKCU; Subkey: "Software\MediaHouse\ReDesktop"; ValueType: string; ValueName: "CurrentInstallPath"; ValueData: "{app}"; Flags: uninsdeletekey
+
+[InstallDelete]
+; 旧実行ファイル名を更新時に残さない。
+Type: files; Name: "{app}\{#MyLegacyAppExeName}"
+
+[UninstallDelete]
+; アプリホルダーを丸ごと削除する。
+Type: filesandordirs; Name: "{app}"
+; 保存データは {app}\data にあり上で消える。旧版(v1.17以前)の保存先（%AppData%）が残っていれば削除する。
+Type: filesandordirs; Name: "{userappdata}\ReDesktop"
+
+[Icons]
+Name: "{commonprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{commondesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--installed"; Description: "ReDesktopを起動する"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  UNINSTALL_REG_KEY_CURRENT =
+    'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{2C6E4C4E-6F2D-4B7A-9F0E-5A3D8C7B2E11}}_is1';
+  UNINSTALL_REG_KEY_STANDARD =
+    'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{2C6E4C4E-6F2D-4B7A-9F0E-5A3D8C7B2E11}_is1';
+  TRACKING_REG_KEY = 'Software\MediaHouse\ReDesktop';
+  INSTALL_MARKER_FILE = '.redesktop-installation';
+  INSTALL_MARKER_ID = '2C6E4C4E-6F2D-4B7A-9F0E-5A3D8C7B2E11';
+  COLOR_GREEN = $00008200;
+  COLOR_RED = $004040FF;
+  COLOR_DESC = $00808080;
+  COLOR_DESC_DISABLED = $00C0C0C0;
+
+var
+  ModePage: TWizardPage;
+  LblAppStatus: TLabel;
+  RadioFresh: TNewRadioButton;
+  RadioUpdate: TNewRadioButton;
+  RadioUninstall: TNewRadioButton;
+  LblDescFresh: TLabel;
+  LblDescUpdate: TLabel;
+  LblDescUninstall: TLabel;
+  ChkResetData: TNewCheckBox;
+  FoundPaths: TArrayOfString;
+  InstalledPath: String;
+  InstalledVersion: String;
+  UninstallCommand: String;
+  SelectedAction: String;
+  DataBackupRoot: String;
+  DataBackupReady: Boolean;
+  UninstallerDirectory: String;
+  UninstallerDirectoryVerified: Boolean;
+
+function NormalizeDirectory(Path: String): String;
+begin
+  Result := Path;
+  while (Length(Result) > 3) and
+        ((Result[Length(Result)] = '\') or (Result[Length(Result)] = '/')) do
+    Delete(Result, Length(Result), 1);
+end;
+
+function IsSamePath(Path1, Path2: String): Boolean;
+begin
+  Result := CompareText(NormalizeDirectory(Path1), NormalizeDirectory(Path2)) = 0;
+end;
+
+function IsSafeReDesktopDirectory(Path: String): Boolean;
+var
+  NormalizedPath: String;
+  MarkerText: AnsiString;
+begin
+  NormalizedPath := NormalizeDirectory(Path);
+  MarkerText := '';
+  if FileExists(AddBackslash(NormalizedPath) + INSTALL_MARKER_FILE) then
+    LoadStringFromFile(
+      AddBackslash(NormalizedPath) + INSTALL_MARKER_FILE,
+      MarkerText);
+
+  Result :=
+    (Length(NormalizedPath) > 3) and
+    (not IsSamePath(NormalizedPath, ExpandConstant('{sd}\MyApps'))) and
+    (not IsSamePath(NormalizedPath, ExpandConstant('{autopf}'))) and
+    ((CompareText(Trim(MarkerText), INSTALL_MARKER_ID) = 0) or
+     FileExists(AddBackslash(NormalizedPath) + '{#MyAppExeName}') or
+     FileExists(AddBackslash(NormalizedPath) + '{#MyLegacyAppExeName}') or
+     (CompareText(ExtractFileName(NormalizedPath), '{#MyAppName}') = 0));
+end;
+
+procedure AddFoundPath(Path: String);
+var
+  I: Integer;
+  NormalizedPath: String;
+begin
+  NormalizedPath := NormalizeDirectory(Path);
+  if not IsSafeReDesktopDirectory(NormalizedPath) then
+    Exit;
+
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+    if IsSamePath(FoundPaths[I], NormalizedPath) then
+      Exit;
+
+  SetArrayLength(FoundPaths, GetArrayLength(FoundPaths) + 1);
+  FoundPaths[GetArrayLength(FoundPaths) - 1] := NormalizedPath;
+end;
+
+function QueryInstallRecord(RootKey: Integer; RegKey: String): Boolean;
+var
+  Path, VersionValue, CommandValue: String;
+begin
+  Result := False;
+  if RegQueryStringValue(RootKey, RegKey, 'InstallLocation', Path) then
+  begin
+    AddFoundPath(Path);
+    if IsSafeReDesktopDirectory(Path) then
+    begin
+      if InstalledPath = '' then
+        InstalledPath := NormalizeDirectory(Path);
+      if (InstalledVersion = '') and
+         RegQueryStringValue(RootKey, RegKey, 'DisplayVersion', VersionValue) then
+        InstalledVersion := VersionValue;
+      if (UninstallCommand = '') and
+         RegQueryStringValue(RootKey, RegKey, 'UninstallString', CommandValue) then
+        UninstallCommand := CommandValue;
+      Result := True;
+    end;
+  end;
+end;
+
+procedure QueryTrackedLocations;
+var
+  SeparatorPosition: Integer;
+  CurrentPath, KnownPaths, KnownPath: String;
+begin
+  if RegQueryStringValue(HKCU, TRACKING_REG_KEY, 'CurrentInstallPath', CurrentPath) then
+  begin
+    AddFoundPath(CurrentPath);
+    if IsSafeReDesktopDirectory(CurrentPath) then
+      InstalledPath := NormalizeDirectory(CurrentPath);
+  end;
+
+  if RegQueryMultiStringValue(HKCU, TRACKING_REG_KEY, 'KnownInstallPaths', KnownPaths) then
+  begin
+    while KnownPaths <> '' do
+    begin
+      SeparatorPosition := Pos(#0, KnownPaths);
+      if SeparatorPosition = 0 then
+      begin
+        KnownPath := KnownPaths;
+        KnownPaths := '';
+      end
+      else
+      begin
+        KnownPath := Copy(KnownPaths, 1, SeparatorPosition - 1);
+        Delete(KnownPaths, 1, SeparatorPosition);
+      end;
+
+      if KnownPath <> '' then
+        AddFoundPath(KnownPath);
+    end;
+  end;
+end;
+
+procedure ScanMyApps(Path: String; Depth: Integer);
+var
+  FindRec: TFindRec;
+  ChildPath: String;
+begin
+  if (Depth < 0) or (not DirExists(Path)) then
+    Exit;
+
+  AddFoundPath(Path);
+  if IsSafeReDesktopDirectory(Path) then
+    Exit;
+
+  if FindFirst(AddBackslash(Path) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+           (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          ChildPath := AddBackslash(Path) + FindRec.Name;
+          ScanMyApps(ChildPath, Depth - 1);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+procedure DetectInstallations;
+var
+  I: Integer;
+  VersionValue: String;
+begin
+  SetArrayLength(FoundPaths, 0);
+  InstalledPath := '';
+  InstalledVersion := '';
+  UninstallCommand := '';
+
+  QueryTrackedLocations;
+  QueryInstallRecord(HKLM, UNINSTALL_REG_KEY_CURRENT);
+  QueryInstallRecord(HKCU, UNINSTALL_REG_KEY_CURRENT);
+  QueryInstallRecord(HKLM, UNINSTALL_REG_KEY_STANDARD);
+  QueryInstallRecord(HKCU, UNINSTALL_REG_KEY_STANDARD);
+
+  AddFoundPath('C:\MyApps\{#MyAppName}');
+  AddFoundPath(ExpandConstant('{autopf}\{#MyAppName}'));
+  AddFoundPath(ExpandConstant('{localappdata}\Programs\{#MyAppName}'));
+  ScanMyApps('C:\MyApps', 4);
+
+  if (InstalledPath = '') and (GetArrayLength(FoundPaths) > 0) then
+    InstalledPath := FoundPaths[0];
+
+  if InstalledVersion = '' then
+  begin
+    for I := 0 to GetArrayLength(FoundPaths) - 1 do
+      if GetVersionNumbersString(
+           AddBackslash(FoundPaths[I]) + '{#MyAppExeName}', VersionValue) or
+         GetVersionNumbersString(
+           AddBackslash(FoundPaths[I]) + '{#MyLegacyAppExeName}', VersionValue) then
+      begin
+        InstalledVersion := VersionValue;
+        Break;
+      end;
+  end;
+
+  if InstalledVersion = '' then
+    InstalledVersion := '(不明)';
+end;
+
+function IsProcessRunning(FileName: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  if Exec(
+       ExpandConstant('{cmd}'),
+       '/C tasklist /FI "IMAGENAME eq ' + FileName +
+       '" /NH 2>nul | find /I "' + FileName + '" >nul',
+       '',
+       SW_HIDE,
+       ewWaitUntilTerminated,
+       ResultCode) then
+    Result := ResultCode = 0;
+end;
+
+procedure RefreshTrayIconsFromPath(ScriptPath: String);
+var
+  ResultCode: Integer;
+begin
+  if not FileExists(ScriptPath) then
+    Exit;
+
+  Exec('powershell', '-ExecutionPolicy Bypass -File "' + ScriptPath + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+procedure RefreshTrayIconsBeforeWizard;
+begin
+  { InitializeSetupから呼ばれるため、未確定のインストール先は参照しない。 }
+  RefreshTrayIconsFromPath(ExpandConstant('{tmp}\RefreshTray.ps1'));
+end;
+
+procedure RefreshTrayIconsFromInstalledApp;
+var
+  ScriptPath: String;
+begin
+  ScriptPath := ExpandConstant('{tmp}\RefreshTray.ps1');
+  if not FileExists(ScriptPath) then
+    ScriptPath := ExpandConstant('{app}\RefreshTray.ps1');
+  RefreshTrayIconsFromPath(ScriptPath);
+end;
+
+procedure KillProcessByName(FileName: String);
+var
+  ResultCode, I: Integer;
+begin
+  if not IsProcessRunning(FileName) then
+    Exit;
+
+  Exec(
+    'taskkill.exe',
+    '/F /IM "' + FileName + '"',
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode);
+
+  for I := 1 to 5 do
+  begin
+    Sleep(400);
+    if not IsProcessRunning(FileName) then
+      Exit;
+  end;
+end;
+
+procedure KillAppBeforeWizard;
+begin
+  KillProcessByName('{#MyAppExeName}');
+  KillProcessByName('{#MyLegacyAppExeName}');
+  RefreshTrayIconsBeforeWizard;
+end;
+
+procedure KillAppFromUninstaller;
+begin
+  KillProcessByName('{#MyAppExeName}');
+  KillProcessByName('{#MyLegacyAppExeName}');
+  RefreshTrayIconsFromInstalledApp;
+end;
+
+procedure DeleteLegacyAppData;
+var
+  LegacyPath: String;
+begin
+  { 旧版(v1.17以前)の保存先。現在の保存データはappフォルダ内のdataにあり
+    DeleteDetectedDirectoriesで消えるが、旧版の残りはこちらで削除する。 }
+  LegacyPath := ExpandConstant('{userappdata}\{#MyAppName}');
+  if DirExists(LegacyPath) then
+    DelTree(LegacyPath, True, True, True);
+end;
+
+procedure DeleteDetectedDirectories;
+var
+  I: Integer;
+begin
+  // FoundPathsへ追加した時点でReDesktop本人確認済み。
+  // 既存uninstaller実行後は確認用exe自体が消えるため、ここでは再判定しない。
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+    DelTree(FoundPaths[I], True, True, True);
+end;
+
+procedure DeleteDetectedDirectoriesExceptCurrentApp;
+var
+  I: Integer;
+begin
+  // 実行中のunins000.exeがある{app}はInno Setup標準処理へ任せ、
+  // 移動前の残存先や重複配置だけをここで追跡削除する。
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+    if not IsSamePath(FoundPaths[I], ExpandConstant('{app}')) then
+      DelTree(FoundPaths[I], True, True, True);
+end;
+
+function CopyDirectoryTree(SourceDir, DestinationDir: String): Boolean;
+var
+  FindRec: TFindRec;
+  SourcePath, DestinationPath: String;
+begin
+  Result := True;
+  if not DirExists(SourceDir) then
+    Exit;
+
+  if not ForceDirectories(DestinationDir) then
+  begin
+    Result := False;
+    Exit;
+  end;
+
+  if FindFirst(AddBackslash(SourceDir) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          SourcePath := AddBackslash(SourceDir) + FindRec.Name;
+          DestinationPath := AddBackslash(DestinationDir) + FindRec.Name;
+          if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          begin
+            if not CopyDirectoryTree(SourcePath, DestinationPath) then
+              Result := False;
+          end
+          else if not CopyFile(SourcePath, DestinationPath, False) then
+            Result := False;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+function BackupDetectedData: Boolean;
+var
+  I, RecoveredIndex: Integer;
+  SourceData, SourceLogs, DestinationData, LegacyPath: String;
+begin
+  { 保存データ(state.json / snapshot.json / settings.json / ログ等)は
+    appフォルダ内のdataにある（StartFormと同じ方式）。更新インストールでは
+    検出したappフォルダを丸ごと削除するため、先にdataを一時退避し、
+    インストール後にRestorePreservedDataで戻す。
+    旧版はログをappフォルダ直下のlogsへ出していたため、それもdata\logsとして退避する。 }
+  Result := True;
+  DataBackupReady := False;
+  DataBackupRoot := ExpandConstant('{tmp}\ReDesktopDataBackup');
+  DelTree(DataBackupRoot, True, True, True);
+  RecoveredIndex := 0;
+
+  if (InstalledPath = '') and (GetArrayLength(FoundPaths) > 0) then
+    InstalledPath := FoundPaths[0];
+
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+  begin
+    if IsSamePath(FoundPaths[I], InstalledPath) then
+      DestinationData := AddBackslash(DataBackupRoot) + 'primary'
+    else
+    begin
+      RecoveredIndex := RecoveredIndex + 1;
+      DestinationData := AddBackslash(DataBackupRoot) +
+        'recovered\install_' + IntToStr(RecoveredIndex);
+    end;
+
+    SourceData := AddBackslash(FoundPaths[I]) + 'data';
+    if DirExists(SourceData) then
+      if not CopyDirectoryTree(SourceData, DestinationData) then
+        Result := False;
+
+    SourceLogs := AddBackslash(FoundPaths[I]) + 'logs';
+    if DirExists(SourceLogs) then
+      if not CopyDirectoryTree(SourceLogs, AddBackslash(DestinationData) + 'logs') then
+        Result := False;
+  end;
+
+  { 旧版の保存先(%AppData%\ReDesktop)は更新時には削除しない（初回起動時にアプリが
+    dataへ移す）。万一失われた場合の保険として退避だけしておく。 }
+  LegacyPath := ExpandConstant('{userappdata}\{#MyAppName}');
+  if DirExists(LegacyPath) then
+    if not CopyDirectoryTree(LegacyPath, AddBackslash(DataBackupRoot) + 'appdata') then
+      Result := False;
+
+  DataBackupReady := Result;
+end;
+
+procedure RestorePreservedData;
+var
+  AppDataPath: String;
+begin
+  if not DataBackupReady then
+    Exit;
+
+  AppDataPath := ExpandConstant('{app}\data');
+  if not CopyDirectoryTree(
+       AddBackslash(DataBackupRoot) + 'primary',
+       AppDataPath) then
+    MsgBox('保存データの復元に失敗したファイルがあります。', mbError, MB_OK);
+
+  if not CopyDirectoryTree(
+       AddBackslash(DataBackupRoot) + 'recovered',
+       AddBackslash(AppDataPath) + 'legacy_backup\recovered_installations') then
+    MsgBox('別のインストール場所にあった保存データの退避に失敗したファイルがあります。', mbError, MB_OK);
+
+  if not DirExists(ExpandConstant('{userappdata}\{#MyAppName}')) then
+    CopyDirectoryTree(
+      AddBackslash(DataBackupRoot) + 'appdata',
+      ExpandConstant('{userappdata}\{#MyAppName}'));
+
+  DataBackupReady := False;
+end;
+
+procedure DeleteInstallRegistrationsAndShortcuts;
+begin
+  RegDeleteKeyIncludingSubkeys(HKLM, UNINSTALL_REG_KEY_CURRENT);
+  RegDeleteKeyIncludingSubkeys(HKCU, UNINSTALL_REG_KEY_CURRENT);
+  RegDeleteKeyIncludingSubkeys(HKLM, UNINSTALL_REG_KEY_STANDARD);
+  RegDeleteKeyIncludingSubkeys(HKCU, UNINSTALL_REG_KEY_STANDARD);
+  RegDeleteKeyIncludingSubkeys(HKCU, TRACKING_REG_KEY);
+
+  DeleteFile(ExpandConstant('{commonprograms}\{#MyAppName}.lnk'));
+  DeleteFile(ExpandConstant('{commonprograms}\{#MyAppName} をアンインストール.lnk'));
+  DeleteFile(ExpandConstant('{commondesktop}\{#MyAppName}.lnk'));
+  DeleteFile(ExpandConstant('{userprograms}\{#MyAppName}.lnk'));
+  DeleteFile(ExpandConstant('{userprograms}\{#MyAppName} をアンインストール.lnk'));
+  DeleteFile(ExpandConstant('{userdesktop}\{#MyAppName}.lnk'));
+
+  { スタートアップフォルダの自動起動ショートカット（AppSettings.ApplyAutoStartが作成） }
+  DeleteFile(ExpandConstant('{userstartup}\{#MyAppName}.lnk'));
+end;
+
+function CleanAllDetectedInstallations(PreserveData: Boolean): Boolean;
+begin
+  Result := False;
+
+  if PreserveData and (not BackupDetectedData) then
+  begin
+    MsgBox(
+      '保存データを安全に退避できなかったため、更新を中止しました。',
+      mbError,
+      MB_OK);
+    Exit;
+  end;
+
+  { カスタム操作ページのNextButtonClick中はインストール先が未確定。 }
+  KillAppBeforeWizard;
+  DeleteDetectedDirectories;
+  if not PreserveData then
+    DeleteLegacyAppData;
+  DeleteInstallRegistrationsAndShortcuts;
+  WizardForm.DirEdit.Text := 'C:\MyApps\{#MyAppName}';
+  Result := True;
+end;
+
+function CleanAllDetectedInstallationsFromUninstaller(): Boolean;
+begin
+  { setup.exe側と同じ追跡削除。実行中のunins000.exe自体は、
+    Inno Setup標準処理と[UninstallDelete]が終了時に削除する。 }
+  KillAppFromUninstaller;
+  DeleteDetectedDirectoriesExceptCurrentApp;
+  DeleteInstallRegistrationsAndShortcuts;
+  Result := True;
+end;
+
+procedure ScheduleUninstallerDirectoryRemoval;
+var
+  ResultCode: Integer;
+begin
+  if not UninstallerDirectoryVerified then
+    Exit;
+
+  { unins000.exe終了後に、本人確認済みの実行フォルダーを削除する。
+    フォルダー移動時はInno Setup内部のアプリパスが旧値のままになるため必要。 }
+  Exec(
+    ExpandConstant('{cmd}'),
+    '/C ping 127.0.0.1 -n 3 >nul & rmdir /S /Q "' +
+      UninstallerDirectory + '"',
+    '',
+    SW_HIDE,
+    ewNoWait,
+    ResultCode);
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  UninstallerDirectory :=
+    NormalizeDirectory(ExtractFileDir(ExpandConstant('{uninstallexe}')));
+  UninstallerDirectoryVerified :=
+    IsSafeReDesktopDirectory(UninstallerDirectory);
+  DetectInstallations;
+  Result := True;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    CleanAllDetectedInstallationsFromUninstaller
+  else if CurUninstallStep = usDone then
+    ScheduleUninstallerDirectoryRemoval;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+  SelectedAction := '';
+  DataBackupReady := False;
+
+  if IsProcessRunning('{#MyAppExeName}') or
+     IsProcessRunning('{#MyLegacyAppExeName}') then
+  begin
+    if MsgBox(
+         'ReDesktop が実行中です。終了してセットアップを続けますか？',
+         mbConfirmation,
+         MB_OKCANCEL) = IDOK then
+      KillAppBeforeWizard
+    else
+      Result := False;
+  end;
+end;
+
+procedure UpdateResetDataEnabled;
+begin
+  ChkResetData.Enabled := RadioUpdate.Checked and RadioUpdate.Enabled;
+  if ChkResetData.Enabled then
+    ChkResetData.Font.Color := COLOR_DESC
+  else
+    ChkResetData.Font.Color := COLOR_DESC_DISABLED;
+end;
+
+procedure ModeRadioClicked(Sender: TObject);
+begin
+  UpdateResetDataEnabled;
+end;
+
+procedure InitializeWizard;
+var
+  PageWidth, Y: Integer;
+  Bevel: TBevel;
+  TitleLabel: TLabel;
+  RuntimeLabel: TLabel;
+  CountText: String;
+begin
+  DetectInstallations;
+
+  WizardForm.Caption := '{#MyAppName} バージョン {#MyAppVersion} セットアップ';
+  ModePage := CreateCustomPage(
+    wpWelcome,
+    '{#MyAppName} セットアップ',
+    'お使いの環境を確認し、操作を選択してください。');
+
+  PageWidth := ModePage.SurfaceWidth;
+  Y := 8;
+
+  TitleLabel := TLabel.Create(WizardForm);
+  TitleLabel.Parent := ModePage.Surface;
+  TitleLabel.Caption := '環境チェック結果';
+  TitleLabel.Font.Size := 10;
+  TitleLabel.Font.Style := [fsBold];
+  TitleLabel.Left := 0;
+  TitleLabel.Top := Y;
+  TitleLabel.Width := PageWidth;
+  Y := Y + 28;
+
+  RuntimeLabel := TLabel.Create(WizardForm);
+  RuntimeLabel.Parent := ModePage.Surface;
+  RuntimeLabel.Caption := '.NET Desktop Runtime：追加インストール不要（アプリ本体に内蔵）';
+  RuntimeLabel.Font.Color := COLOR_GREEN;
+  RuntimeLabel.Left := 12;
+  RuntimeLabel.Top := Y;
+  RuntimeLabel.Width := PageWidth - 12;
+  Y := Y + 22;
+
+  LblAppStatus := TLabel.Create(WizardForm);
+  LblAppStatus.Parent := ModePage.Surface;
+  LblAppStatus.Left := 12;
+  LblAppStatus.Top := Y;
+  LblAppStatus.Width := PageWidth - 12;
+
+  if GetArrayLength(FoundPaths) > 0 then
+  begin
+    if GetArrayLength(FoundPaths) = 1 then
+      CountText := ''
+    else
+      CountText := '（' + IntToStr(GetArrayLength(FoundPaths)) + 'か所検出）';
+    LblAppStatus.Caption :=
+      'ReDesktop v' + InstalledVersion + '：検出済み ' + CountText;
+    LblAppStatus.Font.Color := COLOR_GREEN;
+  end
+  else
+  begin
+    LblAppStatus.Caption := 'ReDesktop：未インストール';
+    LblAppStatus.Font.Color := COLOR_RED;
+  end;
+  Y := Y + 30;
+
+  Bevel := TBevel.Create(WizardForm);
+  Bevel.Parent := ModePage.Surface;
+  Bevel.Shape := bsTopLine;
+  Bevel.Left := 0;
+  Bevel.Top := Y;
+  Bevel.Width := PageWidth;
+  Bevel.Height := 2;
+  Y := Y + 12;
+
+  RadioFresh := TNewRadioButton.Create(WizardForm);
+  RadioFresh.Parent := ModePage.Surface;
+  RadioFresh.Caption := '新規インストール（既存を削除して新規）';
+  RadioFresh.Font.Style := [fsBold];
+  RadioFresh.Left := 0;
+  RadioFresh.Top := Y;
+  RadioFresh.Width := PageWidth;
+  RadioFresh.Height := 20;
+  RadioFresh.OnClick := @ModeRadioClicked;
+  Y := Y + 20;
+
+  LblDescFresh := TLabel.Create(WizardForm);
+  LblDescFresh.Parent := ModePage.Surface;
+  LblDescFresh.Caption :=
+    '既存のReDesktopフォルダーと保存データを確認後に全削除し、初期状態でインストールします。';
+  LblDescFresh.Left := 20;
+  LblDescFresh.Top := Y;
+  LblDescFresh.Width := PageWidth - 20;
+  LblDescFresh.Font.Color := COLOR_DESC;
+  Y := Y + 30;
+
+  RadioUpdate := TNewRadioButton.Create(WizardForm);
+  RadioUpdate.Parent := ModePage.Surface;
+  RadioUpdate.Caption := '更新インストール（情報を引き継いで更新）';
+  RadioUpdate.Font.Style := [fsBold];
+  RadioUpdate.Left := 0;
+  RadioUpdate.Top := Y;
+  RadioUpdate.Width := PageWidth;
+  RadioUpdate.Height := 20;
+  RadioUpdate.OnClick := @ModeRadioClicked;
+  Y := Y + 20;
+
+  LblDescUpdate := TLabel.Create(WizardForm);
+  LblDescUpdate.Parent := ModePage.Surface;
+  LblDescUpdate.Caption :=
+    'アプリ本体を上書きし、保存された画面配置・設定はそのまま引き継ぎます。';
+  LblDescUpdate.Left := 20;
+  LblDescUpdate.Top := Y;
+  LblDescUpdate.Width := PageWidth - 20;
+  LblDescUpdate.Font.Color := COLOR_DESC;
+  Y := Y + 20;
+
+  ChkResetData := TNewCheckBox.Create(WizardForm);
+  ChkResetData.Parent := ModePage.Surface;
+  ChkResetData.Caption := '保存データを削除し、初期状態に戻して更新する';
+  ChkResetData.Left := 40;
+  ChkResetData.Top := Y;
+  ChkResetData.Width := PageWidth - 40;
+  ChkResetData.Height := 20;
+  Y := Y + 30;
+
+  RadioUninstall := TNewRadioButton.Create(WizardForm);
+  RadioUninstall.Parent := ModePage.Surface;
+  RadioUninstall.Caption := 'アンインストール';
+  RadioUninstall.Font.Style := [fsBold];
+  RadioUninstall.Left := 0;
+  RadioUninstall.Top := Y;
+  RadioUninstall.Width := PageWidth;
+  RadioUninstall.Height := 20;
+  RadioUninstall.OnClick := @ModeRadioClicked;
+  Y := Y + 20;
+
+  LblDescUninstall := TLabel.Create(WizardForm);
+  LblDescUninstall.Parent := ModePage.Surface;
+  LblDescUninstall.Caption :=
+    '検出したReDesktopのインストールフォルダーを、保存データを含めて全削除します。';
+  LblDescUninstall.Left := 20;
+  LblDescUninstall.Top := Y;
+  LblDescUninstall.Width := PageWidth - 20;
+  LblDescUninstall.Font.Color := COLOR_DESC;
+
+  RadioUpdate.Enabled := GetArrayLength(FoundPaths) > 0;
+  RadioUninstall.Enabled := GetArrayLength(FoundPaths) > 0;
+
+  if RadioUpdate.Enabled then
+    RadioUpdate.Checked := True
+  else
+    RadioFresh.Checked := True;
+
+  if not RadioUpdate.Enabled then
+    LblDescUpdate.Font.Color := COLOR_DESC_DISABLED;
+  if not RadioUninstall.Enabled then
+    LblDescUninstall.Font.Color := COLOR_DESC_DISABLED;
+
+  UpdateResetDataEnabled;
+  WizardForm.NextButton.Caption := '実行';
+  WizardForm.BackButton.Visible := False;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = ModePage.ID then
+  begin
+    WizardForm.NextButton.Caption := '実行';
+    WizardForm.BackButton.Visible := False;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID <> ModePage.ID then
+    Exit;
+
+  if RadioFresh.Checked then
+    SelectedAction := 'fresh'
+  else if RadioUpdate.Checked then
+    SelectedAction := 'update'
+  else if RadioUninstall.Checked then
+    SelectedAction := 'uninstall'
+  else
+  begin
+    MsgBox('操作を選択してください。', mbInformation, MB_OK);
+    Result := False;
+    Exit;
+  end;
+
+  if SelectedAction = 'uninstall' then
+  begin
+    if MsgBox(
+         '検出したReDesktopフォルダーを、保存データを含めて全削除します。' +
+         Chr(13) + Chr(10) + 'よろしいですか？',
+         mbConfirmation,
+         MB_OKCANCEL) <> IDOK then
+    begin
+      Result := False;
+      Exit;
+    end;
+
+    if not CleanAllDetectedInstallations(False) then
+    begin
+      Result := False;
+      Exit;
+    end;
+    MsgBox('ReDesktopを削除しました。', mbInformation, MB_OK);
+    WizardForm.Tag := 1;
+    WizardForm.Close;
+    Result := False;
+    Exit;
+  end;
+
+  if SelectedAction = 'fresh' then
+  begin
+    if GetArrayLength(FoundPaths) > 0 then
+      if MsgBox(
+           '既存のReDesktopフォルダーと保存データを全削除してから' +
+           Chr(13) + Chr(10) + '新規インストールします。よろしいですか？',
+           mbConfirmation,
+           MB_OKCANCEL) <> IDOK then
+      begin
+        Result := False;
+        Exit;
+      end;
+
+    if not CleanAllDetectedInstallations(False) then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+
+  if SelectedAction = 'update' then
+  begin
+    if ChkResetData.Checked then
+    begin
+      if MsgBox(
+           '保存された画面配置・設定を削除して初期状態に戻します。' +
+           Chr(13) + Chr(10) + 'よろしいですか？',
+           mbConfirmation,
+           MB_OKCANCEL) <> IDOK then
+      begin
+        Result := False;
+        Exit;
+      end;
+    end;
+
+    if not CleanAllDetectedInstallations(not ChkResetData.Checked) then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    RestorePreservedData;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if WizardForm.Tag = 1 then
+    Confirm := False;
+end;

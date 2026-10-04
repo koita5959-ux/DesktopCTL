@@ -1,0 +1,51 @@
+namespace Resume;
+
+static class Program
+{
+    // メッセージや確認画面のタイトルに使うアプリ名（StartForm由来の部品が参照する）。
+    internal const string DisplayName = "ReDesktop";
+
+    [STAThread]
+    static void Main()
+    {
+        var args = Environment.GetCommandLineArgs();
+
+        // ブラウザー等の読み取り役として自分自身を子プロセスで起動したときの入口
+        // （StartFormと同じ仕組み）。親と同じログへ書き込み、通常の起動処理・多重起動
+        // 判定は行わない。多重起動判定より前に置かないと、常駐中の親に弾かれる。
+        if (args.Length >= 2 && args[1] == TabProbeWorker.Argument)
+        {
+            string? parentLogPath = Environment.GetEnvironmentVariable("STARTFORM_PROBE_LOG_PATH");
+            if (!string.IsNullOrEmpty(parentLogPath))
+                ExecutionLogger.Attach(parentLogPath);
+            TabProbeWorker.Run(args);
+            return;
+        }
+
+        AppPaths.Initialize();
+        ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] ===");
+        foreach (var warning in AppPaths.MigrationWarnings)
+            ExecutionLogger.Warn(warning);
+
+        // 未捕捉例外はここで確実にログへ落とす。
+        // 個別のtry-catchでログしている箇所の外側（イベントハンドラ内等）で例外が起きると、
+        // 従来は何の痕跡も残らずアプリが落ちるだけだったため、原因調査のために必須。
+        Application.ThreadException += (sender, e) =>
+            ExecutionLogger.Error("UIスレッド未捕捉例外", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
+            ExecutionLogger.Error($"非UIスレッド未捕捉例外(IsTerminating={e.IsTerminating})", e.ExceptionObject as Exception);
+
+        using var mutex = new Mutex(true, "ReDesktopResume_SingleInstance", out bool isNew);
+        if (!isNew)
+        {
+            ExecutionLogger.Info("Main: 多重起動検知（既に起動済み） → 終了");
+            return;
+        }
+
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        ApplicationConfiguration.Initialize();
+        Application.Run(new MainForm());
+
+        ExecutionLogger.Info("=== Main終了 ===");
+    }
+}

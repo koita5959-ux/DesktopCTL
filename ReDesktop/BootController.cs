@@ -1,0 +1,112 @@
+using System.Diagnostics;
+
+namespace Resume;
+
+/// <summary>
+/// 「PC終了」「PC再起動」メニューの実行順序を担う。
+/// OSのSessionEnding通知に依存せず、ReDesktop自身が保存完了を確認してから
+/// 次回起動先を固定し、OSの終了操作を行う。
+/// bcdedit操作は管理者権限が必要なため、この処理単位のみ実行時昇格する
+/// （アプリ本体は非昇格の常駐プロセスのまま）。
+/// </summary>
+public static class BootController
+{
+    public enum BootAction
+    {
+        Shutdown,
+        Restart
+    }
+
+    /// <summary>
+    /// 保存完了後に呼び出す。次回起動先固定→休止状態/高速スタートアップ無効化→
+    /// OS終了操作、の順で実行する。
+    /// bcdedit操作の失敗（昇格拒否・コマンドエラーいずれも含む）は、
+    /// ログに記録した上で通常のshutdown/restartへ黙ってフォールバックする。
+    /// </summary>
+    public static void Execute(BootAction action)
+    {
+        ExecutionLogger.Info($"=== BootController.Execute開始: action={action} ===");
+
+        // 非昇格の bcdedit /enum はアクセス拒否等でExitCode!=0になることがあり、
+        // その結果を「単一ブート」と誤判定すると次回起動先の固定自体が
+        // スキップされ、ブートマネージャーの選択待ちになってしまう
+        // （2026-08-19実機で確認）。列挙の成否にかかわらず常に固定を試み、
+        // 固定コマンド自体の失敗（環境が本当に単一ブートの場合を含む）は
+        // TryFixNextBootEntryElevated側で黙ってフォールバックする。
+        var fixedOk = TryFixNextBootEntryElevated();
+        ExecutionLogger.Info($"BootController: 次回起動先固定 結果={(fixedOk ? "成功" : "失敗（通常終了へフォールバック）")}");
+
+        RunShutdown(action);
+        ExecutionLogger.Info("=== BootController.Execute完了 ===");
+    }
+
+    /// <summary>
+    /// bcdedit /bootsequence を昇格実行し、休止状態/高速スタートアップも同じ昇格プロセス内で無効化する。
+    /// UAC昇格プロンプトの表示・承諾はユーザー操作として必須。
+    /// それ以降のコマンド自体の失敗は、確認を挟まず失敗として扱う。
+    /// </summary>
+    private static bool TryFixNextBootEntryElevated()
+    {
+        try
+        {
+            // {current} は「現在起動中のエントリ」を指すbcdeditの予約識別子。
+            // GUIDを別途取得しなくても、これで確実に「今起動しているOS」を次回起動先に固定できる。
+            const string script =
+                "bcdedit /bootsequence {current} & " +
+                "powercfg /hibernate off & " +
+                "powercfg /h off";
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c \"{script}\"",
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden,
+                CreateNoWindow = true
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc == null)
+            {
+                ExecutionLogger.Warn("BootController: 昇格プロセス起動に失敗");
+                return false;
+            }
+
+            proc.WaitForExit();
+            if (proc.ExitCode != 0)
+            {
+                ExecutionLogger.Warn($"BootController: 昇格コマンド異常終了 ExitCode={proc.ExitCode}");
+                return false;
+            }
+
+            return true;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            // UACプロンプトのキャンセル（ERROR_CANCELLED=1223）もここに来る。
+            ExecutionLogger.Warn($"BootController: 昇格が拒否またはエラー {ex.Message}");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"BootController: 次回起動先固定で予期しない例外 {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void RunShutdown(BootAction action)
+    {
+        string args = action == BootAction.Restart ? "/r /t 0" : "/s /t 0";
+        ExecutionLogger.Info($"BootController: shutdown {args} 実行");
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = "shutdown.exe",
+            Arguments = args,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        Process.Start(psi);
+    }
+}

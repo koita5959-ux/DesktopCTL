@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>ReDesktop</AssemblyName>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>1.17</Version>
+    <AssemblyVersion>1.17.0.0</AssemblyVersion>
+    <FileVersion>1.17.0.0</FileVersion>
+    <Product>ReDesktop</Product>
+    <Company>便利アプリシリーズ</Company>
+    <Description>PCの終了時に画面配置を記録し、次回起動時にそのまま差し出すデスクトップ常駐アプリ</Description>
+    <Copyright>Copyright © 2026</Copyright>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <!-- 記録・再生はStartFormの現行実装を移植している。同じ版で動作確認された部品に揃える。 -->
+  <ItemGroup>
+    <!-- WMIによるコマンドライン取得に必要 -->
+    <PackageReference Include="System.Management" Version="10.0.3" />
+    <!-- Brave/VivaldiのURL取得フォールバック(ChromiumHistoryUrlCapturer)に必要 -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.29" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 起動待ち時間の初期値表（StartFormと同じもの）。実行ファイルと同じフォルダーへ配置する。 -->
+    <Content Include="app_launch_library.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="app.ico">
+      <LogicalName>app.ico</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>

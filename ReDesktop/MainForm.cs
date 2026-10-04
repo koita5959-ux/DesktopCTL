@@ -60,7 +60,7 @@ public class MainForm : Form
         _trayIcon = new NotifyIcon
         {
             Icon = appIcon ?? SystemIcons.Application,
-            Text = "ReDesktop",
+            Text = Program.DisplayName,
             Visible = true,
             ContextMenuStrip = CreateMenu()
         };
@@ -246,7 +246,7 @@ public class MainForm : Form
             SystemEvents.SessionEnding -= OnSessionEnding;
             _trayIcon.Visible = false;
 
-            BootController.Execute(action);
+            BootController.Execute(action, _settings.FixNextBootToCurrentOs);
 
             Application.Exit();
         }

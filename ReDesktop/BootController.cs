@@ -23,9 +23,19 @@ public static class BootController
     /// bcdedit操作の失敗（昇格拒否・コマンドエラーいずれも含む）は、
     /// ログに記録した上で通常のshutdown/restartへ黙ってフォールバックする。
     /// </summary>
-    public static void Execute(BootAction action)
+    public static void Execute(BootAction action, bool fixNextBoot)
     {
-        ExecutionLogger.Info($"=== BootController.Execute開始: action={action} ===");
+        ExecutionLogger.Info($"=== BootController.Execute開始: action={action} fixNextBoot={fixNextBoot} ===");
+
+        // 設定「PC終了・PC再起動の後も同じOSで起動する」がオフなら、管理者の確認を出さず
+        // 次回起動先を固定しない。高速スタートアップの影響はRunShutdownの完全終了指定で避ける。
+        if (!fixNextBoot)
+        {
+            ExecutionLogger.Info("BootController: 次回起動先固定 設定オフのため実行しない");
+            RunShutdown(action);
+            ExecutionLogger.Info("=== BootController.Execute完了 ===");
+            return;
+        }
 
         // 非昇格の bcdedit /enum はアクセス拒否等でExitCode!=0になることがあり、
         // その結果を「単一ブート」と誤判定すると次回起動先の固定自体が
@@ -97,7 +107,10 @@ public static class BootController
 
     private static void RunShutdown(BootAction action)
     {
-        string args = action == BootAction.Restart ? "/r /t 0" : "/s /t 0";
+        // 終了は /full で高速スタートアップ（休止状態を使う終了）を避ける。これを使うと
+        // 次回起動が「再起動後」と判定されず、復元予約が無効になるおそれがある。
+        // /full は管理者権限不要で、/r（再起動）は元から完全な起動になる。
+        string args = action == BootAction.Restart ? "/r /t 0" : "/s /full /t 0";
         ExecutionLogger.Info($"BootController: shutdown {args} 実行");
 
         var psi = new ProcessStartInfo

@@ -3,6 +3,7 @@ namespace Resume;
 public class SettingsForm : Form
 {
     private CheckBox _chkAutoStart;
+    private CheckBox _chkFixNextBoot;
     private Button _btnSaveSnapshot;
     private Button _btnViewState;
     private Button _btnRestoreNow;
@@ -18,8 +19,8 @@ public class SettingsForm : Form
         _saveSnapshotAsync = saveSnapshotAsync;
         _showSnapshot = showSnapshot;
 
-        this.Text = "ReDesktop - 設定";
-        this.Size = new Size(400, 430);
+        this.Text = Program.DisplayName + " - 設定";
+        this.Size = new Size(400, 500);
         this.StartPosition = FormStartPosition.CenterScreen;
         this.FormBorderStyle = FormBorderStyle.FixedDialog;
         this.MaximizeBox = false;
@@ -124,6 +125,27 @@ public class SettingsForm : Form
         this.Controls.Add(lblWarning);
         y += 45;
 
+        // 次回も同じOSで起動する（マルチブート用）
+        _chkFixNextBoot = new CheckBox
+        {
+            Text = "PC終了・PC再起動の後も同じOSで起動する",
+            Location = new Point(20, y),
+            AutoSize = true,
+            Checked = _settings.FixNextBootToCurrentOs
+        };
+        this.Controls.Add(_chkFixNextBoot);
+        y += 25;
+
+        var lblFixNextBoot = new Label
+        {
+            Text = "※複数のOSを切り替えて使う環境向け。トレイの「PC終了」\n　「PC再起動」のとき、管理者の確認画面が表示されます",
+            Location = new Point(20, y),
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText
+        };
+        this.Controls.Add(lblFixNextBoot);
+        y += 45;
+
         // OKボタン（中央配置）
         _btnOk = new Button
         {
@@ -139,6 +161,7 @@ public class SettingsForm : Form
     private void BtnOk_Click(object? sender, EventArgs e)
     {
         _settings.AutoStartWithWindows = _chkAutoStart.Checked;
+        _settings.FixNextBootToCurrentOs = _chkFixNextBoot.Checked;
         _settings.Save();
         _settings.ApplyAutoStart();
 

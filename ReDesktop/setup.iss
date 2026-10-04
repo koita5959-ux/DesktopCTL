@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "ReDesktop"
-#define MyAppVersion "1.17"
+#define MyAppVersion "1.18"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "ReDesktop.exe"
 #define MyLegacyAppExeName "Resume.exe"

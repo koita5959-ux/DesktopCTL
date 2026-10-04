@@ -3,7 +3,14 @@ namespace Resume;
 static class Program
 {
     // メッセージや確認画面のタイトルに使うアプリ名（StartForm由来の部品が参照する）。
-    internal const string DisplayName = "ReDesktop";
+    // 実機で動いている版を画面から判別できるよう、バージョン番号（csprojのVersion）を付ける。
+    internal static readonly string DisplayName = BuildDisplayName();
+
+    private static string BuildDisplayName()
+    {
+        var version = typeof(Program).Assembly.GetName().Version;
+        return version == null ? "ReDesktop" : $"ReDesktop v{version.Major}.{version.Minor:D2}";
+    }
 
     [STAThread]
     static void Main()

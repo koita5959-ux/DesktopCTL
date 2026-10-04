@@ -5,6 +5,9 @@ namespace Resume;
 public class AppSettings
 {
     public bool AutoStartWithWindows { get; set; } = true;
+    // 「PC終了」「PC再起動」のとき、次回も今のOSで起動するよう固定する（マルチブート用）。
+    // 固定には毎回管理者の許可が要るため、OSが1つの利用者に確認を出さないよう既定はオフ。
+    public bool FixNextBootToCurrentOs { get; set; } = false;
     // 旧版の「終了確認時間」「再生状態監視時間」は、閉じる処理と復元をStartFormの実装へ
     // 置き換えたため廃止した（閉じる処理の待ちと復元後の最終確認はStartForm側が持つ）。
     // 旧版のsettings.jsonに値が残っていても読み込みでは無視される。

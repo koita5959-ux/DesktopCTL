@@ -28,7 +28,7 @@ public class WindowListForm : Form
             + DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss");
         string clipboardHeader = "ReDesktop 現在状況　" + DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss")
             + Environment.NewLine + "認識ウィンドウ: " + windows.Count + "件";
-        return new WindowListForm(windows, "ReDesktop - 現在状況（詳細）", summary, clipboardHeader, showCheckBoxes: false);
+        return new WindowListForm(windows, Program.DisplayName + " - 現在状況（詳細）", summary, clipboardHeader, showCheckBoxes: false);
     }
 
     /// <summary>
@@ -41,7 +41,7 @@ public class WindowListForm : Form
         string summary = "保存日時: " + timeText + " " + modeLabel + "　　ウィンドウ数: " + windows.Count + "件";
         string clipboardHeader = "ReDesktop 保存された状態　" + timeText + " " + modeLabel
             + Environment.NewLine + "ウィンドウ数: " + windows.Count + "件";
-        return new WindowListForm(windows, "ReDesktop - 保存された状態 (" + timeText + ")", summary, clipboardHeader, showCheckBoxes: true);
+        return new WindowListForm(windows, Program.DisplayName + " - 保存された状態 (" + timeText + ")", summary, clipboardHeader, showCheckBoxes: true);
     }
 
     private WindowListForm(List<ProfileEntry> windows, string title, string summaryText, string clipboardHeader, bool showCheckBoxes)
@@ -232,6 +232,6 @@ public class WindowListForm : Form
         }
 
         Clipboard.SetText(sb.ToString());
-        MessageBox.Show("コピーしました", "ReDesktop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show("コピーしました", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 }

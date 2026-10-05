@@ -6,8 +6,8 @@ namespace Resume;
 /// 「PC終了」「PC再起動」メニューの実行順序を担う。
 /// OSのSessionEnding通知に依存せず、ReDesktop自身が保存完了を確認してから
 /// 次回起動先を固定し、OSの終了操作を行う。
-/// bcdedit操作は管理者権限が必要なため、この処理単位のみ実行時昇格する
-/// （アプリ本体は非昇格の常駐プロセスのまま）。
+/// bcdedit操作は管理者権限が必要なため、「PC終了」「PC再起動」の初めに許可を得た
+/// 補助役（AdminHelper）に任せる（アプリ本体は非昇格の常駐プロセスのまま）。
 /// </summary>
 public static class BootController
 {
@@ -20,90 +20,37 @@ public static class BootController
     /// <summary>
     /// 保存完了後に呼び出す。次回起動先固定→休止状態/高速スタートアップ無効化→
     /// OS終了操作、の順で実行する。
-    /// bcdedit操作の失敗（昇格拒否・コマンドエラーいずれも含む）は、
-    /// ログに記録した上で通常のshutdown/restartへ黙ってフォールバックする。
+    /// 固定は「PC終了」「PC再起動」の初めに管理者の許可を得た補助役で行い、ここで改めて
+    /// 許可を求めない（許可の確認を1回にまとめる。2026-10-06利用者合意）。
+    /// 許可がなかった場合や固定の失敗は、ログに記録した上で通常のshutdown/restartへ進む。
     /// </summary>
-    public static void Execute(BootAction action, bool fixNextBoot, IReadOnlyCollection<string>? closedProcessNames = null)
+    internal static void Execute(BootAction action, bool fixNextBoot, AdminHelper? adminHelper,
+        IReadOnlyCollection<string>? closedProcessNames = null)
     {
         _closedProcessNames = closedProcessNames;
-        ExecutionLogger.Info($"=== BootController.Execute開始: action={action} fixNextBoot={fixNextBoot} ===");
+        ExecutionLogger.Info(
+            $"=== BootController.Execute開始: action={action} fixNextBoot={fixNextBoot} adminHelper={adminHelper != null} ===");
 
-        // 設定「PC終了・PC再起動の後も同じOSで起動する」がオフなら、管理者の確認を出さず
-        // 次回起動先を固定しない。高速スタートアップの影響はRunShutdownの完全終了指定で避ける。
+        // 設定「PC終了・PC再起動の後も同じOSで起動する」がオフなら、次回起動先を固定しない。
+        // 高速スタートアップの影響はRunShutdownの完全終了指定で避ける。
         if (!fixNextBoot)
         {
             ExecutionLogger.Info("BootController: 次回起動先固定 設定オフのため実行しない");
-            RunShutdown(action);
-            ExecutionLogger.Info("=== BootController.Execute完了 ===");
-            return;
         }
-
-        // 非昇格の bcdedit /enum はアクセス拒否等でExitCode!=0になることがあり、
-        // その結果を「単一ブート」と誤判定すると次回起動先の固定自体が
-        // スキップされ、ブートマネージャーの選択待ちになってしまう
-        // （2026-08-19実機で確認）。列挙の成否にかかわらず常に固定を試み、
-        // 固定コマンド自体の失敗（環境が本当に単一ブートの場合を含む）は
-        // TryFixNextBootEntryElevated側で黙ってフォールバックする。
-        var fixedOk = TryFixNextBootEntryElevated();
-        ExecutionLogger.Info($"BootController: 次回起動先固定 結果={(fixedOk ? "成功" : "失敗（通常終了へフォールバック）")}");
+        else if (adminHelper == null)
+        {
+            ExecutionLogger.Warn("BootController: 次回起動先固定 管理者の許可がないため実行しない");
+        }
+        else
+        {
+            // マルチブートかどうかを事前に判定せず、常に固定を試みる（非昇格の列挙の失敗を
+            // 単一ブートと誤判定し、ブート選択画面が出た不具合があったため。2026-08-19実機）。
+            var fixedOk = adminHelper.FixNextBoot();
+            ExecutionLogger.Info($"BootController: 次回起動先固定 結果={(fixedOk ? "成功" : "失敗（通常終了へフォールバック）")}");
+        }
 
         RunShutdown(action);
         ExecutionLogger.Info("=== BootController.Execute完了 ===");
-    }
-
-    /// <summary>
-    /// bcdedit /bootsequence を昇格実行し、休止状態/高速スタートアップも同じ昇格プロセス内で無効化する。
-    /// UAC昇格プロンプトの表示・承諾はユーザー操作として必須。
-    /// それ以降のコマンド自体の失敗は、確認を挟まず失敗として扱う。
-    /// </summary>
-    private static bool TryFixNextBootEntryElevated()
-    {
-        try
-        {
-            // {current} は「現在起動中のエントリ」を指すbcdeditの予約識別子。
-            // GUIDを別途取得しなくても、これで確実に「今起動しているOS」を次回起動先に固定できる。
-            const string script =
-                "bcdedit /bootsequence {current} & " +
-                "powercfg /hibernate off & " +
-                "powercfg /h off";
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c \"{script}\"",
-                UseShellExecute = true,
-                Verb = "runas",
-                WindowStyle = ProcessWindowStyle.Hidden,
-                CreateNoWindow = true
-            };
-
-            using var proc = Process.Start(psi);
-            if (proc == null)
-            {
-                ExecutionLogger.Warn("BootController: 昇格プロセス起動に失敗");
-                return false;
-            }
-
-            proc.WaitForExit();
-            if (proc.ExitCode != 0)
-            {
-                ExecutionLogger.Warn($"BootController: 昇格コマンド異常終了 ExitCode={proc.ExitCode}");
-                return false;
-            }
-
-            return true;
-        }
-        catch (System.ComponentModel.Win32Exception ex)
-        {
-            // UACプロンプトのキャンセル（ERROR_CANCELLED=1223）もここに来る。
-            ExecutionLogger.Warn($"BootController: 昇格が拒否またはエラー {ex.Message}");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            ExecutionLogger.Warn($"BootController: 次回起動先固定で予期しない例外 {ex.Message}");
-            return false;
-        }
     }
 
     // 閉じたアプリのプロセス名（終了直前の残存確認ログ用）

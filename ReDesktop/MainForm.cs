@@ -183,12 +183,27 @@ public class MainForm : Form
 
         _isBusy = true;
         bool committed = false;
+        AdminHelper? adminHelper = null;
         try
         {
             // 新しいテストの開始点。ここで前回分のログをアーカイブし、
             // 「今回の記録〜次回起動時の復元」が1本のcurrent.logに連続して残るようにする。
             ExecutionLogger.MarkNewSession();
             ExecutionLogger.Info($"=== {actionName}メニュー選択 ===");
+
+            // 管理者として動くアプリの窓があるか、同じOSで起動する設定のときだけ、記録より前の
+            // ここで管理者の許可を1回求める。許可した後は電源が切れるまで操作が要らないようにする。
+            // 許可を得た補助役が、管理者のアプリを閉じる指示とOSの固定を行う。
+            // 許可がなければ従来どおり進む（管理者のアプリは閉じられず、OSは固定しない）。
+            int elevatedWindows = AdminHelper.FindElevatedWindows().Count;
+            if (elevatedWindows > 0 || _settings.FixNextBootToCurrentOs)
+            {
+                ExecutionLogger.Info(
+                    $"{actionName}: 管理者の許可が必要 elevatedWindows={elevatedWindows} fixNextBoot={_settings.FixNextBootToCurrentOs}");
+                adminHelper = await StartAdminHelperAsync(actionName);
+                if (adminHelper == null)
+                    ExecutionLogger.Warn($"{actionName}: 管理者の許可なしで続行（管理者のアプリは閉じず、OSも固定しない）");
+            }
 
             var profile = await CaptureProfileAsync(RestoreStateStore.ShutdownProfileName, actionName);
             if (profile == null)
@@ -225,6 +240,13 @@ public class MainForm : Form
             // 残った場合はOSへ進む前に利用者へ知らせ、未保存の内容を失わせない。
             while (true)
             {
+                // 管理者のアプリは補助役から先に閉じる。残った窓は続く閉じる処理が数え、下の知らせに含まれる。
+                if (adminHelper != null)
+                {
+                    var helper = adminHelper;
+                    await Task.Run(() => helper.CloseElevatedWindows(actionName));
+                }
+
                 var closeResult = await CloseAllWindowsWithProgressAsync(actionName);
                 int remaining = closeResult.StillOpen + closeResult.AwaitingUser;
                 if (remaining == 0)
@@ -264,14 +286,33 @@ public class MainForm : Form
                 closedProcessNames.Add("soffice");
             closedProcessNames = closedProcessNames.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-            BootController.Execute(action, _settings.FixNextBootToCurrentOs, closedProcessNames);
+            BootController.Execute(action, _settings.FixNextBootToCurrentOs, adminHelper, closedProcessNames);
 
             Application.Exit();
         }
         finally
         {
+            adminHelper?.Dispose();
             if (!committed)
                 _isBusy = false;
+        }
+    }
+
+    /// <summary>
+    /// 管理者の許可を求めて補助役を起動する。許可の画面が背後に隠れてタスクバーで点滅する
+    /// だけにならないよう、見えない本体を前面扱いにしてから求める。
+    /// </summary>
+    private async Task<AdminHelper?> StartAdminHelperAsync(string purpose)
+    {
+        ActivateSelfForUserAction("admin consent");
+        var owner = Handle;
+        try
+        {
+            return await Task.Run(() => AdminHelper.TryStart(purpose, owner));
+        }
+        finally
+        {
+            ReturnSelfToBackground();
         }
     }
 
@@ -305,7 +346,57 @@ public class MainForm : Form
         }
 
         ExecutionLogger.Info($"RestoreOnStartup: state.jsonから{profile.Entries.Count}件を読み込み 確認なしで復元");
-        await RestoreProfileAsync(profile, "起動時の復元");
+        if (await RestoreProfileAsync(profile, "起動時の復元"))
+            await RestoreElevatedAppsAsync(profile, "起動時の復元");
+    }
+
+    /// <summary>
+    /// 記録時に管理者として動いていたアプリを、管理者の許可を1回だけ求めて開き、記録した位置へ
+    /// 戻す（ReDesktopの再起動時だけの扱い。2026-10-06利用者合意）。該当アプリがなければ
+    /// 許可は求めない。普通のアプリの再現（StartFormと同じ処理）が終わった後に行うため、
+    /// 管理者のアプリは普通のアプリより上に重なる。再現は開いて位置を戻すところまで。
+    /// </summary>
+    private async Task RestoreElevatedAppsAsync(Profile profile, string purpose)
+    {
+        var targets = profile.Entries
+            .Where(e => e.RunsElevated && _settings.GetRestoreMethod(e.ProcessName) != "Excluded")
+            // 重なり順の番号は小さいほど上。下になるものから開き、最後に開いたものを一番上にする。
+            .OrderByDescending(e => e.ZOrder ?? 0)
+            .ToList();
+        if (targets.Count == 0)
+        {
+            ExecutionLogger.Info($"{purpose}: 管理者のアプリなし → 管理者の許可は求めない");
+            return;
+        }
+
+        if (_isBusy) return;
+        _isBusy = true;
+        try
+        {
+            ExecutionLogger.Info(
+                $"{purpose}: 管理者のアプリ{targets.Count}件 [{string.Join(", ", targets.Select(e => e.ProcessName))}] のため管理者の許可を求める");
+            var helper = await StartAdminHelperAsync(purpose);
+            if (helper == null)
+            {
+                ExecutionLogger.Warn($"{purpose}: 管理者の許可なし → 管理者のアプリは開かない");
+                return;
+            }
+
+            using (helper)
+            {
+                int succeeded = 0;
+                foreach (var entry in targets)
+                {
+                    if (await Task.Run(() => helper.Launch(entry)))
+                        succeeded++;
+                }
+                ExecutionLogger.Info($"{purpose}: 管理者のアプリの再現 完了 targets={targets.Count} succeeded={succeeded}");
+            }
+        }
+        finally
+        {
+            _isBusy = false;
+        }
     }
 
     private bool CreateRestoreRequest()
@@ -685,10 +776,11 @@ public class MainForm : Form
 
     /// <summary>
     /// 記録をStartFormと同じ処理（ProfileExecutor）で再現する。
+    /// 再現へ進んだ場合はtrue（画面環境の違いの確認で中止した場合などはfalse）。
     /// </summary>
-    private async Task RestoreProfileAsync(Profile profile, string purpose)
+    private async Task<bool> RestoreProfileAsync(Profile profile, string purpose)
     {
-        if (_isBusy) return;
+        if (_isBusy) return false;
         _isBusy = true;
         try
         {
@@ -708,9 +800,10 @@ public class MainForm : Form
                 $"[{string.Join(", ", profile.Entries.Where(e => e.IsActive).Select(e => e.ProcessName))}]");
 
             if (!ConfirmDisplayEnvironment(profile))
-                return;
+                return false;
 
             await ExecuteProfileWithProgressAsync(profile, purpose);
+            return true;
         }
         finally
         {

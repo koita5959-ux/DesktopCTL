@@ -29,6 +29,16 @@ static class Program
             return;
         }
 
+        // 管理者の許可を得て昇格起動された補助役の入口（AdminHelper参照）。親が渡したログへ
+        // 書き込み、通常の起動処理・多重起動判定は行わない。座標を本体と同じ扱いにするため、
+        // 画面の拡大率の設定だけは本体と同じものを使う。
+        if (args.Length >= 2 && args[1] == AdminHelper.Argument)
+        {
+            ApplicationConfiguration.Initialize();
+            AdminHelper.RunHelper(args);
+            return;
+        }
+
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] ===");
         foreach (var warning in AppPaths.MigrationWarnings)

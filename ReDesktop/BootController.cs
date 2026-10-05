@@ -23,8 +23,9 @@ public static class BootController
     /// bcdedit操作の失敗（昇格拒否・コマンドエラーいずれも含む）は、
     /// ログに記録した上で通常のshutdown/restartへ黙ってフォールバックする。
     /// </summary>
-    public static void Execute(BootAction action, bool fixNextBoot)
+    public static void Execute(BootAction action, bool fixNextBoot, IReadOnlyCollection<string>? closedProcessNames = null)
     {
+        _closedProcessNames = closedProcessNames;
         ExecutionLogger.Info($"=== BootController.Execute開始: action={action} fixNextBoot={fixNextBoot} ===");
 
         // 設定「PC終了・PC再起動の後も同じOSで起動する」がオフなら、管理者の確認を出さず
@@ -105,12 +106,43 @@ public static class BootController
         }
     }
 
+    // 閉じたアプリのプロセス名（終了直前の残存確認ログ用）
+    private static IReadOnlyCollection<string>? _closedProcessNames;
+
+    /// <summary>
+    /// OS終了を指示する直前に、閉じたアプリと同じ名前のプロセスが残っているかを記録する。
+    /// 判定や動きには使わない（2026-10-05、再起動後にLibreOfficeの回復画面が出た件の切り分け用）。
+    /// </summary>
+    private static void LogRemainingProcesses()
+    {
+        if (_closedProcessNames == null || _closedProcessNames.Count == 0)
+            return;
+
+        foreach (var name in _closedProcessNames)
+        {
+            try
+            {
+                var processes = Process.GetProcessesByName(name);
+                ExecutionLogger.Info(
+                    $"BootController: 終了直前の残存プロセス name={name} count={processes.Length} " +
+                    $"pids=[{string.Join(", ", processes.Select(p => p.Id))}]");
+                foreach (var p in processes)
+                    p.Dispose();
+            }
+            catch (Exception ex)
+            {
+                ExecutionLogger.Warn($"BootController: 終了直前の残存プロセス確認に失敗 name={name} {ex.Message}");
+            }
+        }
+    }
+
     private static void RunShutdown(BootAction action)
     {
         // 終了は /full で高速スタートアップ（休止状態を使う終了）を避ける。これを使うと
         // 次回起動が「再起動後」と判定されず、復元予約が無効になるおそれがある。
         // /full は管理者権限不要で、/r（再起動）は元から完全な起動になる。
         string args = action == BootAction.Restart ? "/r /t 0" : "/s /full /t 0";
+        LogRemainingProcesses();
         ExecutionLogger.Info($"BootController: shutdown {args} 実行");
 
         var psi = new ProcessStartInfo

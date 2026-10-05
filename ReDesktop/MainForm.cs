@@ -254,7 +254,17 @@ public class MainForm : Form
             SystemEvents.SessionEnding -= OnSessionEnding;
             _trayIcon.Visible = false;
 
-            BootController.Execute(action, _settings.FixNextBootToCurrentOs);
+            // 終了直前の残存確認用。LibreOfficeは本体(soffice.bin)と起動役(soffice)の両方を見る。
+            var closedProcessNames = profile.Entries
+                .Select(e => e.ProcessName)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Select(n => n!)
+                .ToList();
+            if (closedProcessNames.Any(n => n.Equals("soffice.bin", StringComparison.OrdinalIgnoreCase)))
+                closedProcessNames.Add("soffice");
+            closedProcessNames = closedProcessNames.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+            BootController.Execute(action, _settings.FixNextBootToCurrentOs, closedProcessNames);
 
             Application.Exit();
         }

@@ -64,7 +64,15 @@ public class MainForm : Form
             Visible = true,
             ContextMenuStrip = CreateMenu()
         };
-        _trayIcon.DoubleClick += (s, e) => ShowCurrentStatus();
+        // 左クリックでも右クリックと同じメニューを出す。NotifyIconの右クリック表示と
+        // 同じ内部処理を使い、位置と「外側クリックで閉じる」動作をそろえる。
+        _trayIcon.MouseUp += (s, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            typeof(NotifyIcon)
+                .GetMethod("ShowContextMenu", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.Invoke(_trayIcon, null);
+        };
 
         // OS標準のシャットダウン・ログオフは記録しない。発生した事実だけをログへ残す。
         SystemEvents.SessionEnding += OnSessionEnding;

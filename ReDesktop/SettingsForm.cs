@@ -8,6 +8,8 @@ public class SettingsForm : Form
     private Button _btnViewState;
     private Button _btnRestoreNow;
     private Button _btnOk;
+    private Label _lblSavedApps;
+    private Label _lblViewStateGuide;
     private AppSettings _settings;
     // 定例状態の保存と表示は、記録の進行表示を持つMainForm側で行う。
     private readonly Func<Task> _saveSnapshotAsync;
@@ -74,13 +76,13 @@ public class SettingsForm : Form
         // 説明文
         var lblDescription = new Label
         {
-            Text = "※起動に関係なく保存された画面構成に\n　切り替える機能",
+            Text = "※起動に関係なく保存された画面構成に切り替える機能",
             Location = new Point(20, y),
             AutoSize = true,
             ForeColor = SystemColors.GrayText
         };
         this.Controls.Add(lblDescription);
-        y += 38;
+        y += 23;
 
         // 現在状況保存 ボタン
         _btnSaveSnapshot = new Button
@@ -101,7 +103,30 @@ public class SettingsForm : Form
         };
         _btnViewState.Click += (s, e) => _showSnapshot();
         this.Controls.Add(_btnViewState);
-        y += 45;
+        y += 35;
+
+        // 保存済みのアプリ名（保存がある場合のみ表示）
+        _lblSavedApps = new Label
+        {
+            Location = new Point(20, y),
+            Size = new Size(345, 18),
+            AutoEllipsis = true
+        };
+        this.Controls.Add(_lblSavedApps);
+        y += 20;
+
+        // 保存状況を確認する前の案内（保存がある場合のみ表示）
+        _lblViewStateGuide = new Label
+        {
+            Text = "※詳細と、復元しないアプリの指定は「保存状況を確認」で",
+            Location = new Point(20, y),
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText
+        };
+        this.Controls.Add(_lblViewStateGuide);
+        y += 28;
+
+        RefreshSavedApps();
 
         // 保存状態を今すぐ復元する ボタン
         _btnRestoreNow = new Button
@@ -180,7 +205,38 @@ public class SettingsForm : Form
         finally
         {
             Enabled = true;
+            RefreshSavedApps();
         }
+    }
+
+    /// <summary>
+    /// 定例状態（snapshot.json）に保存されたアプリ名を1行で並べる。
+    /// 収まらない分は末尾を「…」で省略する。保存がなければ非表示。
+    /// </summary>
+    private void RefreshSavedApps()
+    {
+        List<string> names = new();
+        try
+        {
+            var profile = RestoreStateStore.Load(AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName);
+            if (profile != null)
+            {
+                names = profile.Entries
+                    .Select(e => !string.IsNullOrWhiteSpace(e.ApplicationName) ? e.ApplicationName! : e.ProcessName ?? "")
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("設定画面: 保存済みアプリ名の読み込みに失敗", ex);
+        }
+
+        bool hasSaved = names.Count > 0;
+        _lblSavedApps.Text = hasSaved ? "保存済み: " + string.Join("、", names) : "";
+        _lblSavedApps.Visible = hasSaved;
+        _lblViewStateGuide.Visible = hasSaved;
     }
 
     private void BtnRestoreNow_Click(object? sender, EventArgs e)

@@ -42,7 +42,6 @@
 
         // 閉じる処理
         public const double CloseInterval = 1.0;              // アプリ単位のクールタイム（閉じ終えて次のアプリへ） 起動待ち時間一覧の値×10%
-        public const double CloseDatabaseDocumentDelay = 1.0; // データベース文書（.odb）を閉じる前 1.0秒（同じアプリの窓を続けて閉じたとき）
 
         public static int Ms(int baseMs, double weight) =>
             (int)Math.Round(baseMs * weight * All * ModeWeight);

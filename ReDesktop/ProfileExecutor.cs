@@ -2854,17 +2854,13 @@ namespace Resume
                         continue;
                     }
 
-                    // データベース文書（.odb）は、同じアプリの窓を続けて閉じたすぐ後に閉じると後片付けが
-                    // 残り、次の起動で回復画面が出る（2026-10-02実機：10件続けて閉じ最後に.odbで発生、
-                    // .odb 1件だけ・.odb以外9件では出ない）。閉じる前に間をあける（利用者指定 1.0秒×重み）。
-                    if (sentInGroup > 0 && IsDatabaseDocumentTitle(title))
-                    {
-                        var databaseDelay = WaitWeights.Seconds(1.0, WaitWeights.CloseDatabaseDocumentDelay);
-                        ExecutionLogger.Info(
-                            $"{logPrefix}: database document close delay hwnd=0x{hWnd.ToInt64():X} " +
-                            $"delayMs={(long)databaseDelay.TotalMilliseconds}");
-                        await Task.Delay(databaseDelay, cancellationToken).ContinueWith(_ => { });
-                    }
+                    // 同じアプリの窓を続けて閉じるときは、前の窓を閉じた後の画面が落ち着いてから次を閉じる。
+                    // 0.2秒おきに続けて閉じると、最後に閉じた文書の後片付けが残り、次の起動で回復画面が
+                    // 出る（2026-10-02実機：LibreOffice 10件の最後の.odb、2026-10-05実機：.odbを含まない
+                    // 6件の最後の.docxでも2回とも発生）。打ち切り後の画面変化の確認と同じく、0.5秒おきに
+                    // 画面全体を見比べ、2回続けて変化が無ければ進む（6回まで。2026-10-05利用者指定）。
+                    if (sentInGroup > 0)
+                        await WaitForScreenQuietBeforeNextCloseAsync(hWnd, logPrefix, cancellationToken);
 
                     using (var process = GetProcessForWindow(hWnd))
                     {
@@ -2916,13 +2912,32 @@ namespace Resume
             return pending;
         }
 
-        // アプリ単位のクールタイム：そのアプリの窓を閉じ終えてから次のアプリへ進むまで、起動待ち時間一覧の値×10%×重み
-        // （2026-10-02利用者指定）。LibreOffice 10件を0.2秒おきに閉じた後、最後に閉じた
-        // データベースの回復の控えが残り、次の起動で回復画面が出た（1件や手で閉じた場合は出ない）。
-        // 見出しに含まれる文書名の拡張子が.odb（LibreOfficeのデータベース文書）か。
-        private static bool IsDatabaseDocumentTitle(string title) =>
-            System.Text.RegularExpressions.Regex.IsMatch(
-                title ?? string.Empty, @"\.odb(\s|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        // 同じアプリの次の窓を閉じる前に、画面全体を0.5秒おきに見比べ、2回続けて変化が無くなるまで待つ
+        // （6回まで）。見比べる動作の分だけ、1回の間隔は0.5秒より少し長くなる。
+        private static async Task WaitForScreenQuietBeforeNextCloseAsync(
+            IntPtr nextWindow, string logPrefix, CancellationToken cancellationToken)
+        {
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            string lastSignature = StillnessProbe.TakeSignature();
+            int checks = 0;
+            int quietChecks = 0;
+            while (quietChecks < PostCapScreenQuietChecks && checks < PostCapScreenMaxChecks &&
+                   !cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(500, cancellationToken).ContinueWith(_ => { });
+                if (cancellationToken.IsCancellationRequested)
+                    break;
+                string signature = StillnessProbe.TakeSignature();
+                checks++;
+                quietChecks = string.Equals(signature, lastSignature, StringComparison.Ordinal) ? quietChecks + 1 : 0;
+                lastSignature = signature;
+            }
+
+            ExecutionLogger.Info(
+                $"{logPrefix}: screen quiet wait before next close hwnd=0x{nextWindow.ToInt64():X} " +
+                $"reason={(quietChecks >= PostCapScreenQuietChecks ? "screen-quiet" : cancellationToken.IsCancellationRequested ? "cancelled" : "max-checks")} " +
+                $"checks={checks} elapsedMs={stopwatch.ElapsedMilliseconds}");
+        }
 
         private static string GetProcessNameOrEmpty(uint processId)
         {

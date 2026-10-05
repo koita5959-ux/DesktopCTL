@@ -123,7 +123,9 @@ Inno Setup: H:\VSCodium\portable-tools\innosetup\ISCC.exe（build-test-installer
 
 記録（状況抽出）と再生（再現）の正本は、姉妹アプリStartForm（`\\192.168.0.123\home\adminterml1\app\StartForm_app`）の `main` ブランチである。一致条件、表示待ちと段階責任、利用者データの安全、ログと画面状況記録、共通実装とアプリ固有例外は、StartFormの `AGENTS.md` 第8〜12章をそのまま適用する。
 
-2026-10-04に、StartForm `main`（`3a69d2bb`）の次のファイルを、名前空間（`StartForm`→`Resume`）だけ変えて移植した。
+2026-10-04に、StartForm `main`（`3a69d2bb`）の次のファイルを、名前空間（`StartForm`→`Resume`）だけ変えて移植した。その後の取り込みは次のとおり（ファイルごとの移植元の版）。
+
+- 2026-10-05: `ProfileExecutor`・`WaitWeights` を `882d9e04`（同じアプリの窓を続けて閉じる前に画面の落ち着きを確かめる）へ更新
 
 - そのまま移植したもの: `AcrobatDocumentCapturer`、`AdobeDocumentCapturer`、`AdobeRecentDocumentCapturer`、`AppLaunchProfileStore`、`BrowserUrlCapturer`、`CaptureProgressInfo`、`CaptureTimeout`、`ChromeProfileDetector`、`ChromiumHistoryUrlCapturer`、`CloseWindowsProgress`、`CommandLineParser`、`DisplayEnvironment`、`ExecutionOverlayStatusForm`、`FileDialogHistoryCapturer`、`FileInUseChecker`、`FreeCadDocumentCapturer`、`LegacyBrowserUrlCapturer`、`LibreOfficeDocumentCapturer`、`MicrosoftOfficeDocumentCapturer`、`Models`、`NotepadOpenFileCapturer`、`NotepadSessionCapturer`、`OfficeDocumentWindow`、`OneNoteSectionCapturer`、`OptionSettings`、`PhotosFileInfoCapturer`、`ProfileExecutor`、`ProfileService`、`RecentAppListDocumentCapturer`、`RecentDocumentCapturer`、`ReproductionProgressService`、`StillnessProbe`、`TabConsolidator`、`TabProbeWorker`、`UserActionRequiredDialog`、`VisualStudioCodeActiveTabCapturer`、`VisualStudioCodeWorkspaceCapturer`、`WaitWeights`、`WindowClassifier`、`WindowHelper`、`WindowSnapshotRecorder`、`WindowsApplicationSupport`、`app_launch_library.json`
 - ReDesktop向けに変えたもの: `AppPaths`（ReDesktopのdata、旧データの移行、レジストリ名）、`ExecutionLogger`（current.log方式を維持し書式をStartFormと同じにした）、`ScreenCapturer`（除外する自アプリ名を `ReDesktop`・旧名 `Resume` にし、文言1か所を変更）、`ChromiumHistoryUrlCapturer`・`WindowsApplicationSupport`・`ProfileExecutor`の名前文字列やコメント各1か所

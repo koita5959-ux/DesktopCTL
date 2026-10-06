@@ -27,6 +27,8 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
 UsedUserAreasWarning=no
+; Inno Setup自身の記録（%TEMP%\Setup Log *.txt）を残す。[Code]のInstallLogもここへ出る。
+SetupLogging=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableWelcomePage=yes
@@ -112,10 +114,42 @@ var
   InstalledVersion: String;
   UninstallCommand: String;
   SelectedAction: String;
-  DataBackupRoot: String;
-  DataBackupReady: Boolean;
+  InstallLogLines: TArrayOfString;
   UninstallerDirectory: String;
   UninstallerDirectoryVerified: Boolean;
+
+function BoolText(Value: Boolean): String;
+begin
+  if Value then
+    Result := 'True'
+  else
+    Result := 'False';
+end;
+
+procedure InstallLog(Msg: String);
+var
+  Count: Integer;
+begin
+  { インストーラーが何を検出し、何を消し、何を残したかを追えるようにする（2026-10-06利用者要望：
+    更新で保存データが消えた件を、記録がなく追えなかったため）。Inno Setupの記録へ出し、
+    インストール完了時にappフォルダのdata\logsへも書き出す。 }
+  Log(Msg);
+  Count := GetArrayLength(InstallLogLines);
+  SetArrayLength(InstallLogLines, Count + 1);
+  InstallLogLines[Count] := GetDateTimeString('yyyy/mm/dd hh:nn:ss', '-', ':') + ' ' + Msg;
+end;
+
+procedure SaveInstallLog;
+var
+  LogDirectory: String;
+begin
+  LogDirectory := ExpandConstant('{app}\data\logs');
+  ForceDirectories(LogDirectory);
+  SaveStringsToUTF8File(
+    AddBackslash(LogDirectory) + 'installer_' + GetDateTimeString('yyyymmdd_hhnnss', #0, #0) + '.log',
+    InstallLogLines,
+    False);
+end;
 
 function NormalizeDirectory(Path: String): String;
 begin
@@ -294,6 +328,12 @@ begin
 
   if InstalledVersion = '' then
     InstalledVersion := '(不明)';
+
+  InstallLog('検出 installedPath=' + InstalledPath + ' version=' + InstalledVersion +
+    ' count=' + IntToStr(GetArrayLength(FoundPaths)));
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+    InstallLog('検出 path=' + FoundPaths[I] + ' exists=' + BoolText(DirExists(FoundPaths[I])) +
+      ' data=' + BoolText(DirExists(AddBackslash(FoundPaths[I]) + 'data')));
 end;
 
 function IsProcessRunning(FileName: String): Boolean;
@@ -446,81 +486,135 @@ begin
   end;
 end;
 
-function BackupDetectedData: Boolean;
-var
-  I, RecoveredIndex: Integer;
-  SourceData, SourceLogs, DestinationData, LegacyPath: String;
+function IsKeptDataEntry(Name: String): Boolean;
 begin
-  { 保存データ(state.json / snapshot.json / settings.json / ログ等)は
-    appフォルダ内のdataにある（StartFormと同じ方式）。更新インストールでは
-    検出したappフォルダを丸ごと削除するため、先にdataを一時退避し、
-    インストール後にRestorePreservedDataで戻す。
-    旧版はログをappフォルダ直下のlogsへ出していたため、それもdata\logsとして退避する。 }
-  Result := True;
-  DataBackupReady := False;
-  DataBackupRoot := ExpandConstant('{tmp}\ReDesktopDataBackup');
-  DelTree(DataBackupRoot, True, True, True);
-  RecoveredIndex := 0;
-
-  if (InstalledPath = '') and (GetArrayLength(FoundPaths) > 0) then
-    InstalledPath := FoundPaths[0];
-
-  for I := 0 to GetArrayLength(FoundPaths) - 1 do
-  begin
-    if IsSamePath(FoundPaths[I], InstalledPath) then
-      DestinationData := AddBackslash(DataBackupRoot) + 'primary'
-    else
-    begin
-      RecoveredIndex := RecoveredIndex + 1;
-      DestinationData := AddBackslash(DataBackupRoot) +
-        'recovered\install_' + IntToStr(RecoveredIndex);
-    end;
-
-    SourceData := AddBackslash(FoundPaths[I]) + 'data';
-    if DirExists(SourceData) then
-      if not CopyDirectoryTree(SourceData, DestinationData) then
-        Result := False;
-
-    SourceLogs := AddBackslash(FoundPaths[I]) + 'logs';
-    if DirExists(SourceLogs) then
-      if not CopyDirectoryTree(SourceLogs, AddBackslash(DestinationData) + 'logs') then
-        Result := False;
-  end;
-
-  { 旧版の保存先(%AppData%\ReDesktop)は更新時には削除しない（初回起動時にアプリが
-    dataへ移す）。万一失われた場合の保険として退避だけしておく。 }
-  LegacyPath := ExpandConstant('{userappdata}\{#MyAppName}');
-  if DirExists(LegacyPath) then
-    if not CopyDirectoryTree(LegacyPath, AddBackslash(DataBackupRoot) + 'appdata') then
-      Result := False;
-
-  DataBackupReady := Result;
+  { 更新インストールで「初期状態に戻す」ときに残す調査用の記録（2026-10-06利用者合意：
+    残すのはログのみ。実行ごとの画面状況記録と再現進行記録も、ログと並べて読む記録として残す）。 }
+  Result :=
+    (CompareText(Name, 'logs') = 0) or
+    (CompareText(Name, 'window_snapshot') = 0) or
+    (CompareText(Name, 'reproduction_progress') = 0);
 end;
 
-procedure RestorePreservedData;
+procedure DeleteEntriesExcept(Directory: String; KeepData: Boolean; KeepLogRecords: Boolean; Purpose: String);
 var
-  AppDataPath: String;
+  FindRec: TFindRec;
+  EntryPath: String;
+  IsDirectory, Deleted: Boolean;
 begin
-  if not DataBackupReady then
+  { Directory直下の項目を消す。KeepData=Trueならdataフォルダと旧版のlogsフォルダを残す
+    （本体だけの置き換え）。KeepLogRecords=Trueなら調査用の記録を残す（data内の初期化）。 }
+  if not DirExists(Directory) then
     Exit;
 
-  AppDataPath := ExpandConstant('{app}\data');
-  if not CopyDirectoryTree(
-       AddBackslash(DataBackupRoot) + 'primary',
-       AppDataPath) then
-    MsgBox('保存データの復元に失敗したファイルがあります。', mbError, MB_OK);
+  if FindFirst(AddBackslash(Directory) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name = '.') or (FindRec.Name = '..') then
+          Continue;
+        if KeepData and
+           ((CompareText(FindRec.Name, 'data') = 0) or (CompareText(FindRec.Name, 'logs') = 0)) then
+        begin
+          InstallLog(Purpose + ': 残す ' + FindRec.Name);
+          Continue;
+        end;
+        if KeepLogRecords and IsKeptDataEntry(FindRec.Name) then
+        begin
+          InstallLog(Purpose + ': 残す ' + FindRec.Name);
+          Continue;
+        end;
 
-  if not CopyDirectoryTree(
-       AddBackslash(DataBackupRoot) + 'recovered',
-       AddBackslash(AppDataPath) + 'legacy_backup\recovered_installations') then
-    MsgBox('別のインストール場所にあった保存データの退避に失敗したファイルがあります。', mbError, MB_OK);
+        EntryPath := AddBackslash(Directory) + FindRec.Name;
+        IsDirectory := (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0;
+        if IsDirectory then
+          Deleted := DelTree(EntryPath, True, True, True)
+        else
+          Deleted := DeleteFile(EntryPath);
+        InstallLog(Purpose + ': 削除 ' + FindRec.Name + ' result=' + BoolText(Deleted));
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
 
-  if not DirExists(ExpandConstant('{userappdata}\{#MyAppName}')) then
-    CopyDirectoryTree(
-      AddBackslash(DataBackupRoot) + 'appdata',
-      ExpandConstant('{userappdata}\{#MyAppName}'));
+function TakeOverOtherInstallation(Path, TargetPath: String; ResetData: Boolean): Boolean;
+var
+  SourceData, TargetData, Destination: String;
+  Index: Integer;
+begin
+  { 標準位置以外に見つかったインストール先。保存データは標準位置のdataへ直接コピーし、
+    コピーできたことを確かめてから元の場所を消す（一時退避と書き戻しはしない）。 }
+  Result := True;
+  SourceData := AddBackslash(Path) + 'data';
+  TargetData := AddBackslash(TargetPath) + 'data';
 
-  DataBackupReady := False;
+  if (not ResetData) and DirExists(SourceData) then
+  begin
+    if IsSamePath(Path, InstalledPath) and (not DirExists(TargetData)) then
+      Destination := TargetData
+    else
+    begin
+      Index := 1;
+      while DirExists(AddBackslash(TargetData) + 'legacy_backup\recovered_installations\install_' + IntToStr(Index)) do
+        Index := Index + 1;
+      Destination := AddBackslash(TargetData) + 'legacy_backup\recovered_installations\install_' + IntToStr(Index);
+    end;
+
+    Result := CopyDirectoryTree(SourceData, Destination);
+    InstallLog('別の場所の保存データを引き継ぎ from=' + SourceData + ' to=' + Destination +
+      ' result=' + BoolText(Result));
+    if not Result then
+      Exit;
+  end;
+
+  InstallLog('別の場所を削除 path=' + Path + ' result=' + BoolText(DelTree(Path, True, True, True)));
+end;
+
+function PrepareUpdate(ResetData: Boolean): Boolean;
+var
+  I: Integer;
+  TargetPath: String;
+begin
+  { 更新インストール。標準位置の本体ファイルだけを置き換え、保存データ(data)には触れない。
+    ResetData=Trueなら、data内をログ類だけ残して消す（初期状態に戻す）。
+    入れた場所・登録・ショートカット（自動起動を含む）はそのまま使う。 }
+  Result := False;
+  TargetPath := 'C:\MyApps\{#MyAppName}';
+  InstallLog('更新インストール開始 reset=' + BoolText(ResetData) + ' target=' + TargetPath);
+
+  KillAppBeforeWizard;
+  InstallLog('実行中のアプリを終了 stillRunning=' +
+    BoolText(IsProcessRunning('{#MyAppExeName}') or IsProcessRunning('{#MyLegacyAppExeName}')));
+
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+    if (not IsSamePath(FoundPaths[I], TargetPath)) and DirExists(FoundPaths[I]) then
+      if not TakeOverOtherInstallation(FoundPaths[I], TargetPath, ResetData) then
+      begin
+        MsgBox(
+          '別の場所にあった保存データを引き継げなかったため、更新を中止しました。' + Chr(13) + Chr(10) +
+          FoundPaths[I],
+          mbError,
+          MB_OK);
+        InstallLog('更新インストール中止 reason=引き継ぎ失敗 path=' + FoundPaths[I]);
+        Exit;
+      end;
+
+  DeleteEntriesExcept(TargetPath, True, False, '本体の置き換え');
+
+  if ResetData then
+  begin
+    DeleteEntriesExcept(AddBackslash(TargetPath) + 'data', False, True, '初期状態に戻す');
+    if DirExists(ExpandConstant('{userappdata}\{#MyAppName}')) then
+    begin
+      DeleteLegacyAppData;
+      InstallLog('初期状態に戻す: 旧版の保存先を削除 ' + ExpandConstant('{userappdata}\{#MyAppName}'));
+    end;
+  end;
+
+  WizardForm.DirEdit.Text := TargetPath;
+  Result := True;
 end;
 
 procedure DeleteInstallRegistrationsAndShortcuts;
@@ -542,25 +636,22 @@ begin
   DeleteFile(ExpandConstant('{userstartup}\{#MyAppName}.lnk'));
 end;
 
-function CleanAllDetectedInstallations(PreserveData: Boolean): Boolean;
+function CleanAllDetectedInstallations: Boolean;
+var
+  I: Integer;
 begin
-  Result := False;
-
-  if PreserveData and (not BackupDetectedData) then
-  begin
-    MsgBox(
-      '保存データを安全に退避できなかったため、更新を中止しました。',
-      mbError,
-      MB_OK);
-    Exit;
-  end;
-
-  { カスタム操作ページのNextButtonClick中はインストール先が未確定。 }
+  { 新規インストール・アンインストール。検出したフォルダーを保存データごと消し、
+    旧版の保存先・登録・ショートカットも消す。
+    カスタム操作ページのNextButtonClick中はインストール先が未確定。 }
   KillAppBeforeWizard;
+  InstallLog('実行中のアプリを終了 stillRunning=' +
+    BoolText(IsProcessRunning('{#MyAppExeName}') or IsProcessRunning('{#MyLegacyAppExeName}')));
   DeleteDetectedDirectories;
-  if not PreserveData then
-    DeleteLegacyAppData;
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+    InstallLog('全削除 path=' + FoundPaths[I] + ' remaining=' + BoolText(DirExists(FoundPaths[I])));
+  DeleteLegacyAppData;
   DeleteInstallRegistrationsAndShortcuts;
+  InstallLog('全削除 旧版の保存先・登録・ショートカットを削除');
   WizardForm.DirEdit.Text := 'C:\MyApps\{#MyAppName}';
   Result := True;
 end;
@@ -616,7 +707,6 @@ function InitializeSetup(): Boolean;
 begin
   Result := True;
   SelectedAction := '';
-  DataBackupReady := False;
 
   if IsProcessRunning('{#MyAppExeName}') or
      IsProcessRunning('{#MyLegacyAppExeName}') then
@@ -759,7 +849,7 @@ begin
 
   ChkResetData := TNewCheckBox.Create(WizardForm);
   ChkResetData.Parent := ModePage.Surface;
-  ChkResetData.Caption := '保存データを削除し、初期状態に戻して更新する';
+  ChkResetData.Caption := 'ログ以外の保存データを削除し、初期状態に戻して更新する';
   ChkResetData.Left := 40;
   ChkResetData.Top := Y;
   ChkResetData.Width := PageWidth - 40;
@@ -831,6 +921,7 @@ begin
     Result := False;
     Exit;
   end;
+  InstallLog('操作を選択 action=' + SelectedAction + ' reset=' + BoolText(ChkResetData.Checked));
 
   if SelectedAction = 'uninstall' then
   begin
@@ -844,7 +935,7 @@ begin
       Exit;
     end;
 
-    if not CleanAllDetectedInstallations(False) then
+    if not CleanAllDetectedInstallations then
     begin
       Result := False;
       Exit;
@@ -869,7 +960,7 @@ begin
         Exit;
       end;
 
-    if not CleanAllDetectedInstallations(False) then
+    if not CleanAllDetectedInstallations then
     begin
       Result := False;
       Exit;
@@ -881,7 +972,7 @@ begin
     if ChkResetData.Checked then
     begin
       if MsgBox(
-           '保存された画面配置・設定を削除して初期状態に戻します。' +
+           '保存された画面配置・設定を削除して初期状態に戻します（ログは残します）。' +
            Chr(13) + Chr(10) + 'よろしいですか？',
            mbConfirmation,
            MB_OKCANCEL) <> IDOK then
@@ -891,7 +982,7 @@ begin
       end;
     end;
 
-    if not CleanAllDetectedInstallations(not ChkResetData.Checked) then
+    if not PrepareUpdate(ChkResetData.Checked) then
     begin
       Result := False;
       Exit;
@@ -902,7 +993,14 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
-    RestorePreservedData;
+  begin
+    InstallLog('インストール完了 action=' + SelectedAction + ' app=' + ExpandConstant('{app}') +
+      ' dataExists=' + BoolText(DirExists(ExpandConstant('{app}\data'))) +
+      ' settings=' + BoolText(FileExists(ExpandConstant('{app}\data\settings.json'))) +
+      ' state=' + BoolText(FileExists(ExpandConstant('{app}\data\state.json'))) +
+      ' snapshot=' + BoolText(FileExists(ExpandConstant('{app}\data\snapshot.json'))));
+    SaveInstallLog;
+  end;
 end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);

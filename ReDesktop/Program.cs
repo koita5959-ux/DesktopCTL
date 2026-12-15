@@ -39,6 +39,15 @@ static class Program
             return;
         }
 
+        // トレイの「管理画面」から管理者として開かれた管理画面の入口（AdminConsoleForm参照）。
+        // 常駐中の本体と並んで動くため、多重起動判定より前に置く。
+        if (args.Length >= 2 && args[1] == AdminConsoleForm.Argument)
+        {
+            ApplicationConfiguration.Initialize();
+            AdminConsoleForm.Run(args);
+            return;
+        }
+
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] ===");
         foreach (var warning in AppPaths.MigrationWarnings)

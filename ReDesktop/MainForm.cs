@@ -149,10 +149,15 @@ public class MainForm : Form
         var restoreNowItem = new ToolStripMenuItem("保存を復元する");
         restoreNowItem.Click += (s, e) => RestoreSnapshotNow();
 
+        // 管理者の名前とパスワードで開く管理画面（利用者がサインインしたまま開ける）。
+        var adminConsoleItem = new ToolStripMenuItem("管理画面");
+        adminConsoleItem.Click += (s, e) => OpenAdminConsole();
+
         menu.Items.Add(statusItem);
         menu.Items.Add(statusItem2);
         menu.Items.Add(restoreNowItem);
         menu.Items.Add(settingsItem);
+        menu.Items.Add(adminConsoleItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(shutdownItem);
         menu.Items.Add(restartItem);
@@ -317,6 +322,23 @@ public class MainForm : Form
     }
 
     /// <summary>
+    /// 管理画面を管理者として開く。許可の画面が背後に隠れないよう、補助役と同じく
+    /// 見えない本体を前面扱いにしてから求める。開いた後の管理画面は別のプロセスで動く。
+    /// </summary>
+    private void OpenAdminConsole()
+    {
+        ActivateSelfForUserAction("admin console");
+        try
+        {
+            AdminConsoleForm.Launch(Handle);
+        }
+        finally
+        {
+            ReturnSelfToBackground();
+        }
+    }
+
+    /// <summary>
     /// OS標準のシャットダウン・再起動・ログオフ。記録はしない（クラス冒頭の説明参照）。
     /// </summary>
     private void OnSessionEnding(object sender, SessionEndingEventArgs e)
@@ -332,6 +354,14 @@ public class MainForm : Form
     /// </summary>
     private async void RestoreOnStartup()
     {
+        // 管理画面の「次回の起動では再現しない」予約（1回限り）。復元予約は残さず片付ける。
+        if (AdminPolicy.ConsumeSkipNextRestore())
+        {
+            ConsumeValidRestoreRequest();
+            ExecutionLogger.Info("RestoreOnStartup: 管理者の予約により復元スキップ");
+            return;
+        }
+
         if (!ConsumeValidRestoreRequest())
         {
             ExecutionLogger.Info("RestoreOnStartup: 有効な復元予約なし → 復元スキップ");

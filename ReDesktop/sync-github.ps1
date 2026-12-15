@@ -24,7 +24,11 @@ $localBranch = "main"
 $remoteBranch = "master"
 
 function Invoke-Git {
-    $output = & git -C $root @args 2>&1
+    # gitは正常時の経過もエラー出力へ出すため、実行中はPowerShellのエラー扱いを止め、終了コードだけで判定する
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $output = & git -C $root @args 2>&1 | ForEach-Object { "$_" }
+    $ErrorActionPreference = $saved
     if ($LASTEXITCODE -ne 0) {
         throw "git $($args -join ' ') が失敗しました。`n$output"
     }

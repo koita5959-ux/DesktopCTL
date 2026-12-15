@@ -46,10 +46,11 @@ AGENTS.md:              \\192.168.0.123\home\adminterml1\app\ReDesktop_app\AGENT
 Codex資料:              \\192.168.0.123\home\adminterml1\app\ReDesktop_app\.codex
 Claude Code資料:        \\192.168.0.123\home\adminterml1\app\ReDesktop_app\.claude
 共同作業資料:           \\192.168.0.123\home\adminterml1\app\ReDesktop_app\_works
+Claude.ai共有資料:      \\192.168.0.123\home\adminterml1\app\ReDesktop_app\docs
 生成物:                 \\192.168.0.123\home\adminterml1\app\ReDesktop_app\builds
 ~~~
 
-Git保存対象は .gitignore、AGENTS.md、ReDesktop/ だけとする。.codex/、.claude/、_works/、builds/、ログ、キャッシュ、一時生成物、認証情報、OS固有データはGit保存しない。
+Git保存対象は .gitignore、AGENTS.md、ReDesktop/、docs/ だけとする。docs/ はClaude.aiとの仕様相談で共有する資料の置き場で、GitHubへ同期して参照してもらう。内部の作業資料は _works/ に置き、docs/ へ混ぜない。.codex/、.claude/、_works/、builds/、ログ、キャッシュ、一時生成物、認証情報、OS固有データはGit保存しない。
 
 - .gitignoreはGit保存境界であり、閲覧禁止規則ではない
 - AI別資料は相互参照できるが、作成元以外のAIは変更しない。Codexは.claude/を、Claude Codeは.codex/を変更しない
@@ -58,7 +59,9 @@ Git保存対象は .gitignore、AGENTS.md、ReDesktop/ だけとする。.codex/
 - 管理対象の変更とGit保存にはユーザーの明示指示を必要とする
 - コミットの名義は個人を特定しない値（`ReDesktop-dev <redesktop-dev@localhost>`）をGitルートのローカル設定に置く
 
-外部リモートは使用せず、ローカルGitへのコミットを「Git保存」と呼ぶ。2026-10-04に記録・再生をStartForm方式へ刷新した際、Gitもこの構成で新しく始めた。それ以前の履歴（旧 `ReDesktop/.git`）は継承せず、`_works/Trash/旧Git_ReDesktop_20261004.git` に保管している。
+Linuxサーバー上の実体を正とする。GitHubや外部で作られた資料（Claude.aiの仕様相談など）が古い版を前提にしていても、それは同期の食い違いにすぎない。作業は常に、AIが認識できる最新の実体から始め、食い違いは報告に一筆記す。
+
+ローカルGitへのコミットを「Git保存」と呼ぶ。GitHub（`https://github.com/koita5959-ux/ReDesktop` の master）は、Claude.aiが仕様相談で参照するための写しであり、Git保存の後に `ReDesktop/sync-github.ps1` でローカル→GitHubの一方向だけ同期する。GitHub側の変更は取り込まず、Claude.aiの資料は docs/ へ写してからGit保存する。2026-10-04に記録・再生をStartForm方式へ刷新した際、Gitもこの構成で新しく始めた。それ以前の履歴（旧 `ReDesktop/.git`）は継承せず、`_works/Trash/旧Git_ReDesktop_20261004.git` に保管している。
 
 ## 5. Windows実行経路と既知のアクセス条件
 

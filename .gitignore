@@ -10,3 +10,6 @@
 
 # プログラムソースと、ソース内の個別.gitignore。
 !/ReDesktop/
+
+# Claude.aiと共有する資料（GitHubへ同期し、仕様相談で参照してもらう）。
+!/docs/

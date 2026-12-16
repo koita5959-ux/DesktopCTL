@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.03"
+#define MyAppVersion "1.06"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -520,6 +520,46 @@ begin
   InstallLog('別の場所を削除 path=' + Path + ' result=' + BoolText(DelTree(Path, True, True, True)));
 end;
 
+procedure ReleaseFixation(InstallDir, ExePath: String);
+var
+  ResultCode: Integer;
+begin
+  { 起動の固定で Windows 側へ書いたもの（自動サインイン・起動するOS・タスクバー・AppLocker・
+    全アカウント共通の自動起動）を、admin フォルダーを消す前に固定する前の値へ戻す。
+    固定する前の値は admin\policy.json にしかなく、先に消すと戻せなくなる。
+    DesktopCTL.exe --release <インストール先> が「解除する」と同じ処理を行う。 }
+  if not FileExists(AddBackslash(InstallDir) + 'admin\policy.json') then
+  begin
+    InstallLog('固定の解除: 管理者の設定なし path=' + InstallDir);
+    Exit;
+  end;
+  if not FileExists(ExePath) then
+  begin
+    InstallLog('固定の解除: 実行ファイルなし exe=' + ExePath);
+    Exit;
+  end;
+
+  if Exec(ExePath, '--release "' + RemoveBackslashUnlessRoot(InstallDir) + '"', '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    InstallLog('固定の解除: path=' + InstallDir + ' exe=' + ExePath + ' exitCode=' + IntToStr(ResultCode))
+  else
+    InstallLog('固定の解除: 起動できない path=' + InstallDir + ' exe=' + ExePath + ' error=' + IntToStr(ResultCode));
+
+  if ResultCode <> 0 then
+    SuppressibleMsgBox(
+      '起動の固定で変えたWindowsの設定（自動サインイン・起動するOS・タスクバー・許可範囲）を' + Chr(13) + Chr(10) +
+      '元に戻せなかった可能性があります。このまま続けます。' + Chr(13) + Chr(10) +
+      '（' + InstallDir + '）',
+      mbError, MB_OK, IDOK);
+end;
+
+function BundledExePath: String;
+begin
+  { インストール済みの古い版には解除の入口がないため、このインストーラーが持つ実行ファイルを使う。 }
+  ExtractTemporaryFile('{#MyAppExeName}');
+  Result := ExpandConstant('{tmp}\{#MyAppExeName}');
+end;
+
 function PrepareUpdate(ResetData: Boolean): Boolean;
 var
   I: Integer;
@@ -553,6 +593,7 @@ begin
 
   if ResetData then
   begin
+    ReleaseFixation(TargetPath, BundledExePath);
     DeleteEntriesExcept(AddBackslash(TargetPath) + 'data', False, True, '初期状態に戻す');
     { 管理者の設定も保存データとして消す。起動の固定も外れるため、自動起動のショートカットも消す。 }
     if DirExists(AddBackslash(TargetPath) + 'admin') then
@@ -596,6 +637,8 @@ begin
   KillAppBeforeWizard;
   InstallLog('実行中のアプリを終了 stillRunning=' +
     BoolText(IsProcessRunning('{#MyAppExeName}')));
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+    ReleaseFixation(FoundPaths[I], BundledExePath);
   DeleteDetectedDirectories;
   for I := 0 to GetArrayLength(FoundPaths) - 1 do
     InstallLog('全削除 path=' + FoundPaths[I] + ' remaining=' + BoolText(DirExists(FoundPaths[I])));
@@ -606,10 +649,16 @@ begin
 end;
 
 function CleanAllDetectedInstallationsFromUninstaller(): Boolean;
+var
+  I: Integer;
 begin
   { setup.exe側と同じ追跡削除。実行中のunins000.exe自体は、
     Inno Setup標準処理と[UninstallDelete]が終了時に削除する。 }
   KillAppFromUninstaller;
+  { 消す前に固定を解除する。アンインストーラーは実行ファイルを持たないため、
+    インストール済みの実行ファイル（このアンインストーラーと同じ版）を使う。 }
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+    ReleaseFixation(FoundPaths[I], AddBackslash(UninstallerDirectory) + '{#MyAppExeName}');
   DeleteDetectedDirectoriesExceptCurrentApp;
   DeleteInstallRegistrationsAndShortcuts;
   Result := True;

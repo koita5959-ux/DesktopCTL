@@ -12,6 +12,12 @@ internal static class StartupRegistration
     /// <summary>PC起動時の自動起動に付ける引数。付いていれば画面を出さずに再現だけ行って閉じる。</summary>
     public const string StartupArgument = "--startup";
 
+    /// <summary>
+    /// タスクバーの「元の画面に戻す」に付ける引数（段階A）。画面を出さずに記録した画面を再現して閉じる。
+    /// 開いているウインドウはそのまま使い、閉じたものだけを開き直す（StartFormの再現 Step1）。
+    /// </summary>
+    public const string RestoreArgument = "--restore";
+
     private const string ShortcutName = "DesktopCTL.lnk";
 
     private static string CommonShortcutPath => Path.Combine(

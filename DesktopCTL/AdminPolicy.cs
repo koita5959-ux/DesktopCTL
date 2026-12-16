@@ -31,6 +31,8 @@ internal sealed class AdminPolicy
     public RestrictionState? Restriction { get; set; }
     /// <summary>起動の固定で変えた自動サインインと起動するOSの、固定する前の値と結果（BootSignInFixer）。</summary>
     public BootSignInState? BootSignIn { get; set; }
+    /// <summary>起動の固定で当てたタスクバーの並びの、固定する前の値と結果（TaskbarLayoutFixer。段階A）。</summary>
+    public TaskbarLayoutState? TaskbarLayout { get; set; }
     /// <summary>「起動の固定」の画面で、パスワードを空にすることを管理者が確かめたアカウント。これ以外は空にしない。</summary>
     public string? PasswordClearApprovedFor { get; set; }
 
@@ -93,6 +95,24 @@ internal sealed class AdminPolicy
         public List<string> Messages { get; set; } = new();
     }
 
+    public sealed class TaskbarLayoutState
+    {
+        public bool Applied { get; set; }
+        /// <summary>当てた先（起動アカウント）。</summary>
+        public string? UserSid { get; set; }
+        public string? Account { get; set; }
+        /// <summary>固定する前のポリシーの値（なければnull＝解除で消す）。</summary>
+        public string? OriginalStartLayoutFile { get; set; }
+        public int? OriginalLockedStartLayout { get; set; }
+        /// <summary>固定する前の検索ボックスとタスクビューのボタンの設定（なければnull＝解除で消す）。</summary>
+        public int? OriginalSearchboxTaskbarMode { get; set; }
+        public int? OriginalShowTaskViewButton { get; set; }
+        /// <summary>並べたもの（「名前=中身」）。</summary>
+        public List<string> Pins { get; set; } = new();
+        /// <summary>直近の保存での結果（画面に出す）。</summary>
+        public List<string> Messages { get; set; } = new();
+    }
+
     public sealed class RuleRecord
     {
         public string AppKey { get; set; } = string.Empty;
@@ -112,9 +132,70 @@ internal sealed class AdminPolicy
         public string Reason { get; set; } = string.Empty;
     }
 
-    public static string Directory { get; } = Path.Combine(AppPaths.ApplicationDirectory, "admin");
+    // 解除（--release）でインストーラーが別の場所の実行ファイルから呼ぶときだけ、対象のインストール先を指す。
+    private static string? _directoryOverride;
 
-    public static string PolicyPath { get; } = Path.Combine(Directory, "policy.json");
+    public static string Directory => _directoryOverride ?? Path.Combine(AppPaths.ApplicationDirectory, "admin");
+
+    public static string PolicyPath => Path.Combine(Directory, "policy.json");
+
+    /// <summary>
+    /// アンインストール・「初期状態に戻す」の前に、インストーラーが付ける引数。
+    /// 続けてインストール先のフォルダーを渡す（インストーラーは自分の持つ新しい実行ファイルから呼ぶため）。
+    /// </summary>
+    public const string ReleaseArgument = "--release";
+
+    /// <summary>
+    /// 起動の固定で Windows 側へ書いたもの（自動サインイン・起動するOS・タスクバー・AppLocker・
+    /// 全アカウント共通の自動起動）を、固定する前の値へ戻す。admin フォルダーを消す前に呼ぶ
+    /// （消すと固定する前の値がなくなり、戻せなくなるため）。中身は「解除する」での保存と同じ。
+    /// 戻り値は終了コード：0＝戻した・戻すものなし、1＝失敗、2＝管理者の権限がない。
+    /// </summary>
+    public static int ReleaseForRemoval(string? installDirectory)
+    {
+        if (!string.IsNullOrWhiteSpace(installDirectory))
+        {
+            string dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory.Trim('"')));
+            _directoryOverride = Path.Combine(dir, "admin");
+            // ログは対象のインストール先へ続けて書く（「初期状態に戻す」ではログが残る）。
+            string logDir = Path.Combine(dir, "data", "logs");
+            if (System.IO.Directory.Exists(logDir))
+                ExecutionLogger.Attach(Path.Combine(logDir, "current.log"));
+        }
+        ExecutionLogger.Info($"=== 解除（アンインストール・初期状態に戻す前） admin={Directory} exe={Environment.ProcessPath} ===");
+
+        if (!AccountRole.IsElevated())
+        {
+            ExecutionLogger.Warn("Release: 管理者の権限で動いていないため何もしない");
+            return 2;
+        }
+
+        var policy = Load();
+        if (policy == null)
+        {
+            ExecutionLogger.Info("Release: 管理者の設定なし → 自動起動の登録だけ消す");
+            StartupRegistration.ApplyCommon(false);
+            return 0;
+        }
+
+        try
+        {
+            policy.StartupFixed = false;
+            policy.PasswordClearApprovedFor = null;
+            policy.Save();
+            ExecutionLogger.Info(
+                "Release: 完了 " +
+                $"bootSignIn=[{string.Join(" / ", policy.BootSignIn?.Messages ?? new())}] " +
+                $"taskbar=[{string.Join(" / ", policy.TaskbarLayout?.Messages ?? new())}] " +
+                $"appLocker={policy.Restriction?.Status}:{policy.Restriction?.Message}");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("Release: 解除に失敗", ex);
+            return 1;
+        }
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -151,6 +232,8 @@ internal sealed class AdminPolicy
         Restriction = AppLockerRestriction.Reconcile(this, saved?.Restriction);
         // 自動サインインと起動するOSを揃える。固定する前の値は保存済みのファイルから引き継ぐ。
         BootSignIn = BootSignInFixer.Reconcile(this, saved?.BootSignIn);
+        // タスクバーの並びを記録から作り直す（段階A）。admin の権限を整えた後に admin\taskbar へ書く。
+        TaskbarLayout = TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
         UpdatedAt = DateTime.Now;
         UpdatedBy = WindowsIdentity.GetCurrent().Name;
         var tempPath = PolicyPath + ".tmp";

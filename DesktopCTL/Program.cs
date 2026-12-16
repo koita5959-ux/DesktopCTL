@@ -39,6 +39,15 @@ static class Program
             return;
         }
 
+        // インストーラーがアンインストール・「初期状態に戻す」の前に呼ぶ入口。起動の固定で Windows 側へ
+        // 書いたものを戻して終わる。画面は出さず、多重起動判定もしない。インストーラーの一時フォルダーから
+        // 動くことがあるため、保存データのフォルダーを作る処理（AppPaths.Initialize）も行わない。
+        if (args.Length >= 2 && args[1] == AdminPolicy.ReleaseArgument)
+        {
+            Environment.ExitCode = AdminPolicy.ReleaseForRemoval(args.Length >= 3 ? args[2] : null);
+            return;
+        }
+
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] ===");
         foreach (var warning in AppPaths.MigrationWarnings)
@@ -105,7 +114,7 @@ static class Program
         }
 
         MessageBox.Show(
-            "PC起動時の画面の再現を実行中です。\n終わってから、もう一度開いてください。",
+            "画面の再現を実行中です。\n終わってから、もう一度開いてください。",
             DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 }

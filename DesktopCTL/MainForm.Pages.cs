@@ -340,38 +340,56 @@ public partial class MainForm
 
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
-        bool hasAccount = !string.IsNullOrWhiteSpace(policy?.ManagedAccount);
         int allowedCount = policy?.Apps.Count(a => a.Allowed) ?? 0;
         bool isFixed = policy?.StartupFixed == true;
+        // 起動アカウントは選ばず、固定の操作をしているアカウントにする（2026-12-16利用者合意）。
+        // 固定中は固定したアカウントを見せる。
+        string currentAccount = AccountRole.CurrentAccountName;
+        bool currentIsAdmin = AccountRole.IsAdministratorMember(currentAccount);
 
         AddRow(page, Heading(isFixed ? "現在：固定中" : "現在：解除中"));
         AddRow(page, Note(string.Join("\n", new[]
         {
-            "起動アカウント：" + (hasAccount ? policy!.ManagedAccount : "未指定"),
+            "起動アカウント：" + (isFixed
+                ? policy!.ManagedAccount
+                : currentIsAdmin
+                    ? "（管理者のアカウントでは固定できません。利用者のアカウントで「管理者指定起動」して行ってください）"
+                    : $"{currentAccount}（このアカウントで固定します）"),
             "記録した画面：" + (record == null ? "なし" : $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件"),
             "許可範囲：" + (policy == null || policy.Apps.Count == 0 ? "未設定" : $"{allowedCount} 件を許可"),
             "PC起動時の自動起動：" + (StartupRegistration.IsCommonRegistered ? "登録あり" : "登録なし"),
             "自動サインイン：" + (policy?.BootSignIn?.SignInApplied == true ? $"{policy.BootSignIn.SignInAccount} で設定済み" : "設定なし"),
-            "起動するOS：" + (policy?.BootSignIn?.BootApplied == true ? "このWindowsに固定（選択画面なし）" : "固定なし")
+            "起動するOS：" + (policy?.BootSignIn?.BootApplied == true ? "このWindowsに固定（選択画面なし）" : "固定なし"),
+            "タスクバー：" + (policy?.TaskbarLayout?.Applied == true
+                ? $"{policy.TaskbarLayout.Account} は記録したアプリと「{TaskbarLayoutFixer.RestoreShortcutName}」だけ（{policy.TaskbarLayout.Pins.Count} 個）"
+                : "Windowsの標準")
         }), gray: false));
         AddRow(page, Note("※固定すると、起動アカウントのパスワードを空にして自動でサインインさせ、起動するOSをこのWindowsに決めます。" +
+                          "起動アカウントのタスクバーは、記録した画面のアプリと「元の画面に戻す」だけにします（記録しなおすと作り直します）。" +
                           "許可範囲はWindowsの制限（AppLocker）へ記録だけのモードで書き込みます（止めることはしません）。" +
-                          "解除すると、自動サインインと起動するOSを元に戻し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のままです）。"));
+                          "解除すると、自動サインインと起動するOSとタスクバーを元に戻し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のままです）。"));
 
         var btnFix = PageButton("固定する", 150);
         btnFix.Enabled = !isFixed;
         btnFix.Click += async (s, e) =>
         {
-            if (!hasAccount || record == null)
+            if (currentIsAdmin)
             {
-                MessageBox.Show(this, "固定するには、許可範囲での起動アカウントの指定と画面の記録が必要です。",
+                MessageBox.Show(this,
+                    "管理者のアカウントは起動アカウントにできません。\n利用者のアカウントで「管理者指定起動」して固定してください。",
+                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (record == null)
+            {
+                MessageBox.Show(this, "固定するには、画面の記録が必要です。",
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             // PC起動時に自動でサインインするため、パスワードがあれば空にする。消したパスワードは戻せないので確かめる。
-            if (BootSignInFixer.HasPassword(policy!.ManagedAccount!) &&
+            if (BootSignInFixer.HasPassword(currentAccount) &&
                 MessageBox.Show(this,
-                    $"{policy.ManagedAccount} にはパスワードがあります。\n\n" +
+                    $"{currentAccount} にはパスワードがあります。\n\n" +
                     "PCの起動時に自動でサインインするため、パスワードを消して空にします。" +
                     "消したパスワードは元に戻せません（固定を解除しても空のままです）。\n\n続けますか？",
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
@@ -389,6 +407,8 @@ public partial class MainForm
     private async Task SetStartupFixedAsync(bool startupFixed)
     {
         var current = AdminPolicy.Load() ?? new AdminPolicy();
+        if (startupFixed)
+            current.ManagedAccount = AccountRole.CurrentAccountName;
         current.StartupFixed = startupFixed;
         current.PasswordClearApprovedFor = startupFixed ? current.ManagedAccount : null;
         if (await SavePolicyAsync(current, startupFixed ? "起動の固定" : "起動の固定の解除"))
@@ -396,7 +416,8 @@ public partial class MainForm
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
             var saved = AdminPolicy.Load();
             MessageBox.Show(this, ((startupFixed ? "固定しました。" : "解除しました。") + "\n\n" +
-                BootSignInFixer.Describe(saved) + "\n\n" + AppLockerRestriction.Describe(saved)).TrimEnd(), Program.DisplayName,
+                BootSignInFixer.Describe(saved) + "\n\n" + TaskbarLayoutFixer.Describe(saved) + "\n\n" +
+                AppLockerRestriction.Describe(saved)).TrimEnd(), Program.DisplayName,
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         RefreshPage();

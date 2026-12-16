@@ -11,6 +11,7 @@ namespace DesktopCTL;
 /// 利用者のアカウント：記録の状況を見るだけ（「管理者指定起動」でパスワードが通れば管理者の画面）。
 /// 起動の種類
 ///   - PC起動時の自動起動（--startup）：画面を出さず、固定中かつ起動アカウントなら記録を再現して閉じる
+///   - タスクバーの「元の画面に戻す」（--restore）：画面を出さず、記録を再現して閉じる（段階A）
 ///   - それ以外：画面を開く
 /// 画面の中身（カテゴリーごとのページ）は MainForm.Pages.cs。
 /// </summary>
@@ -21,6 +22,8 @@ public partial class MainForm : Form
     private bool _isBusy;
     // PC起動時の自動起動（画面を出さずに再現だけ行う）。
     private readonly bool _startupMode;
+    // タスクバーの「元の画面に戻す」（画面を出さずに再現だけ行う。段階A）。
+    private readonly bool _restoreMode;
     // 管理者のグループに属するアカウントか。
     private readonly bool _isAdminAccount;
     // 利用者のアカウントで「管理者指定起動」のパスワードが通った。
@@ -41,10 +44,12 @@ public partial class MainForm : Form
 
         var args = Environment.GetCommandLineArgs();
         _startupMode = args.Any(a => a.Equals(StartupRegistration.StartupArgument, StringComparison.OrdinalIgnoreCase));
+        _restoreMode = !_startupMode &&
+            args.Any(a => a.Equals(StartupRegistration.RestoreArgument, StringComparison.OrdinalIgnoreCase));
         ExecutionLogger.Info(
-            $"MainForm: startupMode={_startupMode} account={AccountRole.CurrentAccountName} adminAccount={_isAdminAccount}");
+            $"MainForm: startupMode={_startupMode} restoreMode={_restoreMode} account={AccountRole.CurrentAccountName} adminAccount={_isAdminAccount}");
 
-        if (_startupMode)
+        if (_startupMode || _restoreMode)
         {
             // 画面は出さない。再現の知らせだけを前面に出せるよう、画面外の1ピクセルに置く。
             StartPosition = FormStartPosition.Manual;
@@ -57,7 +62,9 @@ public partial class MainForm : Form
             // 題名は空（2つ目の起動が「再現中」と判断できるように。Program.ShowExistingInstance参照）。
             Text = string.Empty;
             Shown += ScheduleStartupRestore;
-            ExecutionLogger.Info("MainForm: PC起動時の再現を予約（終わったら閉じる）");
+            ExecutionLogger.Info(_restoreMode
+                ? "MainForm: 元の画面に戻す再現を予約（終わったら閉じる）"
+                : "MainForm: PC起動時の再現を予約（終わったら閉じる）");
         }
         else
         {
@@ -84,7 +91,10 @@ public partial class MainForm : Form
         {
             try
             {
-                await RestoreOnStartupAsync();
+                if (_restoreMode)
+                    await RestoreOnDemandAsync();
+                else
+                    await RestoreOnStartupAsync();
             }
             catch (Exception ex)
             {
@@ -209,6 +219,26 @@ public partial class MainForm : Form
         if (await RestoreProfileAsync(profile, "起動時の復元") && _isAdminAccount)
             await RestoreElevatedAppsAsync(profile, "起動時の復元");
     }
+
+    /// <summary>
+    /// タスクバーの「元の画面に戻す」（段階A）。利用者の権限のまま、記録した画面を確認なしで再現する。
+    /// 開いているウインドウはそのまま使い、閉じたものだけを開き直す（StartFormの再現 Step1）。
+    /// 設定を変えるものではないため、起動の固定やアカウントでは止めない。
+    /// </summary>
+    private async Task RestoreOnDemandAsync()
+    {
+        var profile = RestoreStateStore.Load(AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName);
+        if (profile == null || profile.Entries.Count == 0)
+        {
+            ExecutionLogger.Info("RestoreOnDemand: 記録なし → 何もしない");
+            return;
+        }
+
+        ExecutionLogger.Info(
+            $"RestoreOnDemand: 記録から{profile.Entries.Count}件を確認なしで再現 account={AccountRole.CurrentAccountName}");
+        if (await RestoreProfileAsync(profile, "元の画面に戻す") && _isAdminAccount)
+            await RestoreElevatedAppsAsync(profile, "元の画面に戻す");
+    }
     /// <summary>
     /// 記録時に管理者として動いていたアプリを、管理者の許可を1回だけ求めて開き、記録した位置へ
     /// 戻す（DesktopCTLの再起動時だけの扱い。2026-10-06利用者合意）。該当アプリがなければ
@@ -281,6 +311,20 @@ public partial class MainForm : Form
             ExecutionLogger.Info($"画面の記録を保存 path={AppPaths.SnapshotPath} entries={profile.Entries.Count}");
             MessageBox.Show(this, $"今の画面を記録しました。\n（{profile.Entries.Count}件）", Program.DisplayName,
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+            // 固定中なら、タスクバーの並びも新しい記録から作り直す（段階A。次の起動から反映）。
+            // 作り直しは管理者の権限が要るため、管理者の設定を保存しなおして行う。
+            var policy = AdminPolicy.Load();
+            if (CanManage && policy?.StartupFixed == true)
+            {
+                ExecutionLogger.Info("画面の記録: 固定中のためタスクバーの並びを作り直す");
+                if (await SavePolicyAsync(policy, "記録しなおしでのタスクバーの作り直し"))
+                {
+                    var text = TaskbarLayoutFixer.Describe(AdminPolicy.Load());
+                    if (text.Length > 0)
+                        MessageBox.Show(this, text, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
         }
         catch (Exception ex)
         {

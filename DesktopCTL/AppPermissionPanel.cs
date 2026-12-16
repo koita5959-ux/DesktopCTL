@@ -31,7 +31,8 @@ internal sealed class AppPermissionPanel : UserControl
 
     private readonly Func<AdminPolicy, Task<bool>> _savePolicy;
 
-    private readonly ComboBox _cmbAccount;
+    private readonly string _currentAccount;
+    private readonly bool _currentIsAdmin;
     private readonly ListView _list;
     private readonly Label _lblCount;
     private readonly CheckBox _chkGroups;
@@ -39,11 +40,6 @@ internal sealed class AppPermissionPanel : UserControl
     private bool _sortDescending;
 
     private sealed record Candidate(string Key, string Name, string Source, string DisplayPath, string Category);
-
-    private sealed record AccountItem(string Name, bool IsAdmin)
-    {
-        public override string ToString() => IsAdmin ? $"{Name}（管理者）" : Name;
-    }
 
     public AppPermissionPanel(Func<AdminPolicy, Task<bool>> savePolicy)
     {
@@ -66,36 +62,22 @@ internal sealed class AppPermissionPanel : UserControl
             Font = new Font(Font, FontStyle.Bold),
             Margin = new Padding(0, 6, 10, 0)
         });
-        _cmbAccount = new ComboBox
+        // 起動アカウントは選ばず、いま操作しているアカウントにする（2026-12-16利用者合意。設定は
+        // 利用者のアカウントで画面を準備し、その場で管理者指定起動して行うため）。
+        _currentAccount = AccountRole.CurrentAccountName;
+        _currentIsAdmin = AccountRole.IsAdministratorMember(_currentAccount);
+        accountRow.Controls.Add(new Label
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = 260,
-            Margin = new Padding(0, 2, 0, 0)
-        };
-        string? managed = AdminPolicy.Load()?.ManagedAccount;
-        var accounts = AccountRole.ListSignInAccounts();
-        foreach (var (name, isAdmin) in accounts)
-        {
-            var item = new AccountItem(name, isAdmin);
-            _cmbAccount.Items.Add(item);
-            if (string.Equals(name, managed, StringComparison.OrdinalIgnoreCase))
-                _cmbAccount.SelectedItem = item;
-        }
-        accountRow.Controls.Add(_cmbAccount);
-        if (accounts.Count == 0)
-        {
-            accountRow.Controls.Add(new Label
-            {
-                Text = "サインイン画面のアカウントを読めませんでした。ログを確認してください。",
-                AutoSize = true,
-                ForeColor = SystemColors.GrayText,
-                Margin = new Padding(10, 6, 0, 0)
-            });
-        }
+            Text = _currentIsAdmin
+                ? $"{_currentAccount}（管理者）　※管理者のアカウントは起動アカウントにできません。利用者のアカウントで「管理者指定起動」して行ってください。"
+                : _currentAccount,
+            AutoSize = true,
+            Margin = new Padding(0, 6, 0, 0)
+        });
 
         var guide = new Label
         {
-            Text = "選んだアカウントが使ってよいアプリをチェックして保存します。候補のアカウントは、サインイン画面に出るアカウントです。\n" +
+            Text = "このアカウントが使ってよいアプリをチェックして保存します。\n" +
                    "※起動の固定中は、Windowsの制限（AppLocker）へ記録だけのモードで書き込みます。止めることはせず、許可していない起動を記録します。",
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
@@ -431,15 +413,16 @@ internal sealed class AppPermissionPanel : UserControl
 
     private async Task SaveAsync()
     {
-        if (_cmbAccount.SelectedItem is not AccountItem account)
+        if (_currentIsAdmin)
         {
-            MessageBox.Show(FindForm(), "起動アカウントを選んでください。", Program.DisplayName,
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(FindForm(),
+                "管理者のアカウントは起動アカウントにできません。\n利用者のアカウントで「管理者指定起動」して行ってください。",
+                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
-        policy.ManagedAccount = account.Name;
+        policy.ManagedAccount = _currentAccount;
         policy.Apps = _list.Items.Cast<ListViewItem>()
             .Select(i => (Item: i, App: (Candidate)i.Tag!))
             .Select(x => new AdminPolicy.AllowedApp

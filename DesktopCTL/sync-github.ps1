@@ -98,7 +98,8 @@ if (-not $isAncestor) {
     if ($LASTEXITCODE -eq 0) {
         $remoteOnly = @(Invoke-Git rev-list "$localHead..$remoteHead" | Where-Object { $_ })
         # 保存ごとに変えたファイルを調べる（名前の変更は元と先の両方を数える）
-        $touched = @(Invoke-Git log --format= --name-only --no-renames -m "$localHead..$remoteHead" | Where-Object { $_ } | Sort-Object -Unique)
+        # NUL区切りで受け取り、日本語名などが引用符付きの記号に置き換えられないようにする
+        $touched = @(((Invoke-Git log --format= --name-only --no-renames -m -z "$localHead..$remoteHead") -join "`n") -split "`0" | Where-Object { $_ } | Sort-Object -Unique)
         $outside = @($touched | Where-Object { -not $_.StartsWith("docs/") })
         if ($outside.Count -gt 0) {
             Write-Host "GitHub側に、docs/ 以外に触れる保存があります（$($remoteOnly.Count)件）。取り込みません。" -ForegroundColor Yellow

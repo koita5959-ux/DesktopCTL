@@ -75,7 +75,7 @@ Git保存対象は .gitignore、AGENTS.md、DesktopCTL/、docs/ だけとする�
 
 Linuxサーバー上の実体を正とする。GitHubや外部で作られた資料（Claude.aiの仕様相談など）が古い版を前提にしていても、それは同期の食い違いにすぎない。作業は常に、AIが認識できる最新の実体から始め、食い違いは報告に一筆記す。
 
-ローカルGitへのコミットを「Git保存」と呼ぶ。GitHub（`https://github.com/koita5959-ux/DesktopCTL` の main）は、Claude.aiが仕様相談で参照するための写しであり、Git保存の後に `DesktopCTL/sync-github.ps1` でローカル→GitHubの一方向だけ同期する。GitHub側の変更は取り込まず、Claude.aiの資料は docs/ へ写してからGit保存する。旧 `ReDesktop` リポジトリーは刷新前との比較用に残し、同期しない。
+ローカルGitへのコミットを「Git保存」と呼ぶ。GitHub（`https://github.com/koita5959-ux/DesktopCTL` の main）は、Claude.aiが仕様相談で参照するための写しであり、Git保存の後に `DesktopCTL/sync-github.ps1` で同期する。Claude.ai は GitHub の main の docs/ に直接保存してよい。同期のとき、docs/ の中だけを変えた GitHub 側の保存は取り込む。docs/ 以外に触れる GitHub 側の保存があれば、取り込まずに止めて報告する。旧 `ReDesktop` リポジトリーは刷新前との比較用に残し、同期しない。
 
 ## 5. Windows実行経路と既知のアクセス条件
 

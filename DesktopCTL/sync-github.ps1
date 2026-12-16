@@ -1,7 +1,8 @@
 ﻿<#
 ローカルGit（Linuxサーバー上の実体）をGitHubへ同期する標準フロー。
-AGENTS.md第4章「Linuxサーバー上の実体を正とする」に従い、送る向きはローカル→GitHubの一方向だけ。
-GitHub側の変更を取り込むことはしない（Claude.aiの資料はdocs/へ写してからGit保存する）。
+AGENTS.md第4章「Linuxサーバー上の実体を正とする」に従い、送る向きは原則ローカル→GitHubの一方向。
+例外として、GitHub側の保存が docs/ の中だけを変えている場合に限り、取り込んでから送る（Claude.aiがGitHubのdocs/へ直接保存した資料）。
+docs/ 以外に触れるGitHub側の保存があれば、取り込まずに止めて報告する。
 
 前提:
   - 作業ツリーに未保存の変更がないこと（Git保存の後に実行する）
@@ -90,6 +91,45 @@ if ($localHead -eq $remoteHead) {
 
 & git -C $root merge-base --is-ancestor $remoteHead $localHead
 $isAncestor = ($LASTEXITCODE -eq 0)
+
+# --- 3b. ローカルにないGitHub側の保存が docs/ の中だけなら取り込む ---
+if (-not $isAncestor) {
+    & git -C $root merge-base $localHead $remoteHead *> $null
+    if ($LASTEXITCODE -eq 0) {
+        $remoteOnly = @(Invoke-Git rev-list "$localHead..$remoteHead" | Where-Object { $_ })
+        # 保存ごとに変えたファイルを調べる（名前の変更は元と先の両方を数える）
+        $touched = @(Invoke-Git log --format= --name-only --no-renames -m "$localHead..$remoteHead" | Where-Object { $_ } | Sort-Object -Unique)
+        $outside = @($touched | Where-Object { -not $_.StartsWith("docs/") })
+        if ($outside.Count -gt 0) {
+            Write-Host "GitHub側に、docs/ 以外に触れる保存があります（$($remoteOnly.Count)件）。取り込みません。" -ForegroundColor Yellow
+            Write-Host "docs/ 以外のファイル:`n  $($outside -join "`n  ")"
+        } else {
+            Write-Host "GitHub側の docs/ の保存を取り込みます（$($remoteOnly.Count)件）:" -ForegroundColor Yellow
+            Write-Host "  $($touched -join "`n  ")"
+            & git -C $root merge-base --is-ancestor $localHead $remoteHead
+            if ($LASTEXITCODE -eq 0) {
+                Invoke-Git merge --ff-only "$remoteName/$remoteBranch" | Out-Null
+            } else {
+                $saved = $ErrorActionPreference
+                $ErrorActionPreference = "Continue"
+                $mergeOut = & git -C $root merge --no-ff --no-edit "$remoteName/$remoteBranch" 2>&1 | ForEach-Object { "$_" }
+                $mergeCode = $LASTEXITCODE
+                $ErrorActionPreference = $saved
+                if ($mergeCode -ne 0) {
+                    & git -C $root merge --abort 2>&1 | Out-Null
+                    throw "docs/ の取り込みで食い違いが起きたため、取り込みを取り消して止めました。`n$mergeOut"
+                }
+            }
+            $localHead = (Invoke-Git rev-parse HEAD).Trim()
+            Write-Host "取り込み後のローカル: $localHead"
+            if ($localHead -eq $remoteHead) {
+                Write-Host "GitHubは最新です。送るものはありません。" -ForegroundColor Green
+                exit 0
+            }
+            $isAncestor = $true
+        }
+    }
+}
 
 # --- 4. 送る ---
 if ($isAncestor) {

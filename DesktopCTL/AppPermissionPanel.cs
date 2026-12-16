@@ -1,0 +1,391 @@
+namespace DesktopCTL;
+
+/// <summary>
+/// 「許可範囲」のページ。利用者が使ってよいアプリのチェックリスト（旧版の管理画面から移した）。
+/// ・候補：記録した画面にあるアプリ（最初からチェック）、スタートメニュー（全ユーザー分と
+///   このアカウントの分）のショートカット、Windows標準のシステム機能（設定・コントロールパネル等。
+///   スタートメニューのショートカットからは拾えないため固定で加える）
+/// ・カテゴリー別の表示と、列見出しの押下による並べ替え（2026-12-16利用者依頼）
+/// 許可リストはまだアプリを止める仕組みにつないでいない（保存だけ）。
+/// </summary>
+internal sealed class AppPermissionPanel : UserControl
+{
+    private const string SourceRemembered = "remembered";
+    private const string SourceStartMenu = "startMenu";
+    private const string SourceSystem = "system";
+
+    private const string CategorySystem = "システム機能（Windows）";
+    private const string CategoryBrowser = "ブラウザー";
+    private const string CategoryOffice = "Microsoft Office";
+    private const string CategoryAdobe = "Adobe";
+    private const string CategoryOther = "その他のアプリ";
+    private static readonly string[] CategoryOrder =
+        { CategorySystem, CategoryBrowser, CategoryOffice, CategoryAdobe, CategoryOther };
+
+    private static readonly HashSet<string> BrowserExecutables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "iexplore.exe"
+    };
+
+    private readonly Func<AdminPolicy, Task<bool>> _savePolicy;
+
+    private readonly ListView _list;
+    private readonly Label _lblCount;
+    private readonly CheckBox _chkGroups;
+    private int _sortColumn;
+    private bool _sortDescending;
+
+    private sealed record Candidate(string Key, string Name, string Source, string DisplayPath, string Category);
+
+    public AppPermissionPanel(Func<AdminPolicy, Task<bool>> savePolicy)
+    {
+        _savePolicy = savePolicy;
+        Dock = DockStyle.Fill;
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
+
+        var guide = new Label
+        {
+            Text = "チェックしたアプリを、利用者が使ってよいアプリとして保存します。\n" +
+                   "※今の段階では保存だけで、チェックのないアプリを止める仕組みはまだ働きません。",
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+
+        _chkGroups = new CheckBox
+        {
+            Text = "カテゴリー別に表示する",
+            AutoSize = true,
+            Checked = true,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        _chkGroups.CheckedChanged += (s, e) => _list!.ShowGroups = _chkGroups.Checked;
+
+        _list = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            CheckBoxes = true,
+            FullRowSelect = true,
+            ShowGroups = true,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        _list.Columns.Add("アプリ", 230);
+        _list.Columns.Add("カテゴリー", 150);
+        _list.Columns.Add("見つけた場所", 110);
+        _list.Columns.Add("実行ファイル", 380);
+        _list.ColumnClick += (s, e) => SortBy(e.Column);
+        _list.ItemChecked += (s, e) => UpdateCount();
+
+        _lblCount = new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 4) };
+
+        var btnSave = new Button
+        {
+            Text = "保存",
+            Size = new Size(120, 32),
+            Anchor = AnchorStyles.Right
+        };
+        btnSave.Click += async (s, e) =>
+        {
+            btnSave.Enabled = false;
+            try { await SaveAsync(); }
+            finally { btnSave.Enabled = true; }
+        };
+
+        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true, Margin = new Padding(0) };
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottom.Controls.Add(_lblCount, 0, 0);
+        bottom.Controls.Add(btnSave, 1, 0);
+
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.Controls.Add(guide, 0, 0);
+        layout.Controls.Add(_chkGroups, 0, 1);
+        layout.Controls.Add(_list, 0, 2);
+        layout.Controls.Add(bottom, 0, 3);
+        Controls.Add(layout);
+
+        LoadApps();
+    }
+
+    private void LoadApps()
+    {
+        var policy = AdminPolicy.Load() ?? new AdminPolicy();
+        var candidates = new Dictionary<string, Candidate>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. 記録した画面にあるアプリ。これが最初からチェックの入る側。
+        foreach (var (path, name) in new[]
+                 {
+                     (AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName)
+                 })
+        {
+            var profile = RestoreStateStore.Load(path, name);
+            if (profile == null) continue;
+            foreach (var entry in profile.Entries)
+            {
+                string key = KeyOf(entry);
+                if (string.IsNullOrEmpty(key) || candidates.ContainsKey(key)) continue;
+                string label = !string.IsNullOrWhiteSpace(entry.ApplicationName) ? entry.ApplicationName : entry.ProcessName;
+                candidates[key] = new Candidate(key, label, SourceRemembered, entry.ProcessPath, CategoryOf(entry.ProcessPath));
+            }
+        }
+        int rememberedCount = candidates.Count;
+
+        // 2. Windows標準のシステム機能（スタートメニューのショートカットからは拾えないものを含む）。
+        foreach (var (target, name) in SystemFunctions())
+        {
+            if (!candidates.ContainsKey(target))
+                candidates[target] = new Candidate(target, name, SourceSystem, target, CategorySystem);
+        }
+
+        // 3. スタートメニュー（全ユーザー分とこのアカウントの分）のショートカット。
+        foreach (var folder in new[]
+                 {
+                     Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                     Environment.GetFolderPath(Environment.SpecialFolder.Programs)
+                 })
+        {
+            foreach (var (target, name) in EnumerateShortcuts(folder))
+            {
+                string key = Normalize(target);
+                if (!candidates.ContainsKey(key))
+                    candidates[key] = new Candidate(key, name, SourceStartMenu, key, CategoryOf(target));
+            }
+        }
+
+        // 4. 保存済みの許可にあって、今は見つからないもの（アンインストール等）も残して見せる。
+        foreach (var app in policy.Apps)
+        {
+            if (!candidates.ContainsKey(app.Key))
+                candidates[app.Key] = new Candidate(app.Key, app.Name, app.Source, app.Key, CategoryOf(app.Key));
+        }
+
+        var saved = policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
+        var groups = CategoryOrder.ToDictionary(c => c, c => new ListViewGroup(c, c));
+
+        _list.BeginUpdate();
+        foreach (var group in groups.Values)
+            _list.Groups.Add(group);
+        foreach (var c in candidates.Values)
+        {
+            var item = new ListViewItem(c.Name)
+            {
+                Tag = c,
+                Group = groups[c.Category],
+                // 保存済みならその値、未保存なら「記録にあるものだけ許可」（最初は覚えた起動以外OFF）。
+                Checked = saved.TryGetValue(c.Key, out bool allowed) ? allowed : c.Source == SourceRemembered
+            };
+            item.SubItems.Add(c.Category);
+            item.SubItems.Add(DescribeSource(c.Source));
+            item.SubItems.Add(c.DisplayPath);
+            _list.Items.Add(item);
+        }
+        _list.EndUpdate();
+        SortBy(0, keepDirection: true);
+        UpdateCount();
+
+        ExecutionLogger.Info(
+            $"AppPermission: アプリ一覧 remembered={rememberedCount} total={candidates.Count} savedPolicy={policy.Apps.Count}");
+    }
+
+    private static string DescribeSource(string source) => source switch
+    {
+        SourceRemembered => "記録した画面",
+        SourceSystem => "Windows標準",
+        _ => "スタートメニュー"
+    };
+
+    /// <summary>
+    /// Windows標準のシステム機能。「設定」はスタートメニューのショートカットを持たないため、
+    /// 一覧に出すには固定で加える必要がある。実在するものだけを返す。
+    /// </summary>
+    private static IEnumerable<(string Target, string Name)> SystemFunctions()
+    {
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string system = Environment.SystemDirectory;
+        var list = new[]
+        {
+            (Path.Combine(windows, "ImmersiveControlPanel", "SystemSettings.exe"), "Windowsの設定"),
+            (Path.Combine(system, "control.exe"), "コントロール パネル"),
+            (Path.Combine(system, "cmd.exe"), "コマンド プロンプト"),
+            (Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe"), "Windows PowerShell"),
+            (Path.Combine(system, "Taskmgr.exe"), "タスク マネージャー"),
+            (Path.Combine(windows, "regedit.exe"), "レジストリ エディター"),
+            (Path.Combine(system, "mmc.exe"), "管理コンソール（コンピューターの管理など）")
+        };
+        foreach (var (target, name) in list)
+        {
+            if (File.Exists(target))
+                yield return (target, name);
+        }
+    }
+
+    private static string CategoryOf(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return CategoryOther;
+        string expanded = Environment.ExpandEnvironmentVariables(path);
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrEmpty(windows) &&
+            expanded.StartsWith(windows + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return CategorySystem;
+        if (BrowserExecutables.Contains(Path.GetFileName(expanded)))
+            return CategoryBrowser;
+        if (expanded.Contains(@"\Microsoft Office\", StringComparison.OrdinalIgnoreCase))
+            return CategoryOffice;
+        if (expanded.Contains(@"\Adobe\", StringComparison.OrdinalIgnoreCase))
+            return CategoryAdobe;
+        return CategoryOther;
+    }
+
+    private static string KeyOf(ProfileEntry entry)
+    {
+        if (string.Equals(entry.LaunchKind, LaunchKinds.WindowsApp, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(entry.AppUserModelId))
+            return entry.AppUserModelId;
+        return entry.ProcessPath ?? string.Empty;
+    }
+
+    /// <summary>記録（ScreenCapturer）と同じ置き換えを、このアカウントのフォルダーで行う。</summary>
+    private static string Normalize(string path)
+    {
+        foreach (var (folder, token) in new[]
+                 {
+                     (Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "%LOCALAPPDATA%"),
+                     (Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "%APPDATA%"),
+                     (Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "%USERPROFILE%")
+                 })
+        {
+            if (string.IsNullOrEmpty(folder)) continue;
+            if (path.Equals(folder, StringComparison.OrdinalIgnoreCase)) return token;
+            if (path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return token + path.Substring(folder.Length);
+        }
+        return path;
+    }
+
+    /// <summary>フォルダー以下のショートカットのうち、実行ファイルを指すもの。アンインストーラーは除く。</summary>
+    private static IEnumerable<(string Target, string Name)> EnumerateShortcuts(string folder)
+    {
+        if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+            yield break;
+
+        dynamic? shell = null;
+        try
+        {
+            var type = Type.GetTypeFromProgID("WScript.Shell");
+            if (type != null) shell = Activator.CreateInstance(type);
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("AppPermission: ショートカットを読む部品を使えなかった", ex);
+        }
+        if (shell == null)
+            yield break;
+
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(folder, "*.lnk", SearchOption.AllDirectories);
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error($"AppPermission: スタートメニューを読めなかった folder={folder}", ex);
+            yield break;
+        }
+
+        foreach (var file in files)
+        {
+            string name = Path.GetFileNameWithoutExtension(file);
+            if (name.Contains("uninstall", StringComparison.OrdinalIgnoreCase) || name.Contains("アンインストール"))
+                continue;
+
+            string target = string.Empty;
+            try
+            {
+                target = (string)shell.CreateShortcut(file).TargetPath;
+            }
+            catch { }
+
+            if (!string.IsNullOrWhiteSpace(target) &&
+                target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                !Path.GetFileName(target).Contains("unins", StringComparison.OrdinalIgnoreCase))
+            {
+                yield return (target, name);
+            }
+        }
+    }
+
+    // ===== 並べ替え =====
+
+    private void SortBy(int column, bool keepDirection = false)
+    {
+        if (!keepDirection)
+        {
+            _sortDescending = column == _sortColumn && !_sortDescending;
+            _sortColumn = column;
+        }
+        _list.ListViewItemSorter = new ItemComparer(_sortColumn, _sortDescending);
+        _list.Sort();
+        for (int i = 0; i < _list.Columns.Count; i++)
+        {
+            string text = _list.Columns[i].Text.TrimEnd(' ', '▲', '▼');
+            _list.Columns[i].Text = i == _sortColumn ? text + (_sortDescending ? " ▼" : " ▲") : text;
+        }
+    }
+
+    private sealed class ItemComparer : System.Collections.IComparer
+    {
+        private readonly int _column;
+        private readonly bool _descending;
+
+        public ItemComparer(int column, bool descending)
+        {
+            _column = column;
+            _descending = descending;
+        }
+
+        public int Compare(object? x, object? y)
+        {
+            var a = (ListViewItem)x!;
+            var b = (ListViewItem)y!;
+            int result = string.Compare(Text(a, _column), Text(b, _column), StringComparison.CurrentCultureIgnoreCase);
+            if (result == 0 && _column != 0)
+                result = string.Compare(a.Text, b.Text, StringComparison.CurrentCultureIgnoreCase);
+            return _descending ? -result : result;
+        }
+
+        private static string Text(ListViewItem item, int column) =>
+            column < item.SubItems.Count ? item.SubItems[column].Text : string.Empty;
+    }
+
+    private void UpdateCount()
+    {
+        _lblCount.Text = $"許可 {_list.CheckedItems.Count} 件 ／ 全 {_list.Items.Count} 件";
+    }
+
+    private async Task SaveAsync()
+    {
+        var policy = AdminPolicy.Load() ?? new AdminPolicy();
+        policy.Apps = _list.Items.Cast<ListViewItem>()
+            .Select(i => (Item: i, App: (Candidate)i.Tag!))
+            .Select(x => new AdminPolicy.AllowedApp
+            {
+                Key = x.App.Key,
+                Name = x.App.Name,
+                Source = x.App.Source,
+                Allowed = x.Item.Checked
+            })
+            .ToList();
+
+        if (await _savePolicy(policy))
+        {
+            ExecutionLogger.Info($"AppPermission: 保存 allowed={policy.Apps.Count(a => a.Allowed)}/{policy.Apps.Count}");
+            MessageBox.Show(FindForm(), "保存しました。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+}

@@ -1,0 +1,201 @@
+<#
+DesktopCTL の許可範囲を、Windows の実行判定（AppLocker）へ書き込む・取り除く。
+管理者の権限で動く補助役（AppLockerRestriction.cs）が、admin\work に置いて実行する。
+docs/許可範囲リスト仕様_v0.1.md 6章・6-2 に従う。
+
+・書くのは「実行ファイル」と「ストアアプリ」の2種類だけ。モードは記録だけ（監査）
+・管理者（Administrators）の全許可を必ず一緒に書く
+・一覧から作るルールは、起動アカウントの SID だけに向ける
+・自分のルールには名前の先頭に「DesktopCTL:」をつけ、識別子（GUID）を結果に返す
+・既存のルール（名前の目印がなく、前回の識別子にもないもの）には触れない
+
+入力（JSON）: action(apply/remove), userSid, previousIds, rows[{key,name,kind,path,pfn,unsignedRule}],
+              appIdServiceOriginalStart, workDir
+出力（JSON）: 下の $out
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$InputPath,
+    [Parameter(Mandatory = $true)][string]$OutputPath
+)
+
+$ErrorActionPreference = 'Stop'
+$prefix = 'DesktopCTL:'
+$adminSid = 'S-1-5-32-544'
+$anyVersion = '<BinaryVersionRange LowSection="0.0.0.0" HighSection="*" />'
+
+$in = Get-Content -LiteralPath $InputPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$out = [ordered]@{
+    status                   = 'ok'
+    message                  = ''
+    rules                    = @()
+    adminRuleIds             = @()
+    removedIds               = @()
+    skipped                  = @()
+    warnings                 = @()
+    collections              = [ordered]@{}
+    appIdServiceOriginalStart = $in.appIdServiceOriginalStart
+    appIdServiceStartNow     = ''
+    verified                 = $false
+}
+
+function Esc([string]$s) { [System.Security.SecurityElement]::Escape($s) }
+
+function Get-RuleElements($collection) {
+    @($collection.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -like '*Rule' })
+}
+
+function Get-Collection($root, [string]$type) {
+    $c = $root.SelectSingleNode("RuleCollection[@Type='$type']")
+    if (-not $c) {
+        $c = $root.OwnerDocument.CreateElement('RuleCollection')
+        $c.SetAttribute('Type', $type)
+        $c.SetAttribute('EnforcementMode', 'NotConfigured')
+        [void]$root.AppendChild($c)
+    }
+    return $c
+}
+
+function Add-Rule($collection, [string]$kind, [string]$name, [string]$sid, [string]$conditionXml) {
+    $id = [guid]::NewGuid().ToString()
+    $frag = $collection.OwnerDocument.CreateDocumentFragment()
+    $frag.InnerXml = "<$kind Id=""$id"" Name=""$(Esc $name)"" Description=""DesktopCTL"" UserOrGroupSid=""$sid"" Action=""Allow""><Conditions>$conditionXml</Conditions></$kind>"
+    # 拡張情報（RuleCollectionExtensions）があれば、その前に置く
+    $ext = $collection.SelectSingleNode('RuleCollectionExtensions')
+    if ($ext) { [void]$collection.InsertBefore($frag, $ext) } else { [void]$collection.AppendChild($frag) }
+    return $id
+}
+
+function Skip($row, [string]$reason) {
+    $script:out.skipped += [ordered]@{ key = $row.key; name = $row.name; reason = $reason }
+}
+
+try {
+    Import-Module AppLocker
+
+    # --- 1. いまのルールを読み、DesktopCTL のルールだけを取り除く ---
+    $current = Get-AppLockerPolicy -Local -Xml
+    [xml]$doc = if ($current) { $current } else { '<AppLockerPolicy Version="1" />' }
+    $root = $doc.DocumentElement
+    $previousIds = @($in.previousIds)
+    foreach ($col in @($root.SelectNodes('RuleCollection'))) {
+        foreach ($rule in (Get-RuleElements $col)) {
+            $id = $rule.GetAttribute('Id')
+            $name = $rule.GetAttribute('Name')
+            if (($previousIds -contains $id) -or $name.StartsWith($prefix)) {
+                [void]$col.RemoveChild($rule)
+                $out.removedIds += $id
+            }
+        }
+    }
+
+    $exe = Get-Collection $root 'Exe'
+    $appx = Get-Collection $root 'Appx'
+    # 取り除いた後に残っているのは、DesktopCTL 以外のルール
+    $foreign = [ordered]@{ Exe = (Get-RuleElements $exe).Count; Appx = (Get-RuleElements $appx).Count }
+    foreach ($type in $foreign.Keys) {
+        if ($foreign[$type] -gt 0) {
+            $out.warnings += "このPCには、DesktopCTL 以外の AppLocker のルールがあります（$type に $($foreign[$type]) 本）。それには触れず、モードも変えません。"
+        }
+    }
+
+    if ($in.action -eq 'apply') {
+        # --- 2. 管理者の全許可（最初に書く） ---
+        $out.adminRuleIds += Add-Rule $exe 'FilePathRule' "$prefix 管理者の全許可（実行ファイル）" $adminSid '<FilePathCondition Path="*" />'
+        $out.adminRuleIds += Add-Rule $appx 'FilePublisherRule' "$prefix 管理者の全許可（ストアアプリ）" $adminSid `
+            "<FilePublisherCondition PublisherName=""*"" ProductName=""*"" BinaryName=""*"">$anyVersion</FilePublisherCondition>"
+
+        # --- 3. 一覧の1行ごとのルール（起動アカウントの SID だけ） ---
+        $sid = $in.userSid
+        $packages = $null
+        foreach ($row in @($in.rows)) {
+            try {
+                if ($row.kind -eq 'skip') {
+                    Skip $row $row.unsignedRule
+                    continue
+                }
+                if ($row.kind -eq 'appx') {
+                    if ($null -eq $packages) { $packages = @(Get-AppxPackage -AllUsers) }
+                    $pkg = $packages | Where-Object { $_.PackageFamilyName -eq $row.pfn } | Select-Object -First 1
+                    if (-not $pkg) { Skip $row 'ストアアプリのパッケージが見つからない'; continue }
+                    $info = Get-AppLockerFileInformation -Packages $pkg
+                    $pub = $info.Publisher
+                    if (-not $pub -or -not $pub.PublisherName) { Skip $row 'パッケージの発行元を読めない'; continue }
+                    $cond = "<FilePublisherCondition PublisherName=""$(Esc $pub.PublisherName)"" ProductName=""$(Esc $pub.ProductName)"" BinaryName=""*"">$anyVersion</FilePublisherCondition>"
+                    $id = Add-Rule $appx 'FilePublisherRule' "$prefix $($row.name)" $sid $cond
+                    $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Appx'; kind = 'publisher'; condition = "$($pub.PublisherName) / $($pub.ProductName)" }
+                    continue
+                }
+
+                if (-not (Test-Path -LiteralPath $row.path -PathType Leaf)) { Skip $row '実行ファイルが見つからない'; continue }
+                $info = Get-AppLockerFileInformation -Path $row.path
+                $pub = $info.Publisher
+                if ($pub -and $pub.PublisherName) {
+                    # 署名あり：発行元＋製品名＋ファイル名。版は問わない（更新しても外れない）
+                    $cond = "<FilePublisherCondition PublisherName=""$(Esc $pub.PublisherName)"" ProductName=""$(Esc $pub.ProductName)"" BinaryName=""$(Esc $pub.BinaryName)"">$anyVersion</FilePublisherCondition>"
+                    $id = Add-Rule $exe 'FilePublisherRule' "$prefix $($row.name)" $sid $cond
+                    $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Exe'; kind = 'publisher'; condition = "$($pub.PublisherName) / $($pub.ProductName) / $($pub.BinaryName)" }
+                } elseif ($row.unsignedRule -eq 'folder' -or $row.unsignedRule -eq 'file') {
+                    # 署名なし：PC全体のインストール先はフォルダー、Windows の中はそのファイルだけ
+                    $path = if ($row.unsignedRule -eq 'folder') { (Split-Path -Parent $row.path) + '\*' } else { $row.path }
+                    $id = Add-Rule $exe 'FilePathRule' "$prefix $($row.name)" $sid "<FilePathCondition Path=""$(Esc $path)"" />"
+                    $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Exe'; kind = 'path'; condition = $path }
+                } else {
+                    Skip $row '署名がなく、利用者が書ける場所にあるため許可できない'
+                }
+            } catch {
+                Skip $row "ルールを作れない: $($_.Exception.Message)"
+            }
+        }
+    }
+
+    # --- 4. モード（DesktopCTL 以外のルールがない種類だけ決める） ---
+    foreach ($pair in @(@('Exe', $exe), @('Appx', $appx))) {
+        $type = $pair[0]; $col = $pair[1]
+        if ($foreign[$type] -eq 0) {
+            $mode = if ($in.action -eq 'apply') { 'AuditOnly' } else { 'NotConfigured' }
+            $col.SetAttribute('EnforcementMode', $mode)
+        }
+        $out.collections[$type] = $col.GetAttribute('EnforcementMode')
+    }
+
+    # --- 5. 書き込み、読み戻して確かめる ---
+    $policyPath = Join-Path $in.workDir 'applocker-policy.xml'
+    $doc.Save($policyPath)
+    Set-AppLockerPolicy -XmlPolicy $policyPath
+    [xml]$check = Get-AppLockerPolicy -Local -Xml
+    $present = @($check.SelectNodes('//*[@Id]') | ForEach-Object { $_.GetAttribute('Id') })
+    $ours = @($check.SelectNodes('//*[@Name]') | Where-Object { $_.GetAttribute('Name').StartsWith($prefix) })
+    if ($in.action -eq 'apply') {
+        $expected = @($out.adminRuleIds) + @($out.rules | ForEach-Object { $_.ruleId })
+        $missing = @($expected | Where-Object { $present -notcontains $_ })
+        $out.verified = ($missing.Count -eq 0 -and $ours.Count -eq $expected.Count)
+        if (-not $out.verified) { $out.warnings += "読み戻しで一致しない: 見つからない識別子 $($missing.Count) 件、DesktopCTL のルール $($ours.Count) 本（期待 $($expected.Count) 本）" }
+    } else {
+        $out.verified = ($ours.Count -eq 0)
+        if (-not $out.verified) { $out.warnings += "読み戻しで DesktopCTL のルールが $($ours.Count) 本残っている" }
+    }
+
+    # --- 6. Application Identity サービス（AppLocker が働くのに必要） ---
+    $svc = Get-Service -Name AppIDSvc
+    if ($in.action -eq 'apply') {
+        if (-not $out.appIdServiceOriginalStart) { $out.appIdServiceOriginalStart = "$($svc.StartType)" }
+        $sc = & sc.exe config AppIDSvc start= auto 2>&1
+        if ($LASTEXITCODE -ne 0) { $out.warnings += "Application Identity を自動起動にできない: $sc" }
+        try { Start-Service -Name AppIDSvc } catch { $out.warnings += "Application Identity を開始できない: $($_.Exception.Message)" }
+    } elseif ($out.appIdServiceOriginalStart) {
+        $map = @{ Manual = 'demand'; Automatic = 'auto'; Disabled = 'disabled' }
+        $back = $map["$($out.appIdServiceOriginalStart)"]
+        if ($back) {
+            $sc = & sc.exe config AppIDSvc start= $back 2>&1
+            if ($LASTEXITCODE -ne 0) { $out.warnings += "Application Identity を元の起動方法（$($out.appIdServiceOriginalStart)）に戻せない: $sc" }
+            else { $out.appIdServiceOriginalStart = $null }
+        }
+    }
+    $svc = Get-Service -Name AppIDSvc
+    $out.appIdServiceStartNow = "$($svc.StartType) / $($svc.Status)"
+} catch {
+    $out.status = 'failed'
+    $out.message = $_.Exception.Message
+}
+
+$out | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $OutputPath -Encoding UTF8

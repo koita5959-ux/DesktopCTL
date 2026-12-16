@@ -350,9 +350,13 @@ public partial class MainForm
             "起動アカウント：" + (hasAccount ? policy!.ManagedAccount : "未指定"),
             "記録した画面：" + (record == null ? "なし" : $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件"),
             "許可範囲：" + (policy == null || policy.Apps.Count == 0 ? "未設定" : $"{allowedCount} 件を許可"),
-            "PC起動時の自動起動：" + (StartupRegistration.IsCommonRegistered ? "登録あり" : "登録なし")
+            "PC起動時の自動起動：" + (StartupRegistration.IsCommonRegistered ? "登録あり" : "登録なし"),
+            "自動サインイン：" + (policy?.BootSignIn?.SignInApplied == true ? $"{policy.BootSignIn.SignInAccount} で設定済み" : "設定なし"),
+            "起動するOS：" + (policy?.BootSignIn?.BootApplied == true ? "このWindowsに固定（選択画面なし）" : "固定なし")
         }), gray: false));
-        AddRow(page, Note("※許可範囲は保存だけで、許可していないアプリを止める仕組みはまだ働きません。"));
+        AddRow(page, Note("※固定すると、起動アカウントのパスワードを空にして自動でサインインさせ、起動するOSをこのWindowsに決めます。" +
+                          "許可範囲はWindowsの制限（AppLocker）へ記録だけのモードで書き込みます（止めることはしません）。" +
+                          "解除すると、自動サインインと起動するOSを元に戻し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のままです）。"));
 
         var btnFix = PageButton("固定する", 150);
         btnFix.Enabled = !isFixed;
@@ -364,6 +368,15 @@ public partial class MainForm
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+            // PC起動時に自動でサインインするため、パスワードがあれば空にする。消したパスワードは戻せないので確かめる。
+            if (BootSignInFixer.HasPassword(policy!.ManagedAccount!) &&
+                MessageBox.Show(this,
+                    $"{policy.ManagedAccount} にはパスワードがあります。\n\n" +
+                    "PCの起動時に自動でサインインするため、パスワードを消して空にします。" +
+                    "消したパスワードは元に戻せません（固定を解除しても空のままです）。\n\n続けますか？",
+                    Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
+                != DialogResult.Yes)
+                return;
             await SetStartupFixedAsync(true);
         };
         var btnRelease = PageButton("解除する", 150);
@@ -377,10 +390,13 @@ public partial class MainForm
     {
         var current = AdminPolicy.Load() ?? new AdminPolicy();
         current.StartupFixed = startupFixed;
+        current.PasswordClearApprovedFor = startupFixed ? current.ManagedAccount : null;
         if (await SavePolicyAsync(current, startupFixed ? "起動の固定" : "起動の固定の解除"))
         {
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
-            MessageBox.Show(this, startupFixed ? "固定しました。" : "解除しました。", Program.DisplayName,
+            var saved = AdminPolicy.Load();
+            MessageBox.Show(this, ((startupFixed ? "固定しました。" : "解除しました。") + "\n\n" +
+                BootSignInFixer.Describe(saved) + "\n\n" + AppLockerRestriction.Describe(saved)).TrimEnd(), Program.DisplayName,
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         RefreshPage();

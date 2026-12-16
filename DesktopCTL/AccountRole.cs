@@ -78,6 +78,44 @@ internal static class AccountRole
         return result.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
+    /// <summary>指定したアカウントが管理者のグループに属するか（制限を管理者へ向けないための確認）。</summary>
+    public static bool IsAdministratorMember(string name) =>
+        GroupMembers("S-1-5-32-544").Contains(name);
+
+    /// <summary>
+    /// 指定したアカウントのほかの、有効な標準ユーザー（Users に属し、管理者ではない）。
+    /// サインイン画面から隠されたアカウントも含む（AppLocker の制限はそれらにも及ぶため）。
+    /// </summary>
+    public static List<string> ListOtherStandardAccounts(string except)
+    {
+        var result = new List<string>();
+        try
+        {
+            var admins = GroupMembers("S-1-5-32-544");
+            var users = GroupMembers("S-1-5-32-545");
+            using var searcher = new System.Management.ManagementObjectSearcher(
+                "SELECT Name, Disabled FROM Win32_UserAccount WHERE LocalAccount = True");
+            foreach (System.Management.ManagementObject account in searcher.Get())
+            {
+                using (account)
+                {
+                    if (account["Disabled"] is bool disabled && disabled)
+                        continue;
+                    if (account["Name"] is not string name || string.IsNullOrWhiteSpace(name))
+                        continue;
+                    if (users.Contains(name) && !admins.Contains(name) &&
+                        !string.Equals(name, except, StringComparison.OrdinalIgnoreCase))
+                        result.Add(name);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("AccountRole: 標準ユーザーの一覧を読めなかった", ex);
+        }
+        return result;
+    }
+
     /// <summary>ローカルグループ（SIDで指定）に直接属するローカルアカウントの名前。</summary>
     private static HashSet<string> GroupMembers(string groupSid)
     {

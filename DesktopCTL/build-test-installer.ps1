@@ -138,6 +138,28 @@ foreach ($e in $expectedEntries) {
 }
 Write-Host "SHA-256=$hash zip構成=$($entryNames -join ', ') 所要時間=$($sw.Elapsed)"
 
+# --- 実行の許可 ---
+# Linux への SMB 接続のエクスプローラーからダブルクリックでインストールできる状態を標準にする（2026-12-16利用者指示）。
+# Linux 側で新しく作られたファイルには実行の許可が付かないため、全員（S-1-1-0）に読み取りと実行を付ける。
+foreach ($f in @($exeName, $zipName, $shaName)) {
+    $target = Join-Path $buildsDir $f
+    & icacls.exe $target /grant "*S-1-1-0:(RX)" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "実行の許可を付けられませんでした: $target（icacls 終了コード $LASTEXITCODE）"
+    }
+}
+Write-Host "実行の許可（全員に読み取りと実行）を付与: $exeName, $zipName, $shaName"
+
+# --- 旧バージョンの削除 ---
+# 新しい版の生成と検証が済んだあとで、builds に残る旧バージョンの生成物を消す（2026-12-16利用者指示）。
+$keep = @($exeName, $zipName, $shaName)
+Get-ChildItem $buildsDir -File -Filter "DesktopCTL_v*_setup*" |
+    Where-Object { $keep -notcontains $_.Name } |
+    ForEach-Object {
+        Remove-Item $_.FullName -Force
+        Write-Host "旧バージョンを削除: $($_.Name)"
+    }
+
 # --- 一時生成物の整理 ---
 $sw.Restart()
 Remove-Item $zipTmp -Recurse -Force -ErrorAction SilentlyContinue

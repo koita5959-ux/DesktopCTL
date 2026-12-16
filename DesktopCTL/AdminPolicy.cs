@@ -12,7 +12,7 @@ namespace DesktopCTL;
 /// （data ごと名前を変えられると設定がないことにされるため）。昇格していない画面からは補助役（AdminHelper）が書く。
 /// 持つもの（2026-12-16利用者合意。管理者のできること 2〜4）。
 /// ・起動アカウント（記録した画面を再現するアカウント。サインイン画面に出るアカウントから選ぶ）
-/// ・起動許可範囲（アプリ許可のチェックリスト。保存するだけで、まだアプリを止める仕組みにはつないでいない）
+/// ・起動許可範囲（アプリ許可のチェックリスト。起動の固定中は、記録だけのモードで AppLocker へ書く。AppLockerRestriction）
 /// ・起動の固定（固定中だけ、起動アカウントでの起動時に記録した画面を再現する。解除できる）
 /// </summary>
 internal sealed class AdminPolicy
@@ -21,10 +21,18 @@ internal sealed class AdminPolicy
     public DateTime? UpdatedAt { get; set; }
     public string? UpdatedBy { get; set; }
     public List<AllowedApp> Apps { get; set; } = new();
+    /// <summary>許可範囲（Apps）を「許可範囲」の画面で保存した日時。これより新しい記録があれば、一覧を標準の状態で出す。</summary>
+    public DateTime? AppsSavedAt { get; set; }
     /// <summary>起動アカウント名（PC名なし）。未指定はnull。</summary>
     public string? ManagedAccount { get; set; }
     /// <summary>起動の固定。trueの間だけ、全アカウント共通のスタートアップに登録する。</summary>
     public bool StartupFixed { get; set; }
+    /// <summary>許可範囲を Windows の実行判定（AppLocker）へ書いた結果。保存のたびに補助役が書く。</summary>
+    public RestrictionState? Restriction { get; set; }
+    /// <summary>起動の固定で変えた自動サインインと起動するOSの、固定する前の値と結果（BootSignInFixer）。</summary>
+    public BootSignInState? BootSignIn { get; set; }
+    /// <summary>「起動の固定」の画面で、パスワードを空にすることを管理者が確かめたアカウント。これ以外は空にしない。</summary>
+    public string? PasswordClearApprovedFor { get; set; }
 
     /// <summary>1行のJSON（補助役へ渡す形）。</summary>
     public string ToSingleLineJson() =>
@@ -41,6 +49,67 @@ internal sealed class AdminPolicy
         public bool Allowed { get; set; }
         /// <summary>remembered（記録した画面にある）／system（Windows標準）／startMenu（スタートメニューにある）</summary>
         public string Source { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// AppLocker へ書いた結果（docs/許可範囲リスト仕様_v0.1.md 6章の4）。1行ごとに作ったルールの識別子を持ち、
+    /// 解除ではこの識別子のルールだけを取り除く。
+    /// </summary>
+    public sealed class RestrictionState
+    {
+        /// <summary>audit（記録だけ）。制限中（強制）はまだ用意しない。</summary>
+        public string Mode { get; set; } = "audit";
+        /// <summary>applied／removed／notApplied／failed</summary>
+        public string Status { get; set; } = string.Empty;
+        public string Message { get; set; } = string.Empty;
+        public DateTime? WrittenAt { get; set; }
+        public string? UserSid { get; set; }
+        /// <summary>書き込み後に読み戻し、識別子がそろっていたか。</summary>
+        public bool Verified { get; set; }
+        public List<RuleRecord> Rules { get; set; } = new();
+        /// <summary>管理者（Administrators）の全許可ルールの識別子。</summary>
+        public List<string> AdminRuleIds { get; set; } = new();
+        public List<SkippedApp> Skipped { get; set; } = new();
+        public List<string> Warnings { get; set; } = new();
+        /// <summary>種類（Exe／Appx）ごとのモード。</summary>
+        public Dictionary<string, string> Collections { get; set; } = new();
+        /// <summary>書く前の Application Identity サービスの起動方法。解除で戻す。</summary>
+        public string? AppIdServiceOriginalStart { get; set; }
+        public string? AppIdServiceStartNow { get; set; }
+    }
+
+    public sealed class BootSignInState
+    {
+        public bool SignInApplied { get; set; }
+        public string? SignInAccount { get; set; }
+        public string? OriginalAutoAdminLogon { get; set; }
+        public string? OriginalDefaultUserName { get; set; }
+        public string? OriginalDefaultDomainName { get; set; }
+        public bool BootApplied { get; set; }
+        /// <summary>固定する前の既定のOS（{…} の識別子）。</summary>
+        public string? OriginalBootDefault { get; set; }
+        public int? OriginalBootTimeout { get; set; }
+        /// <summary>直近の保存での結果（画面に出す）。</summary>
+        public List<string> Messages { get; set; } = new();
+    }
+
+    public sealed class RuleRecord
+    {
+        public string AppKey { get; set; } = string.Empty;
+        public string AppName { get; set; } = string.Empty;
+        public string RuleId { get; set; } = string.Empty;
+        public string RuleName { get; set; } = string.Empty;
+        public string Collection { get; set; } = string.Empty;
+        /// <summary>publisher（発行元）／path（場所）</summary>
+        public string Kind { get; set; } = string.Empty;
+        public string Condition { get; set; } = string.Empty;
+    }
+
+    public sealed class SkippedApp
+    {
+        public string Key { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Reason { get; set; } = string.Empty;
     }
 
     public static string Directory { get; } = Path.Combine(AppPaths.ApplicationDirectory, "admin");
@@ -77,6 +146,11 @@ internal sealed class AdminPolicy
     public void Save()
     {
         EnsureProtectedDirectory();
+        // 許可範囲を AppLocker へ揃える。前回の識別子は、受け取った内容ではなく保存済みのファイルから取る。
+        var saved = Load();
+        Restriction = AppLockerRestriction.Reconcile(this, saved?.Restriction);
+        // 自動サインインと起動するOSを揃える。固定する前の値は保存済みのファイルから引き継ぐ。
+        BootSignIn = BootSignInFixer.Reconcile(this, saved?.BootSignIn);
         UpdatedAt = DateTime.Now;
         UpdatedBy = WindowsIdentity.GetCurrent().Name;
         var tempPath = PolicyPath + ".tmp";

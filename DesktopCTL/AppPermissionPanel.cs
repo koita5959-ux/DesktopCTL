@@ -8,7 +8,7 @@ namespace DesktopCTL;
 ///   このアカウントの分）のショートカット、Windows標準のシステム機能（設定・コントロールパネル等。
 ///   スタートメニューのショートカットからは拾えないため固定で加える）
 /// ・カテゴリー別の表示と、列見出しの押下による並べ替え（2026-12-16利用者依頼）
-/// 許可リストはまだアプリを止める仕組みにつないでいない（保存だけ）。
+/// 許可リストは、起動の固定中に記録だけのモードで AppLocker へ書く（AdminPolicy.Save → AppLockerRestriction）。
 /// </summary>
 internal sealed class AppPermissionPanel : UserControl
 {
@@ -96,7 +96,7 @@ internal sealed class AppPermissionPanel : UserControl
         var guide = new Label
         {
             Text = "選んだアカウントが使ってよいアプリをチェックして保存します。候補のアカウントは、サインイン画面に出るアカウントです。\n" +
-                   "※今の段階では保存だけで、チェックのないアプリを止める仕組みはまだ働きません。",
+                   "※起動の固定中は、Windowsの制限（AppLocker）へ記録だけのモードで書き込みます。止めることはせず、許可していない起動を記録します。",
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
             Margin = new Padding(0, 0, 0, 8)
@@ -167,6 +167,9 @@ internal sealed class AppPermissionPanel : UserControl
     {
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
         var candidates = new Dictionary<string, Candidate>(StringComparer.OrdinalIgnoreCase);
+        // 許可範囲を保存したあとに画面を記録しなおしていれば、保存した値を使わず標準の状態
+        // （今の記録にあるアプリだけ許可）で出す。保存するまで実際の設定は変わらない（2026-12-16利用者合意）。
+        DateTime? recordedAt = null;
 
         // 1. 記録した画面にあるアプリ。これが最初からチェックの入る側。
         foreach (var (path, name) in new[]
@@ -176,6 +179,7 @@ internal sealed class AppPermissionPanel : UserControl
         {
             var profile = RestoreStateStore.Load(path, name);
             if (profile == null) continue;
+            recordedAt = profile.UpdatedAt;
             foreach (var entry in profile.Entries)
             {
                 string key = KeyOf(entry);
@@ -215,7 +219,12 @@ internal sealed class AppPermissionPanel : UserControl
                 candidates[app.Key] = new Candidate(app.Key, app.Name, app.Source, app.Key, CategoryOf(app.Key));
         }
 
-        var saved = policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
+        // 以前の版で保存したもの（保存日時なし）は、設定全体の更新日時で比べる。
+        DateTime? appsSavedAt = policy.AppsSavedAt ?? (policy.Apps.Count > 0 ? policy.UpdatedAt : null);
+        bool resetToStandard = recordedAt != null && appsSavedAt != null && recordedAt > appsSavedAt;
+        var saved = resetToStandard
+            ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+            : policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
         var groups = CategoryOrder.ToDictionary(c => c, c => new ListViewGroup(c, c));
 
         _list.BeginUpdate();
@@ -240,7 +249,8 @@ internal sealed class AppPermissionPanel : UserControl
         UpdateCount();
 
         ExecutionLogger.Info(
-            $"AppPermission: アプリ一覧 remembered={rememberedCount} total={candidates.Count} savedPolicy={policy.Apps.Count}");
+            $"AppPermission: アプリ一覧 remembered={rememberedCount} total={candidates.Count} savedPolicy={policy.Apps.Count} " +
+            $"recordedAt={recordedAt:yyyy-MM-dd HH:mm:ss} appsSavedAt={appsSavedAt:yyyy-MM-dd HH:mm:ss} resetToStandard={resetToStandard}");
     }
 
     private static string DescribeSource(string source) => source switch
@@ -440,11 +450,12 @@ internal sealed class AppPermissionPanel : UserControl
                 Allowed = x.Item.Checked
             })
             .ToList();
+        policy.AppsSavedAt = DateTime.Now;
 
         if (await _savePolicy(policy))
         {
             ExecutionLogger.Info($"AppPermission: 保存 managed={policy.ManagedAccount} allowed={policy.Apps.Count(a => a.Allowed)}/{policy.Apps.Count}");
-            MessageBox.Show(FindForm(), "保存しました。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(FindForm(), ("保存しました。\n\n" + AppLockerRestriction.Describe(AdminPolicy.Load())).TrimEnd(), Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 }

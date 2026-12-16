@@ -14,9 +14,9 @@
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.01</Version>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.0.0</FileVersion>
+    <Version>1.03</Version>
+    <AssemblyVersion>1.3.0.0</AssemblyVersion>
+    <FileVersion>1.3.0.0</FileVersion>
     <Product>DesktopCTL</Product>
     <Company>便利アプリシリーズ</Company>
     <Description>指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ</Description>
@@ -46,6 +46,10 @@
   <ItemGroup>
     <EmbeddedResource Include="app.ico">
       <LogicalName>app.ico</LogicalName>
+    </EmbeddedResource>
+    <!-- 許可範囲を AppLocker へ書き込む台本。実行時に admin\work へ置いて使う。 -->
+    <EmbeddedResource Include="AppLockerRestriction.ps1">
+      <LogicalName>DesktopCTL.AppLockerRestriction.ps1</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 

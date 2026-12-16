@@ -11,7 +11,7 @@ namespace DesktopCTL;
 /// 本体は通常の権限のまま動き、補助役が受け持つのは、本体の権限では扱えない次の処理だけ。
 /// ・起動時の再現で、管理者として動いていたアプリを管理者で開き、記録した位置へ戻す
 ///   （管理者のアカウントのときだけ。2026-10-06利用者合意）
-/// ・管理者の設定（%ProgramData%\DesktopCTL\policy.json）の保存と、全アカウント共通の自動起動の登録
+/// ・管理者の設定（アプリのフォルダー内の admin\policy.json）の保存と、全アカウント共通の自動起動の登録
 /// 利用者のアカウントの「管理者指定起動」では、この補助役の起動に管理者のパスワードが通ったことを
 /// 画面の全機能を開く条件にし、画面を閉じるまで補助役を保つ（2026-12-16利用者合意）。
 /// 本体との通信は名前付きパイプ（本体側が毎回ランダムな名前で作る）。本体が終わると
@@ -115,7 +115,7 @@ internal sealed class AdminHelper : IDisposable
         return reply != null && reply.StartsWith("OK", StringComparison.Ordinal);
     }
 
-    /// <summary>管理者の設定（%ProgramData%\DesktopCTL\policy.json）を補助役の権限で保存する。</summary>
+    /// <summary>管理者の設定（アプリのフォルダー内の admin\policy.json）を補助役の権限で保存する。</summary>
     public bool SavePolicy(AdminPolicy policy)
     {
         string? reply = Send("SAVEPOLICY " + policy.ToSingleLineJson());

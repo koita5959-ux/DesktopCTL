@@ -6,8 +6,10 @@ namespace DesktopCTL;
 
 /// <summary>
 /// 管理版の設定（docs/管理強化仕様 の policy.json にあたる）。管理者の画面が書き、
-/// 利用者のアカウントは読むだけ。置き場所は %ProgramData%\DesktopCTL で、Administrators と SYSTEM
-/// だけが書き込め、Users は読むだけにする。昇格していない画面からは補助役（AdminHelper）が書く。
+/// 利用者のアカウントは読むだけ。置き場所はアプリのフォルダー内の admin（関連ファイルをすべて
+/// C:\MyApps のアプリのフォルダーで完結させる規則。2026-12-16）で、Administrators と SYSTEM
+/// だけが書き込め、Users は読むだけにする。利用者も書き換えられる data の中には置かない
+/// （data ごと名前を変えられると設定がないことにされるため）。昇格していない画面からは補助役（AdminHelper）が書く。
 /// 持つもの（2026-12-16利用者合意。管理者のできること 2〜4）。
 /// ・起動アカウント（記録した画面を再現するアカウント。サインイン画面に出るアカウントから選ぶ）
 /// ・起動許可範囲（アプリ許可のチェックリスト。保存するだけで、まだアプリを止める仕組みにはつないでいない）
@@ -41,8 +43,7 @@ internal sealed class AdminPolicy
         public string Source { get; set; } = string.Empty;
     }
 
-    public static string Directory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DesktopCTL");
+    public static string Directory { get; } = Path.Combine(AppPaths.ApplicationDirectory, "admin");
 
     public static string PolicyPath { get; } = Path.Combine(Directory, "policy.json");
 
@@ -88,7 +89,7 @@ internal sealed class AdminPolicy
     {
         var info = System.IO.Directory.CreateDirectory(Directory);
         var security = new DirectorySecurity();
-        // 親（ProgramData）の権限を引き継がず、ここで決めた3つだけにする。
+        // 親（アプリのフォルダー）の権限を引き継がず、ここで決めた3つだけにする。
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
         security.AddAccessRule(new FileSystemAccessRule(

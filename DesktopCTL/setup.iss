@@ -173,7 +173,8 @@ begin
     (not IsSamePath(NormalizedPath, ExpandConstant('{autopf}'))) and
     ((CompareText(Trim(MarkerText), INSTALL_MARKER_ID) = 0) or
      FileExists(AddBackslash(NormalizedPath) + '{#MyAppExeName}') or
-     (CompareText(ExtractFileName(NormalizedPath), '{#MyAppName}') = 0));
+     ((CompareText(ExtractFileName(NormalizedPath), '{#MyAppName}') = 0) and
+      DirExists(AddBackslash(NormalizedPath) + 'data')));
 end;
 
 procedure AddFoundPath(Path: String);
@@ -448,8 +449,8 @@ var
   EntryPath: String;
   IsDirectory, Deleted: Boolean;
 begin
-  { Directory直下の項目を消す。KeepData=Trueならdataフォルダと旧版のlogsフォルダを残す
-    （本体だけの置き換え）。KeepLogRecords=Trueなら調査用の記録を残す（data内の初期化）。 }
+  { Directory直下の項目を消す。KeepData=Trueならdataフォルダ、管理者の設定のadminフォルダ、
+    旧版のlogsフォルダを残す（本体だけの置き換え）。KeepLogRecords=Trueなら調査用の記録を残す（data内の初期化）。 }
   if not DirExists(Directory) then
     Exit;
 
@@ -460,7 +461,8 @@ begin
         if (FindRec.Name = '.') or (FindRec.Name = '..') then
           Continue;
         if KeepData and
-           ((CompareText(FindRec.Name, 'data') = 0) or (CompareText(FindRec.Name, 'logs') = 0)) then
+           ((CompareText(FindRec.Name, 'data') = 0) or (CompareText(FindRec.Name, 'admin') = 0) or
+            (CompareText(FindRec.Name, 'logs') = 0)) then
         begin
           InstallLog(Purpose + ': 残す ' + FindRec.Name);
           Continue;
@@ -552,6 +554,11 @@ begin
   if ResetData then
   begin
     DeleteEntriesExcept(AddBackslash(TargetPath) + 'data', False, True, '初期状態に戻す');
+    { 管理者の設定も保存データとして消す。起動の固定も外れるため、自動起動のショートカットも消す。 }
+    if DirExists(AddBackslash(TargetPath) + 'admin') then
+      InstallLog('初期状態に戻す: 削除 admin result=' +
+        BoolText(DelTree(AddBackslash(TargetPath) + 'admin', True, True, True)));
+    DeleteFile(ExpandConstant('{commonstartup}\{#MyAppName}.lnk'));
   end;
 
   WizardForm.DirEdit.Text := TargetPath;
@@ -573,7 +580,9 @@ begin
   DeleteFile(ExpandConstant('{userprograms}\{#MyAppName} をアンインストール.lnk'));
   DeleteFile(ExpandConstant('{userdesktop}\{#MyAppName}.lnk'));
 
-  { スタートアップフォルダの自動起動ショートカット（AppSettings.ApplyAutoStartが作成） }
+  { 起動の固定で置く、全アカウント共通のスタートアップの自動起動ショートカット
+    （StartupRegistration.ApplyCommonが作成）。旧版の利用者別のものも念のため消す。 }
+  DeleteFile(ExpandConstant('{commonstartup}\{#MyAppName}.lnk'));
   DeleteFile(ExpandConstant('{userstartup}\{#MyAppName}.lnk'));
 end;
 

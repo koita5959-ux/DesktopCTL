@@ -1,7 +1,9 @@
 namespace DesktopCTL;
 
 /// <summary>
-/// 「許可範囲」のページ。利用者が使ってよいアプリのチェックリスト（旧版の管理画面から移した）。
+/// 「許可範囲」のページ。上部で起動アカウントを選び、そのアカウントが使ってよいアプリを
+/// チェックリストで指定する（起動アカウントの選択は独立したページから移した。2026-12-16利用者合意。
+/// 対象のアカウントは1つだけ）。
 /// ・候補：記録した画面にあるアプリ（最初からチェック）、スタートメニュー（全ユーザー分と
 ///   このアカウントの分）のショートカット、Windows標準のシステム機能（設定・コントロールパネル等。
 ///   スタートメニューのショートカットからは拾えないため固定で加える）
@@ -29,6 +31,7 @@ internal sealed class AppPermissionPanel : UserControl
 
     private readonly Func<AdminPolicy, Task<bool>> _savePolicy;
 
+    private readonly ComboBox _cmbAccount;
     private readonly ListView _list;
     private readonly Label _lblCount;
     private readonly CheckBox _chkGroups;
@@ -37,6 +40,11 @@ internal sealed class AppPermissionPanel : UserControl
 
     private sealed record Candidate(string Key, string Name, string Source, string DisplayPath, string Category);
 
+    private sealed record AccountItem(string Name, bool IsAdmin)
+    {
+        public override string ToString() => IsAdmin ? $"{Name}（管理者）" : Name;
+    }
+
     public AppPermissionPanel(Func<AdminPolicy, Task<bool>> savePolicy)
     {
         _savePolicy = savePolicy;
@@ -44,9 +52,50 @@ internal sealed class AppPermissionPanel : UserControl
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
 
+        // 起動アカウント（候補はサインイン画面に出るアカウント）。
+        var accountRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            WrapContents = false,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        accountRow.Controls.Add(new Label
+        {
+            Text = "起動アカウント",
+            AutoSize = true,
+            Font = new Font(Font, FontStyle.Bold),
+            Margin = new Padding(0, 6, 10, 0)
+        });
+        _cmbAccount = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 260,
+            Margin = new Padding(0, 2, 0, 0)
+        };
+        string? managed = AdminPolicy.Load()?.ManagedAccount;
+        var accounts = AccountRole.ListSignInAccounts();
+        foreach (var (name, isAdmin) in accounts)
+        {
+            var item = new AccountItem(name, isAdmin);
+            _cmbAccount.Items.Add(item);
+            if (string.Equals(name, managed, StringComparison.OrdinalIgnoreCase))
+                _cmbAccount.SelectedItem = item;
+        }
+        accountRow.Controls.Add(_cmbAccount);
+        if (accounts.Count == 0)
+        {
+            accountRow.Controls.Add(new Label
+            {
+                Text = "サインイン画面のアカウントを読めませんでした。ログを確認してください。",
+                AutoSize = true,
+                ForeColor = SystemColors.GrayText,
+                Margin = new Padding(10, 6, 0, 0)
+            });
+        }
+
         var guide = new Label
         {
-            Text = "チェックしたアプリを、利用者が使ってよいアプリとして保存します。\n" +
+            Text = "選んだアカウントが使ってよいアプリをチェックして保存します。候補のアカウントは、サインイン画面に出るアカウントです。\n" +
                    "※今の段階では保存だけで、チェックのないアプリを止める仕組みはまだ働きません。",
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
@@ -101,12 +150,14 @@ internal sealed class AppPermissionPanel : UserControl
 
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(guide, 0, 0);
-        layout.Controls.Add(_chkGroups, 0, 1);
-        layout.Controls.Add(_list, 0, 2);
-        layout.Controls.Add(bottom, 0, 3);
+        layout.Controls.Add(accountRow, 0, 0);
+        layout.Controls.Add(guide, 0, 1);
+        layout.Controls.Add(_chkGroups, 0, 2);
+        layout.Controls.Add(_list, 0, 3);
+        layout.Controls.Add(bottom, 0, 4);
         Controls.Add(layout);
 
         LoadApps();
@@ -370,7 +421,15 @@ internal sealed class AppPermissionPanel : UserControl
 
     private async Task SaveAsync()
     {
+        if (_cmbAccount.SelectedItem is not AccountItem account)
+        {
+            MessageBox.Show(FindForm(), "起動アカウントを選んでください。", Program.DisplayName,
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
+        policy.ManagedAccount = account.Name;
         policy.Apps = _list.Items.Cast<ListViewItem>()
             .Select(i => (Item: i, App: (Candidate)i.Tag!))
             .Select(x => new AdminPolicy.AllowedApp
@@ -384,7 +443,7 @@ internal sealed class AppPermissionPanel : UserControl
 
         if (await _savePolicy(policy))
         {
-            ExecutionLogger.Info($"AppPermission: 保存 allowed={policy.Apps.Count(a => a.Allowed)}/{policy.Apps.Count}");
+            ExecutionLogger.Info($"AppPermission: 保存 managed={policy.ManagedAccount} allowed={policy.Apps.Count(a => a.Allowed)}/{policy.Apps.Count}");
             MessageBox.Show(FindForm(), "保存しました。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }

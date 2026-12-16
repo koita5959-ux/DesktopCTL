@@ -294,24 +294,6 @@ public partial class MainForm : Form
         }
     }
 
-    /// <summary>
-    /// 現在状況を取得する（状況抽出の結果をそのまま返す）。取得できなかった・実行中ならnull。
-    /// </summary>
-    private async Task<List<ProfileEntry>?> CaptureCurrentStatusAsync()
-    {
-        if (_isBusy) return null;
-        _isBusy = true;
-        try
-        {
-            var captureResult = await RunCaptureWithProgressAsync("確認中", "現在状況");
-            return captureResult?.Entries;
-        }
-        finally
-        {
-            _isBusy = false;
-        }
-    }
-
     // ===== 記録（状況抽出） =====
 
     /// <summary>

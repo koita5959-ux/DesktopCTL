@@ -2,7 +2,7 @@ namespace DesktopCTL;
 
 /// <summary>
 /// 本体の画面（左にカテゴリーのメニュー、右に内容）。2026-12-16利用者合意。
-/// ・管理者のアカウント（または管理者指定起動済み）：画面の記録／起動アカウント／許可範囲／起動の固定
+/// ・管理者のアカウント（または管理者指定起動済み）：画面の記録／許可範囲（起動アカウントの選択を含む）／起動の固定
 /// ・利用者のアカウント：「記録の状況」の閲覧だけ。上部の「管理者指定起動」で
 ///   管理者のパスワードが通れば、同じ画面のまま管理者の画面になる
 /// </summary>
@@ -19,9 +19,6 @@ public partial class MainForm
     private Button _btnUnlock = null!;
     private readonly List<(string Title, Func<Control> Build)> _pages = new();
     private int _currentPage = -1;
-    // 「状況」で最後に取得した現在の状況（ページを切り替えるたびに取り直さないため）。
-    private List<ProfileEntry>? _lastCapturedEntries;
-    private DateTime _lastCapturedAt;
 
     private void BuildWindow()
     {
@@ -91,7 +88,6 @@ public partial class MainForm
         if (CanManage)
         {
             _pages.Add(("画面の記録", BuildRecordPage));
-            _pages.Add(("起動アカウント", BuildAccountPage));
             _pages.Add(("許可範囲", () => new AppPermissionPanel(p => SavePolicyAsync(p, "許可範囲"))));
             _pages.Add(("起動の固定", BuildFixPage));
             _lblAccount.Text = _isAdminAccount
@@ -316,94 +312,24 @@ public partial class MainForm
         };
         AddRow(page, ButtonRow(btnRecord));
 
-        void ShowCaptured(List<ProfileEntry> entries, DateTime at)
-        {
-            summary.Text = $"記録はまだありません。今の画面の状況（{at:yyyy/MM/dd HH:mm:ss} 取得、ウィンドウ {entries.Count} 件）";
-            FillEntryList(list, entries);
-        }
-
-        // 記録があれば記録を、なければ今の画面の状況を取得して表示する（2026-12-16利用者合意）。
+        // 記録があれば記録を表示する。画面の読み取りは「今の画面を記録する」を押したときだけ行い、
+        // 事前には行わない（2026-12-16利用者指示）。
         var record = LoadRecord();
         if (record != null)
         {
             summary.Text = $"記録日時 {record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件";
             FillEntryList(list, record.Entries);
         }
-        else if (_lastCapturedEntries != null)
-        {
-            ShowCaptured(_lastCapturedEntries, _lastCapturedAt);
-        }
         else
         {
-            summary.Text = "記録がないため、今の画面の状況を取得します…";
-            BeginInvoke(async () =>
-            {
-                var entries = await CaptureCurrentStatusAsync();
-                if (entries == null || list.IsDisposed)
-                    return;
-                _lastCapturedEntries = entries;
-                _lastCapturedAt = DateTime.Now;
-                ShowCaptured(entries, _lastCapturedAt);
-            });
+            summary.Text = "記録はまだありません。";
         }
         return page;
     }
 
-    // ===== 2. 起動アカウント =====
+    // ===== 2. 許可範囲は AppPermissionPanel（起動アカウントの選択を含む） =====
 
-    private Control BuildAccountPage()
-    {
-        var page = NewPage("起動アカウント");
-        AddRow(page, Note("記録した画面と許可範囲で起動させるアカウントを選びます。" +
-                          "候補は、サインイン画面に出るアカウントです。", gray: false));
-
-        var policy = AdminPolicy.Load();
-        var accounts = AccountRole.ListSignInAccounts();
-        var group = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            Margin = new Padding(0, 4, 0, 8)
-        };
-        foreach (var (name, isAdmin) in accounts)
-        {
-            group.Controls.Add(new RadioButton
-            {
-                Text = isAdmin ? $"{name}（管理者）" : name,
-                Tag = name,
-                AutoSize = true,
-                Checked = string.Equals(name, policy?.ManagedAccount, StringComparison.OrdinalIgnoreCase),
-                Margin = new Padding(0, 0, 0, 6)
-            });
-        }
-        if (accounts.Count == 0)
-            group.Controls.Add(Note("サインイン画面のアカウントを読めませんでした。ログを確認してください。"));
-        AddRow(page, group);
-
-        var btnSave = PageButton("保存", 120);
-        btnSave.Click += async (s, e) =>
-        {
-            var selected = group.Controls.OfType<RadioButton>().FirstOrDefault(r => r.Checked);
-            if (selected == null)
-            {
-                MessageBox.Show(this, "アカウントを選んでください。", Program.DisplayName,
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            var current = AdminPolicy.Load() ?? new AdminPolicy();
-            current.ManagedAccount = (string)selected.Tag!;
-            if (await SavePolicyAsync(current, "起動アカウントの指定"))
-            {
-                ExecutionLogger.Info($"MainForm: 起動アカウントを指定 managed={current.ManagedAccount}");
-                MessageBox.Show(this, "保存しました。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-        };
-        AddRow(page, ButtonRow(btnSave));
-        return page;
-    }
-
-    // ===== 4. 起動の固定 =====
+    // ===== 3. 起動の固定 =====
 
     private Control BuildFixPage()
     {
@@ -434,7 +360,7 @@ public partial class MainForm
         {
             if (!hasAccount || record == null)
             {
-                MessageBox.Show(this, "固定するには、起動アカウントの指定と画面の記録が必要です。",
+                MessageBox.Show(this, "固定するには、許可範囲での起動アカウントの指定と画面の記録が必要です。",
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }

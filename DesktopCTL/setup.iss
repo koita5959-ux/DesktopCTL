@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.11"
+#define MyAppVersion "1.13"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -520,37 +520,112 @@ begin
   InstallLog('別の場所を削除 path=' + Path + ' result=' + BoolText(DelTree(Path, True, True, True)));
 end;
 
-procedure ReleaseFixation(InstallDir, ExePath: String);
+function JoinLines(Lines: TArrayOfString): String;
 var
-  ResultCode: Integer;
+  I: Integer;
 begin
-  { 起動の固定で Windows 側へ書いたもの（自動サインイン・起動するOS・タスクバー・AppLocker・
-    全アカウント共通の自動起動）を、admin フォルダーを消す前に固定する前の値へ戻す。
-    固定する前の値は admin\policy.json にしかなく、先に消すと戻せなくなる。
-    DesktopCTL.exe --release <インストール先> が「解除する」と同じ処理を行う。 }
-  if not FileExists(AddBackslash(InstallDir) + 'admin\policy.json') then
+  Result := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do
   begin
-    InstallLog('固定の解除: 管理者の設定なし path=' + InstallDir);
-    Exit;
+    if Result <> '' then
+      Result := Result + Chr(13) + Chr(10);
+    Result := Result + Lines[I];
   end;
+end;
+
+function FoundPathsText: String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to GetArrayLength(FoundPaths) - 1 do
+  begin
+    if Result <> '' then
+      Result := Result + '|';
+    Result := Result + RemoveBackslashUnlessRoot(FoundPaths[I]);
+  end;
+end;
+
+function RunDesktopCtl(ExePath, Option, Mode, Dirs: String; var Lines: TArrayOfString): Integer;
+var
+  ResultCode, I: Integer;
+  ResultFile, Params: String;
+begin
+  { DesktopCTL.exe の確認（--installer-check）・初期化（--cleanup）を呼び、結果の行を受け取る（2026-12-17利用者合意）。
+    初期化は記録（admin\policy.json）の値を使わず、DesktopCTL が書いたと分かるものだけを Windows 標準の状態へ揃える。
+    結果の行は DesktopCTL.exe が UTF-8（BOM付き）で書く。 }
+  SetArrayLength(Lines, 0);
+  ResultFile := AddBackslash(GetTempDir) + 'desktopctl_installer_result.txt';
+  DeleteFile(ResultFile);
   if not FileExists(ExePath) then
   begin
-    InstallLog('固定の解除: 実行ファイルなし exe=' + ExePath);
+    SetArrayLength(Lines, 1);
+    Lines[0] := '確認に使う DesktopCTL.exe が見つからないため、何も変えずに止めました（' + ExePath + '）。' +
+      '新しいインストーラーの「アンインストール」から実行してください。';
+    InstallLog(Option + ': 実行ファイルなし exe=' + ExePath);
+    Result := -1;
     Exit;
   end;
 
-  if Exec(ExePath, '--release "' + RemoveBackslashUnlessRoot(InstallDir) + '"', '',
-    SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    InstallLog('固定の解除: path=' + InstallDir + ' exe=' + ExePath + ' exitCode=' + IntToStr(ResultCode))
+  Params := Option + ' "' + ResultFile + '"';
+  if Mode <> '' then
+    Params := Params + ' ' + Mode;
+  Params := Params + ' "' + Dirs + '"';
+  if Exec(ExePath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    Result := ResultCode;
+    if not (FileExists(ResultFile) and LoadStringsFromFile(ResultFile, Lines)) then
+    begin
+      SetArrayLength(Lines, 1);
+      Lines[0] := '結果を読めませんでした（終了コード ' + IntToStr(ResultCode) + '）。';
+    end;
+  end
   else
-    InstallLog('固定の解除: 起動できない path=' + InstallDir + ' exe=' + ExePath + ' error=' + IntToStr(ResultCode));
+  begin
+    Result := -1;
+    SetArrayLength(Lines, 1);
+    Lines[0] := 'DesktopCTL.exe を起動できないため、何も変えずに止めました（' + SysErrorMessage(ResultCode) + '）。';
+  end;
+  InstallLog(Option + ' ' + Mode + ': exe=' + ExePath + ' dirs=' + Dirs + ' exitCode=' + IntToStr(Result));
+  for I := 0 to GetArrayLength(Lines) - 1 do
+    InstallLog('  ' + Lines[I]);
+end;
 
-  if ResultCode <> 0 then
-    SuppressibleMsgBox(
-      '起動の固定で変えたWindowsの設定（自動サインイン・起動するOS・タスクバー・許可範囲）を' + Chr(13) + Chr(10) +
-      '元に戻せなかった可能性があります。このまま続けます。' + Chr(13) + Chr(10) +
-      '（' + InstallDir + '）',
-      mbError, MB_OK, IDOK);
+function CleanupWindowsSettings(ExePath: String): Boolean;
+var
+  Lines: TArrayOfString;
+  Code: Integer;
+  Page: TOutputProgressWizardPage;
+  Text: String;
+begin
+  { DesktopCTL が Windows に書いた設定を、記録に頼らず標準の状態へ揃える。時間がかかるため待たせる表示を出す。
+    DesktopCTL の跡があるアカウントがサインインしたままなどで止まったときは、何も変えずに中止する。 }
+  Page := CreateOutputProgressPage('設定を元に戻しています',
+    'DesktopCTL が Windows に書いた設定を、標準の状態に戻しています。');
+  Page.SetText('しばらくお待ちください（1分ほどかかることがあります）。', '');
+  Page.ProgressBar.Style := npbstMarquee;
+  Page.Show;
+  try
+    Code := RunDesktopCtl(ExePath, '--cleanup', '', FoundPathsText, Lines);
+  finally
+    Page.Hide;
+  end;
+  Text := JoinLines(Lines);
+  if Code = 0 then
+  begin
+    MsgBox('DesktopCTL が Windows に書いた設定を、標準の状態に戻しました。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) + Text,
+      mbInformation, MB_OK);
+    Result := True;
+  end
+  else if Code = 1 then
+    Result := MsgBox('戻せなかった項目があります。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) + Text +
+      Chr(13) + Chr(10) + Chr(13) + Chr(10) + 'このまま続けますか？', mbConfirmation, MB_OKCANCEL) = IDOK
+  else
+  begin
+    MsgBox(Text, mbError, MB_OK);
+    Result := False;
+  end;
+  InstallLog('初期化 続行=' + BoolText(Result));
 end;
 
 function BundledExePath: String;
@@ -576,6 +651,14 @@ begin
   InstallLog('実行中のアプリを終了 stillRunning=' +
     BoolText(IsProcessRunning('{#MyAppExeName}')));
 
+  { 初期状態に戻すときは、何かを消す前に Windows の設定を戻す（止まったら何も変えずに中止）。 }
+  if ResetData then
+    if not CleanupWindowsSettings(BundledExePath) then
+    begin
+      InstallLog('更新インストール中止 reason=初期化を中止');
+      Exit;
+    end;
+
   for I := 0 to GetArrayLength(FoundPaths) - 1 do
     if (not IsSamePath(FoundPaths[I], TargetPath)) and DirExists(FoundPaths[I]) then
       if not TakeOverOtherInstallation(FoundPaths[I], TargetPath, ResetData) then
@@ -593,7 +676,6 @@ begin
 
   if ResetData then
   begin
-    ReleaseFixation(TargetPath, BundledExePath);
     DeleteEntriesExcept(AddBackslash(TargetPath) + 'data', False, True, '初期状態に戻す');
     { 管理者の設定も保存データとして消す。起動の固定も外れるため、自動起動のショートカットも消す。 }
     if DirExists(AddBackslash(TargetPath) + 'admin') then
@@ -637,8 +719,13 @@ begin
   KillAppBeforeWizard;
   InstallLog('実行中のアプリを終了 stillRunning=' +
     BoolText(IsProcessRunning('{#MyAppExeName}')));
-  for I := 0 to GetArrayLength(FoundPaths) - 1 do
-    ReleaseFixation(FoundPaths[I], BundledExePath);
+  { 何かを消す前に Windows の設定を戻す（止まったら何も変えずに中止）。 }
+  if not CleanupWindowsSettings(BundledExePath) then
+  begin
+    InstallLog('全削除 中止 reason=初期化を中止');
+    Result := False;
+    Exit;
+  end;
   DeleteDetectedDirectories;
   for I := 0 to GetArrayLength(FoundPaths) - 1 do
     InstallLog('全削除 path=' + FoundPaths[I] + ' remaining=' + BoolText(DirExists(FoundPaths[I])));
@@ -650,15 +737,27 @@ end;
 
 function CleanAllDetectedInstallationsFromUninstaller(): Boolean;
 var
-  I: Integer;
+  Code: Integer;
+  Lines: TArrayOfString;
 begin
   { setup.exe側と同じ追跡削除。実行中のunins000.exe自体は、
     Inno Setup標準処理と[UninstallDelete]が終了時に削除する。 }
   KillAppFromUninstaller;
-  { 消す前に固定を解除する。アンインストーラーは実行ファイルを持たないため、
-    インストール済みの実行ファイル（このアンインストーラーと同じ版）を使う。 }
-  for I := 0 to GetArrayLength(FoundPaths) - 1 do
-    ReleaseFixation(FoundPaths[I], AddBackslash(UninstallerDirectory) + '{#MyAppExeName}');
+  { 消す前に Windows の設定を戻す。アンインストーラーは実行ファイルを持たないため、
+    インストール済みの実行ファイル（このアンインストーラーと同じ版）を使う。
+    サインインのままなどの確認は InitializeUninstall で済ませてある（ここでは中止できない）。 }
+  UninstallProgressForm.StatusLabel.Caption :=
+    'DesktopCTL が Windows に書いた設定を、標準の状態に戻しています。しばらくお待ちください…';
+  Code := RunDesktopCtl(AddBackslash(UninstallerDirectory) + '{#MyAppExeName}', '--cleanup', '', FoundPathsText, Lines);
+  if not UninstallSilent then
+  begin
+    if Code = 0 then
+      MsgBox('DesktopCTL が Windows に書いた設定を、標準の状態に戻しました。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+        JoinLines(Lines), mbInformation, MB_OK)
+    else
+      MsgBox('設定を戻せなかった項目があります（アンインストールは続けます）。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+        JoinLines(Lines), mbError, MB_OK);
+  end;
   DeleteDetectedDirectoriesExceptCurrentApp;
   DeleteInstallRegistrationsAndShortcuts;
   Result := True;
@@ -684,12 +783,25 @@ begin
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  Code: Integer;
+  Lines: TArrayOfString;
 begin
   UninstallerDirectory :=
     NormalizeDirectory(ExtractFileDir(ExpandConstant('{uninstallexe}')));
   UninstallerDirectoryVerified :=
     IsSafeAppDirectory(UninstallerDirectory);
   DetectInstallations;
+  { 管理者のアカウントでサインインしているか、DesktopCTL が設定したアカウントがサインインしたままでないかを、
+    何かを消す前に確かめる（満たさなければ何も変えずに中止。2026-12-17利用者合意）。 }
+  Code := RunDesktopCtl(AddBackslash(UninstallerDirectory) + '{#MyAppExeName}', '--installer-check', 'cleanup',
+    FoundPathsText, Lines);
+  if Code <> 0 then
+  begin
+    MsgBox(JoinLines(Lines), mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
   Result := True;
 end;
 
@@ -702,9 +814,22 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+var
+  Code: Integer;
+  Lines: TArrayOfString;
 begin
   Result := True;
   SelectedAction := '';
+
+  { 管理者のアカウントでサインインして実行しているときだけ進める（利用者のアカウントから管理者の許可で
+    起動したときは、何も変えずに止める。2026-12-17利用者合意）。 }
+  Code := RunDesktopCtl(BundledExePath, '--installer-check', 'logon', '', Lines);
+  if Code <> 0 then
+  begin
+    MsgBox(JoinLines(Lines), mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
 
   if IsProcessRunning('{#MyAppExeName}') then
   begin

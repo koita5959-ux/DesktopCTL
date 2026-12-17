@@ -14,9 +14,9 @@
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.11</Version>
-    <AssemblyVersion>1.11.0.0</AssemblyVersion>
-    <FileVersion>1.11.0.0</FileVersion>
+    <Version>1.13</Version>
+    <AssemblyVersion>1.13.0.0</AssemblyVersion>
+    <FileVersion>1.13.0.0</FileVersion>
     <Product>DesktopCTL</Product>
     <Company>便利アプリシリーズ</Company>
     <Description>指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ</Description>

@@ -11,7 +11,7 @@ docs/許可範囲リスト仕様_v0.1.md 6章・6-2 に従う。
 ・既存のルール（名前の目印がなく、前回の識別子にもないもの）には触れない
 
 入力（JSON）: action(apply/remove), mode(audit/enforce), userSid, windowsExceptions[], otherAccounts[{name,sid}], previousIds, rows[{key,name,kind,path,pfn,unsignedRule}],
-              appIdServiceOriginalStart, workDir
+              appIdServiceOriginalStart, workDir, resetService（インストーラーの初期化のときだけ true）
 出力（JSON）: 下の $out
 #>
 param(
@@ -218,6 +218,12 @@ try {
         if ($in.mode -eq 'enforce') {
             $svc = Get-Service -Name AppIDSvc
             if ($svc.Status -ne 'Running') { $out.warnings += "Windows の制限を働かせるサービス（Application Identity）が動いていないため、まだ止まりません（今の状態: $($svc.Status)）。" }
+        }
+    } elseif ($in.resetService) {
+        # インストーラーの初期化：DesktopCTL 以外のルールがなく、自動起動になっているときだけ Windows 標準（手動）に戻す
+        if (($foreign.Exe + $foreign.Appx) -eq 0 -and "$($svc.StartType)" -eq 'Automatic') {
+            $sc = & sc.exe config AppIDSvc start= demand 2>&1
+            if ($LASTEXITCODE -ne 0) { $out.warnings += "Application Identity を Windows 標準（手動）に戻せない: $sc" }
         }
     } elseif ($out.appIdServiceOriginalStart) {
         $map = @{ Manual = 'demand'; Automatic = 'auto'; Disabled = 'disabled' }

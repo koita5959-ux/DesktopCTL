@@ -368,12 +368,20 @@ public partial class MainForm
             "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy)
         }), gray: false));
         AddRow(page, Note("※固定すると、起動アカウントのパスワードを空にして自動でサインインさせ、起動するOSをこのWindowsに決め、高速スタートアップをオフにし、ユーザーの切り替えを隠します。" +
+                          "起動アカウントでは、Ctrl+Alt+Del の画面とスタートメニューから、サインアウト・ロック・パスワードの変更も隠します（シャットダウンと再起動は使えます）。" +
                           "起動アカウントのタスクバーは、記録した画面のアプリと DesktopCTL・「元の画面に戻す」だけにします（記録しなおすと作り直します）。" +
                           "固定と保存のとき、エクスプローラーを起動しなおすため、画面が一瞬ちらつきます。" +
                           "許可範囲はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
                           "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
                           "解除するときは、タスクバーの DesktopCTL を開き「管理者指定起動」から解除してください。" +
-                          "解除すると、自動サインインと起動するOSと高速スタートアップとユーザーの切り替えとタスクバーを元に戻し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のままです）。"));
+                          "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更、タスクバーを元に戻し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のまま、高速スタートアップはオフのままです）。"));
+
+        // 固定・解除の間は「処理中」と出し、ボタンとページの切り替えを止める
+        // （2026-12-17利用者報告：表示がなく、止まったように見えた）。中身はボタンを作った後で決める。
+        var lblBusy = Note(string.Empty, gray: false);
+        lblBusy.ForeColor = Color.FromArgb(0xC0, 0x40, 0x00);
+        lblBusy.Visible = false;
+        Action<string?> setBusy = _ => { };
 
         var btnFix = PageButton("固定する", 150);
         btnFix.Enabled = !isFixed;
@@ -409,16 +417,48 @@ public partial class MainForm
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
                 != DialogResult.Yes)
                 return;
-            await SetStartupFixedAsync(true);
+            await SetStartupFixedAsync(true, setBusy);
         };
         var btnRelease = PageButton("解除する", 150);
         btnRelease.Enabled = isFixed;
-        btnRelease.Click += async (s, e) => await SetStartupFixedAsync(false);
+        btnRelease.Click += async (s, e) => await SetStartupFixedAsync(false, setBusy);
         AddRow(page, ButtonRow(btnFix, btnRelease));
+        AddRow(page, lblBusy);
+        setBusy = message =>
+        {
+            bool busy = message != null;
+            btnFix.Enabled = !busy && !isFixed;
+            btnRelease.Enabled = !busy && isFixed;
+            _nav.Enabled = !busy;
+            UseWaitCursor = busy;
+            lblBusy.Text = message ?? string.Empty;
+            lblBusy.Visible = busy;
+            lblBusy.Refresh();
+        };
         return page;
     }
 
-    private async Task SetStartupFixedAsync(bool startupFixed)
+    private async Task SetStartupFixedAsync(bool startupFixed, Action<string?> setBusy)
+    {
+        setBusy(startupFixed
+            ? "固定しています。しばらくお待ちください（1分ほどかかることがあります。画面が一瞬ちらつきます）。"
+            : "解除しています。しばらくお待ちください（画面が一瞬ちらつきます）。");
+        string? result;
+        try
+        {
+            result = await SetStartupFixedCoreAsync(startupFixed);
+        }
+        finally
+        {
+            setBusy(null);
+        }
+        if (result != null)
+            MessageBox.Show(this, result, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        RefreshPage();
+    }
+
+    /// <summary>保存できたら結果のお知らせの文を、できなければ null を返す。</summary>
+    private async Task<string?> SetStartupFixedCoreAsync(bool startupFixed)
     {
         var current = AdminPolicy.Load() ?? new AdminPolicy();
         if (startupFixed)
@@ -431,12 +471,11 @@ public partial class MainForm
         {
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
             var saved = AdminPolicy.Load();
-            MessageBox.Show(this, ((startupFixed ? "固定しました。" : "解除しました。") + "\n\n" +
+            return ((startupFixed ? "固定しました。" : "解除しました。") + "\n\n" +
                 BootSignInFixer.Describe(saved) + "\n\n" + TaskbarLayoutFixer.Describe(saved) + "\n\n" +
-                AppLockerRestriction.Describe(saved)).TrimEnd(), Program.DisplayName,
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                AppLockerRestriction.Describe(saved)).TrimEnd();
         }
-        RefreshPage();
+        return null;
     }
 
     // ===== 利用者のアカウント：記録の状況（閲覧のみ） =====

@@ -63,20 +63,50 @@ internal static class ExplorerRestarter
             if (Explorers(session).Count > 0)
             {
                 ExecutionLogger.Info("Explorer: すでに動いているため起動しない");
-                return;
             }
-            Process.Start(new ProcessStartInfo
+            else
             {
-                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-                UseShellExecute = false
-            });
-            ExecutionLogger.Info("Explorer: 起動しなおした");
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                    UseShellExecute = false
+                });
+                ExecutionLogger.Info("Explorer: 起動しなおした");
+            }
+            WaitTaskbarReady();
         }
         catch (Exception ex)
         {
             ExecutionLogger.Error("Explorer: 起動しなおせなかった", ex);
         }
     }
+
+    /// <summary>
+    /// タスクバーができて応答するまで待つ（最長20秒）。立ち上げ中に結果のお知らせを出すと、
+    /// しばらくOKを押せなかった（2026-12-17利用者報告）ため、それまでは「処理中」の表示を続ける。
+    /// </summary>
+    private static void WaitTaskbarReady()
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 20000)
+        {
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (tray != IntPtr.Zero &&
+                SendMessageTimeout(tray, 0 /* WM_NULL */, IntPtr.Zero, IntPtr.Zero, 0x0002 /* SMTO_ABORTIFHUNG */, 1000, out _) != IntPtr.Zero)
+            {
+                // タスクバーが出てすぐは、デスクトップやピンの読み込みが続くため少し待つ。
+                Thread.Sleep(1500);
+                ExecutionLogger.Info($"Explorer: タスクバーの立ち上がりを確認 ms={sw.ElapsedMilliseconds}");
+                return;
+            }
+            Thread.Sleep(250);
+        }
+        ExecutionLogger.Warn($"Explorer: タスクバーの立ち上がりを確認できないまま進む ms={sw.ElapsedMilliseconds}");
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam,
+        uint flags, uint timeout, out IntPtr result);
 
     private static List<Process> Explorers(int session) =>
         Process.GetProcessesByName("explorer").Where(p =>

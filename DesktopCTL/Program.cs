@@ -48,6 +48,18 @@ static class Program
             return;
         }
 
+        // インストーラーの確認と初期化（InstallerCleanup 参照）。上と同じく画面を出さず、保存データのフォルダーも作らない。
+        if (args.Length >= 2 && args[1] == InstallerCleanup.CheckArgument)
+        {
+            Environment.ExitCode = InstallerCleanup.RunCheck(args);
+            return;
+        }
+        if (args.Length >= 2 && args[1] == InstallerCleanup.CleanupArgument)
+        {
+            Environment.ExitCode = InstallerCleanup.RunCleanup(args);
+            return;
+        }
+
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] ===");
         foreach (var warning in AppPaths.MigrationWarnings)

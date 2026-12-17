@@ -122,6 +122,10 @@ internal sealed class AdminPolicy
         /// <summary>固定する前の検索ボックスとタスクビューのボタンの設定（なければnull＝解除で消す）。</summary>
         public int? OriginalSearchboxTaskbarMode { get; set; }
         public int? OriginalShowTaskViewButton { get; set; }
+        /// <summary>固定する前のサインアウト・ロック・パスワードの変更を隠す設定（なければnull＝解除で消す）。</summary>
+        public int? OriginalNoLogoff { get; set; }
+        public int? OriginalDisableLockWorkstation { get; set; }
+        public int? OriginalDisableChangePassword { get; set; }
         /// <summary>並べたもの（「名前=中身」）。</summary>
         public List<string> Pins { get; set; } = new();
         /// <summary>直近の保存での結果（画面に出す）。</summary>
@@ -151,6 +155,9 @@ internal sealed class AdminPolicy
     private static string? _directoryOverride;
 
     public static string Directory => _directoryOverride ?? Path.Combine(AppPaths.ApplicationDirectory, "admin");
+
+    /// <summary>インストーラーの初期化（InstallerCleanup）で、作業用の場所を管理者だけが書ける一時フォルダーへ向ける。</summary>
+    internal static void UseDirectory(string directory) => _directoryOverride = directory;
 
     public static string PolicyPath => Path.Combine(Directory, "policy.json");
 
@@ -226,11 +233,12 @@ internal sealed class AdminPolicy
     /// Windows 標準の eventcreate を使う（本文を出す部品が Windows の中にあり、アンインストール後も読める）。
     /// 書くのは解除の結果と終了コードだけ。失敗しても解除は止めない。
     /// </summary>
-    private static void WriteReleaseEvent(int exitCode, string summary)
+    internal static void WriteReleaseEvent(int exitCode, string summary,
+        string title = "DesktopCTL 解除（アンインストール・初期状態に戻す前）")
     {
         try
         {
-            string text = $"DesktopCTL 解除（アンインストール・初期状態に戻す前） 終了コード={exitCode}\n{summary}";
+            string text = $"{title} 終了コード={exitCode}\n{summary}";
             // eventcreate の本文は引数で渡すため、引用符を外し、長さを抑える。
             text = text.Replace("\"", "'");
             if (text.Length > 3000)

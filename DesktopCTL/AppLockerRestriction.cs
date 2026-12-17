@@ -237,6 +237,47 @@ internal static class AppLockerRestriction
         !string.IsNullOrEmpty(folder) &&
         path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// インストーラーの初期化（InstallerCleanup）用。記録を使わず、名前の先頭が「DesktopCTL:」のルールだけを取り除く。
+    /// DesktopCTL 以外のルールがなければ、モードを「設定なし」に、Application Identity が自動起動なら Windows 標準（手動）に戻す。
+    /// 戻り値：成功したか、結果の一文、取り除いた本数。例外は投げない。
+    /// </summary>
+    public static (bool Ok, string Message, int Removed) RemoveAllOursForCleanup()
+    {
+        try
+        {
+            var input = new
+            {
+                action = "remove",
+                mode = ModeAudit,
+                userSid = (string?)null,
+                windowsExceptions = new List<string>(),
+                otherAccounts = new List<object>(),
+                previousIds = new List<string>(),
+                rows = new List<object>(),
+                appIdServiceOriginalStart = (string?)null,
+                resetService = true,
+                workDir = WorkDirectory
+            };
+            var output = RunScript(JsonSerializer.Serialize(input, ScriptJsonOptions));
+            ExecutionLogger.Info(
+                $"AppLocker: 初期化 status={output.Status} removed={output.RemovedIds.Count} verified={output.Verified} " +
+                $"collections={string.Join(",", output.Collections.Select(c => c.Key + ":" + c.Value))} appIdSvc={output.AppIdServiceStartNow} " +
+                $"warnings=[{string.Join(" / ", output.Warnings)}]");
+            if (output.Status != "ok")
+                return (false, "書き込みに失敗しました：" + output.Message, output.RemovedIds.Count);
+            string message = $"DesktopCTL が書いたルールを {output.RemovedIds.Count} 本取り除きました。";
+            if (output.Warnings.Count > 0)
+                message += " " + string.Join(" ", output.Warnings);
+            return (output.Verified, output.Verified ? message : message + "（読み戻しで残りがありました）", output.RemovedIds.Count);
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("AppLocker: 初期化に失敗", ex);
+            return (false, "取り除けませんでした：" + ex.Message, 0);
+        }
+    }
+
     private sealed class ScriptOutput
     {
         public string Status { get; set; } = string.Empty;

@@ -26,6 +26,8 @@ internal static class TaskbarLayoutFixer
     private const string SearchSubKey = @"Software\Microsoft\Windows\CurrentVersion\Search";
     private const string AdvancedSubKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
     private const string TaskbandSubKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
+    private const string UserExplorerPolicySubKey = @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+    private const string UserSystemPolicySubKey = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
     private const string ProfileListKey =@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
 
     public static string Directory => Path.Combine(AdminPolicy.Directory, "taskbar");
@@ -78,7 +80,7 @@ internal static class TaskbarLayoutFixer
             ExecutionLogger.Info(
                 $"TaskbarLayout: 並びを当てた account={account} sid={sid} file={LayoutPath} " +
                 $"pins=[{string.Join(", ", pins)}]");
-            state.Messages.Add($"タスクバー：{account} のタスクバーを、記録したアプリと DesktopCTL・「{RestoreShortcutName}」の {pins.Count} 個にし、検索ボックスとタスクビューを隠します（起動アカウントの画面で保存したときはその場で、ほかは次のサインインから）。");
+            state.Messages.Add($"タスクバー：{account} のタスクバーを、記録したアプリと DesktopCTL・「{RestoreShortcutName}」の {pins.Count} 個にし、検索ボックスとタスクビュー、サインアウト・ロック・パスワードの変更を隠します（起動アカウントの画面で保存したときはその場で、ほかは次のサインインから）。");
         }
         catch (Exception ex)
         {
@@ -214,7 +216,7 @@ internal static class TaskbarLayoutFixer
     }
 
     /// <summary>起動アカウントのスタートメニューに置く「元の画面に戻す」。</summary>
-    private static string RestoreShortcutPath(string profilePath) =>
+    internal static string RestoreShortcutPath(string profilePath) =>
         Path.Combine(UserProgramsDirectory(profilePath), RestoreShortcutName + ".lnk");
 
     private static string UserProgramsDirectory(string profilePath) =>
@@ -437,7 +439,7 @@ internal static class TaskbarLayoutFixer
     private static string ResolveSid(string account) =>
         new NTAccount(Environment.MachineName, account).Translate(typeof(SecurityIdentifier)).Value;
 
-    private static string? ReadProfilePath(string sid)
+    internal static string? ReadProfilePath(string sid)
     {
         using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var key = baseKey.OpenSubKey(ProfileListKey + "\\" + sid);
@@ -452,6 +454,8 @@ internal static class TaskbarLayoutFixer
     {
         WithUserHive(sid, profilePath, root =>
         {
+            // インストーラーの初期化で見分けるための印（解除では外さない）。
+            DesktopCtlMarks.SetAccount(root);
             using var key = root.CreateSubKey(PolicySubKey, writable: true)
                 ?? throw new InvalidOperationException("起動アカウントのポリシーを開けません。");
             if (!state.Applied)
@@ -479,6 +483,27 @@ internal static class TaskbarLayoutFixer
                 }
                 search?.SetValue("SearchboxTaskbarMode", 0, RegistryValueKind.DWord);
                 advanced?.SetValue("ShowTaskViewButton", 0, RegistryValueKind.DWord);
+            }
+
+            // Ctrl+Alt+Del の画面とスタートメニューから「サインアウト」「ロック」「パスワードの変更」を隠す
+            // （2026-12-17利用者合意。サインアウトやロックからほかのアカウントへ移れてしまうため。シャットダウン・再起動は残す）。
+            using (var explorerPolicy = root.CreateSubKey(UserExplorerPolicySubKey, writable: true))
+            using (var systemPolicy = root.CreateSubKey(UserSystemPolicySubKey, writable: true))
+            {
+                if (!state.Applied)
+                {
+                    state.OriginalNoLogoff = explorerPolicy?.GetValue("NoLogoff") as int?;
+                    state.OriginalDisableLockWorkstation = systemPolicy?.GetValue("DisableLockWorkstation") as int?;
+                    state.OriginalDisableChangePassword = systemPolicy?.GetValue("DisableChangePassword") as int?;
+                    ExecutionLogger.Info(
+                        $"TaskbarLayout: 固定する前の値 NoLogoff={state.OriginalNoLogoff?.ToString() ?? "(なし)"} " +
+                        $"DisableLockWorkstation={state.OriginalDisableLockWorkstation?.ToString() ?? "(なし)"} " +
+                        $"DisableChangePassword={state.OriginalDisableChangePassword?.ToString() ?? "(なし)"}");
+                }
+                explorerPolicy?.SetValue("NoLogoff", 1, RegistryValueKind.DWord);
+                systemPolicy?.SetValue("DisableLockWorkstation", 1, RegistryValueKind.DWord);
+                systemPolicy?.SetValue("DisableChangePassword", 1, RegistryValueKind.DWord);
+                ExecutionLogger.Info("TaskbarLayout: サインアウト・ロック・パスワードの変更を隠した");
             }
 
             // 固定する前のピン留めを控える（解除で書き戻す。2026-12-17利用者合意）。
@@ -523,6 +548,14 @@ internal static class TaskbarLayoutFixer
                     RestoreDword(search, "SearchboxTaskbarMode", state.OriginalSearchboxTaskbarMode);
                 using (var advanced = root.OpenSubKey(AdvancedSubKey, writable: true))
                     RestoreDword(advanced, "ShowTaskViewButton", state.OriginalShowTaskViewButton);
+                using (var explorerPolicy = root.OpenSubKey(UserExplorerPolicySubKey, writable: true))
+                    RestoreDword(explorerPolicy, "NoLogoff", state.OriginalNoLogoff);
+                using (var systemPolicy = root.OpenSubKey(UserSystemPolicySubKey, writable: true))
+                {
+                    RestoreDword(systemPolicy, "DisableLockWorkstation", state.OriginalDisableLockWorkstation);
+                    RestoreDword(systemPolicy, "DisableChangePassword", state.OriginalDisableChangePassword);
+                }
+                ExecutionLogger.Info("TaskbarLayout: サインアウト・ロック・パスワードの変更を固定する前の設定に戻した");
 
                 // 指定で並べたピンを消し、固定する前に控えたピン留めを書き戻す。
                 // （v1.08 実機：消すだけでは Windows は標準の並びを作り直さず、タスクバーが空のまま残った）
@@ -551,6 +584,9 @@ internal static class TaskbarLayoutFixer
         state.OriginalLockedStartLayout = null;
         state.OriginalSearchboxTaskbarMode = null;
         state.OriginalShowTaskViewButton = null;
+        state.OriginalNoLogoff = null;
+        state.OriginalDisableLockWorkstation = null;
+        state.OriginalDisableChangePassword = null;
         state.Pins.Clear();
     }
 
@@ -704,7 +740,7 @@ internal static class TaskbarLayoutFixer
     /// 起動アカウントのレジストリ（HKU\&lt;SID&gt;）で action を行う。サインインしていなければ
     /// NTUSER.DAT を一時的に読み込み、終わったら外す。
     /// </summary>
-    private static void WithUserHive(string sid, string? profilePath, Action<RegistryKey> action)
+    internal static void WithUserHive(string sid, string? profilePath, Action<RegistryKey> action)
     {
         using (var loaded = Registry.Users.OpenSubKey(sid, writable: true))
         {

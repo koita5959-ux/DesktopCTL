@@ -201,14 +201,11 @@ internal static class BootSignInFixer
         {
             if (!state.FastStartupApplied)
                 return;
-            if (state.OriginalHiberbootEnabled == null)
-                key.DeleteValue("HiberbootEnabled", throwOnMissingValue: false);
-            else
-                key.SetValue("HiberbootEnabled", state.OriginalHiberbootEnabled.Value, RegistryValueKind.DWord);
+            // 解除してもオンには戻さない（2026-12-17利用者合意。オフのままで差し支えない）。
             state.FastStartupApplied = false;
             ExecutionLogger.Info(
-                $"BootSignIn: 高速スタートアップを戻した HiberbootEnabled={state.OriginalHiberbootEnabled?.ToString() ?? "(消した)"}");
-            state.Messages.Add("高速スタートアップ：固定する前の設定に戻しました。");
+                $"BootSignIn: 高速スタートアップはオフのまま（固定する前 HiberbootEnabled={state.OriginalHiberbootEnabled?.ToString() ?? "(なし)"}）");
+            state.Messages.Add("高速スタートアップ：オフのままにしました。");
             return;
         }
 
@@ -245,6 +242,7 @@ internal static class BootSignInFixer
             else
                 key.SetValue("HideFastUserSwitching", state.OriginalHideFastUserSwitching.Value, RegistryValueKind.DWord);
             state.UserSwitchApplied = false;
+            DesktopCtlMarks.SetMachine(DesktopCtlMarks.UserSwitchHidden, false);
             ExecutionLogger.Info(
                 $"BootSignIn: ユーザーの切り替えを戻した HideFastUserSwitching={state.OriginalHideFastUserSwitching?.ToString() ?? "(消した)"}");
             state.Messages.Add("ユーザーの切り替え：固定する前の設定に戻しました。");
@@ -258,9 +256,10 @@ internal static class BootSignInFixer
                 $"BootSignIn: 固定する前のユーザーの切り替え HideFastUserSwitching={state.OriginalHideFastUserSwitching?.ToString() ?? "(なし)"}");
         }
         key.SetValue("HideFastUserSwitching", 1, RegistryValueKind.DWord);
+        DesktopCtlMarks.SetMachine(DesktopCtlMarks.UserSwitchHidden, true);
         state.UserSwitchApplied = true;
         ExecutionLogger.Info("BootSignIn: ユーザーの切り替えを隠した");
-        state.Messages.Add("ユーザーの切り替え：隠しました（ほかのアカウントを使うときは、サインアウトしてから）。");
+        state.Messages.Add("ユーザーの切り替え：隠しました（ほかのアカウントを使うときは、先に固定を解除してください）。");
     }
 
     // ===== 起動するOS（Windows のブートマネージャー） =====
@@ -281,6 +280,7 @@ internal static class BootSignInFixer
                 RunBcdedit($"/default {state.OriginalBootDefault}");
             RunBcdedit($"/timeout {state.OriginalBootTimeout ?? DefaultBootTimeout}");
             state.BootApplied = false;
+            DesktopCtlMarks.SetMachine(DesktopCtlMarks.BootFixed, false);
             ExecutionLogger.Info(
                 $"BootSignIn: 起動するOSを戻した default={state.OriginalBootDefault} timeout={state.OriginalBootTimeout}");
             state.Messages.Add("起動するOS：固定する前の設定に戻しました。");
@@ -301,6 +301,7 @@ internal static class BootSignInFixer
         string? current = ReadValue(RunBcdedit("/enum {current} /v"), "identifier");
         RunBcdedit("/default {current}");
         RunBcdedit("/timeout 0");
+        DesktopCtlMarks.SetMachine(DesktopCtlMarks.BootFixed, true);
         state.BootApplied = true;
         ExecutionLogger.Info($"BootSignIn: 起動するOSを固定 current={current} timeout=0 displayOrder={osCount}");
         state.Messages.Add("起動するOS：このWindowsを選択画面なしで起動します。");
@@ -309,7 +310,7 @@ internal static class BootSignInFixer
     }
 
     /// <summary>bcdedit の項目名（identifier・default など）は日本語版でも英語のまま出る。</summary>
-    private static string? ReadValue(string output, string name)
+    internal static string? ReadValue(string output, string name)
     {
         foreach (var line in output.Split('\n'))
         {
@@ -340,7 +341,7 @@ internal static class BootSignInFixer
         return count;
     }
 
-    private static string RunBcdedit(string arguments)
+    internal static string RunBcdedit(string arguments)
     {
         var psi = new ProcessStartInfo
         {

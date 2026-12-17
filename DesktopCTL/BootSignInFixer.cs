@@ -10,7 +10,8 @@ namespace DesktopCTL;
 /// 管理者の設定の保存（AdminPolicy.Save。管理者の権限で動く）のたびに、あるべき状態へ揃える。
 /// ・固定中：起動アカウントのパスワードを空にし、Windows の自動サインインをそのアカウントにする。
 ///   起動するOSをこのWindowsに決め、ブート選択画面の待ち時間をなくす（Windows のブートマネージャー）。
-/// ・解除：自動サインインと起動するOS・待ち時間を、固定する前の値へ戻す。パスワードは空のまま（戻せない）。
+///   高速スタートアップもオフにする（2026-12-17利用者合意。オンでは起動のたびに効く設定が当たらない）。
+/// ・解除：自動サインインと起動するOS・待ち時間・高速スタートアップを、固定する前の値へ戻す。パスワードは空のまま（戻せない）。
 /// 固定する前の値は policy.json（BootSignIn）に残す。元の自動サインインのパスワード（DefaultPassword）は
 /// 利用者も読める policy.json に書かないため保存せず、解除では消すだけにする。
 /// </summary>
@@ -43,6 +44,20 @@ internal static class BootSignInFixer
             ExecutionLogger.Error("BootSignIn: 起動するOSの設定に失敗", ex);
             state.Messages.Add("起動するOS：設定できませんでした（" + ex.Message + "）");
         }
+
+        try { ReconcileFastStartup(state, apply); }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("BootSignIn: 高速スタートアップの設定に失敗", ex);
+            state.Messages.Add("高速スタートアップ：設定できませんでした（" + ex.Message + "）");
+        }
+
+        try { ReconcileUserSwitch(state, apply); }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("BootSignIn: ユーザーの切り替えの設定に失敗", ex);
+            state.Messages.Add("ユーザーの切り替え：設定できませんでした（" + ex.Message + "）");
+        }
         return state;
     }
 
@@ -65,6 +80,13 @@ internal static class BootSignInFixer
         {
             if (!state.SignInApplied)
                 return;
+            // 固定する前の値が固定中と同じ（設定ファイルが消えて固定し直したときの名残）なら、自動サインインはしない。
+            if (state.OriginalAutoAdminLogon == "1" &&
+                string.Equals(state.OriginalDefaultUserName, state.SignInAccount, StringComparison.OrdinalIgnoreCase))
+            {
+                ExecutionLogger.Info($"BootSignIn: 固定する前の自動サインインが固定中と同じ（名残）のため、自動サインインをなしに戻す account={state.SignInAccount}");
+                state.OriginalAutoAdminLogon = "0";
+            }
             key.SetValue("AutoAdminLogon", state.OriginalAutoAdminLogon ?? "0", RegistryValueKind.String);
             RestoreOrDelete(key, "DefaultUserName", state.OriginalDefaultUserName);
             RestoreOrDelete(key, "DefaultDomainName", state.OriginalDefaultDomainName);
@@ -164,6 +186,83 @@ internal static class BootSignInFixer
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);
 
+    // ===== 高速スタートアップ =====
+    // オンのままだと「シャットダウン」が休止に近くなり、起動するOSの選択や制限など、起動のたびに効く設定が当たらない。
+
+    private const string PowerKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
+
+    private static void ReconcileFastStartup(AdminPolicy.BootSignInState state, bool apply)
+    {
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var key = baseKey.OpenSubKey(PowerKey, writable: true)
+            ?? throw new InvalidOperationException("Windows の電源の設定を開けません。");
+
+        if (!apply)
+        {
+            if (!state.FastStartupApplied)
+                return;
+            if (state.OriginalHiberbootEnabled == null)
+                key.DeleteValue("HiberbootEnabled", throwOnMissingValue: false);
+            else
+                key.SetValue("HiberbootEnabled", state.OriginalHiberbootEnabled.Value, RegistryValueKind.DWord);
+            state.FastStartupApplied = false;
+            ExecutionLogger.Info(
+                $"BootSignIn: 高速スタートアップを戻した HiberbootEnabled={state.OriginalHiberbootEnabled?.ToString() ?? "(消した)"}");
+            state.Messages.Add("高速スタートアップ：固定する前の設定に戻しました。");
+            return;
+        }
+
+        if (!state.FastStartupApplied)
+        {
+            state.OriginalHiberbootEnabled = key.GetValue("HiberbootEnabled") is int v ? v : null;
+            ExecutionLogger.Info(
+                $"BootSignIn: 固定する前の高速スタートアップ HiberbootEnabled={state.OriginalHiberbootEnabled?.ToString() ?? "(なし)"}");
+        }
+        key.SetValue("HiberbootEnabled", 0, RegistryValueKind.DWord);
+        state.FastStartupApplied = true;
+        ExecutionLogger.Info("BootSignIn: 高速スタートアップをオフにした");
+        state.Messages.Add("高速スタートアップ：オフにしました（固定中は必須です）。");
+    }
+
+    // ===== ユーザーの切り替え =====
+    // 固定中に切り替えると、起動アカウントのサインインが残ったまま別の画面ができ、行き来の混乱の元になる（2026-12-17利用者合意）。
+    // スタートメニュー・Ctrl+Alt+Del・ロック画面から「ユーザーの切り替え」を隠す。
+
+    private const string SystemPolicyKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+
+    private static void ReconcileUserSwitch(AdminPolicy.BootSignInState state, bool apply)
+    {
+        using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var key = baseKey.CreateSubKey(SystemPolicyKey, writable: true)
+            ?? throw new InvalidOperationException("Windows のポリシーの設定を開けません。");
+
+        if (!apply)
+        {
+            if (!state.UserSwitchApplied)
+                return;
+            if (state.OriginalHideFastUserSwitching == null)
+                key.DeleteValue("HideFastUserSwitching", throwOnMissingValue: false);
+            else
+                key.SetValue("HideFastUserSwitching", state.OriginalHideFastUserSwitching.Value, RegistryValueKind.DWord);
+            state.UserSwitchApplied = false;
+            ExecutionLogger.Info(
+                $"BootSignIn: ユーザーの切り替えを戻した HideFastUserSwitching={state.OriginalHideFastUserSwitching?.ToString() ?? "(消した)"}");
+            state.Messages.Add("ユーザーの切り替え：固定する前の設定に戻しました。");
+            return;
+        }
+
+        if (!state.UserSwitchApplied)
+        {
+            state.OriginalHideFastUserSwitching = key.GetValue("HideFastUserSwitching") is int v ? v : null;
+            ExecutionLogger.Info(
+                $"BootSignIn: 固定する前のユーザーの切り替え HideFastUserSwitching={state.OriginalHideFastUserSwitching?.ToString() ?? "(なし)"}");
+        }
+        key.SetValue("HideFastUserSwitching", 1, RegistryValueKind.DWord);
+        state.UserSwitchApplied = true;
+        ExecutionLogger.Info("BootSignIn: ユーザーの切り替えを隠した");
+        state.Messages.Add("ユーザーの切り替え：隠しました（ほかのアカウントを使うときは、サインアウトしてから）。");
+    }
+
     // ===== 起動するOS（Windows のブートマネージャー） =====
 
     private static void ReconcileBoot(AdminPolicy.BootSignInState state, bool apply)
@@ -172,6 +271,12 @@ internal static class BootSignInFixer
         {
             if (!state.BootApplied)
                 return;
+            // 待ち時間0は固定中と同じ（名残）なので、Windows の標準の待ち時間に戻す。
+            if (state.OriginalBootTimeout == 0)
+            {
+                ExecutionLogger.Info($"BootSignIn: 固定する前の待ち時間が0（名残）のため {DefaultBootTimeout} 秒に戻す");
+                state.OriginalBootTimeout = null;
+            }
             if (!string.IsNullOrEmpty(state.OriginalBootDefault))
                 RunBcdedit($"/default {state.OriginalBootDefault}");
             RunBcdedit($"/timeout {state.OriginalBootTimeout ?? DefaultBootTimeout}");

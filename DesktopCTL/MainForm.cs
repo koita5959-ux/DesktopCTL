@@ -149,6 +149,22 @@ public partial class MainForm : Form
     /// </summary>
     private async Task<bool> SavePolicyAsync(AdminPolicy policy, string purpose)
     {
+        // 起動アカウント自身の画面で、固定・固定中の保存・解除をするときは、エクスプローラーを終わらせてから保存し、
+        // 起動しなおしてタスクバーをその場で作り直す（docs/回答_段階Aの報告へ_v1.md 2章）。
+        bool wasFixed = AdminPolicy.Load()?.StartupFixed == true;
+        bool restartExplorer = !AccountRole.IsElevated() &&
+                               (policy.StartupFixed || wasFixed) &&
+                               string.Equals(policy.ManagedAccount, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
+        if (restartExplorer)
+        {
+            ExecutionLogger.Info($"{purpose}: エクスプローラーを終わらせて保存し、起動しなおす");
+            return await ExplorerRestarter.AroundAsync(() => SavePolicyCoreAsync(policy, purpose));
+        }
+        return await SavePolicyCoreAsync(policy, purpose);
+    }
+
+    private async Task<bool> SavePolicyCoreAsync(AdminPolicy policy, string purpose)
+    {
         try
         {
             if (AccountRole.IsElevated())

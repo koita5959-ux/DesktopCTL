@@ -10,13 +10,17 @@ namespace DesktopCTL;
 /// 管理者の設定の保存（AdminPolicy.Save。管理者の権限で動く）のたびに、あるべき状態へ揃える。
 /// ・起動の固定中で起動アカウントが標準ユーザー：記録だけ（監査）のモードでルールを書く
 /// ・それ以外（固定の解除など）：DesktopCTL が書いたルールだけを取り除く
-/// 書いたルールの識別子は policy.json（Restriction）とログに残す。制限中（強制）への切り替えは
-/// 管理者の明示の操作で行う約束で、この版ではまだ用意しない（記録だけで実機の様子を見る段階）。
+/// 書いたルールの識別子は policy.json（Restriction）とログに残す。「実際に止める」（強制）は
+/// 管理者が「起動の固定」の画面で選んだときだけ（docs/指示_仮の制限で実際に止める_v1.md）。
+/// ・仮の②：起動アカウントに Windows の中（%WINDIR%）と Windows の部品のストアアプリを通す。
+///   例外として、制限を外せる道具・設定・台本を動かすもの・利用者が書ける Windows の中の場所を止める
+/// ・起動アカウント以外の標準ユーザーには全許可を書く（止めるモードで画面が真っ暗にならないように）
 /// 実際の書き込みは同梱の AppLockerRestriction.ps1（Windows 標準の AppLocker のコマンド）で行う。
 /// </summary>
 internal static class AppLockerRestriction
 {
     public const string ModeAudit = "audit";
+    public const string ModeEnforce = "enforce";
 
     public const string StatusApplied = "applied";
     public const string StatusRemoved = "removed";
@@ -41,6 +45,7 @@ internal static class AppLockerRestriction
                         !string.IsNullOrEmpty(previous.AppIdServiceOriginalStart));
 
         string? account = policy.ManagedAccount;
+        string mode = policy.RestrictionEnforced ? ModeEnforce : ModeAudit;
         string? notApplyReason = null;
         if (!policy.StartupFixed)
             notApplyReason = "起動の固定をしていないため、制限は書いていません（固定したときに効きます）。";
@@ -54,31 +59,51 @@ internal static class AppLockerRestriction
             ExecutionLogger.Info($"AppLocker: 書き込みなし（DesktopCTL のルールもなし） reason={notApplyReason}");
             return new AdminPolicy.RestrictionState
             {
-                Mode = ModeAudit,
+                Mode = mode,
                 Status = StatusNotApplied,
                 Message = notApplyReason,
                 WrittenAt = DateTime.Now
             };
         }
 
-        var result = new AdminPolicy.RestrictionState { Mode = ModeAudit, WrittenAt = DateTime.Now };
+        var result = new AdminPolicy.RestrictionState { Mode = mode, WrittenAt = DateTime.Now };
         try
         {
             string action = notApplyReason == null ? "apply" : "remove";
             string? userSid = null;
             var rows = new List<object>();
+            var windowsExceptions = new List<string>();
+            var otherAccounts = new List<object>();
             if (action == "apply")
             {
                 userSid = new NTAccount(Environment.MachineName, account!)
                     .Translate(typeof(SecurityIdentifier)).Value;
                 rows.Add(SelfRow());
                 rows.AddRange(policy.Apps.Where(a => a.Allowed).Select(BuildRow));
+                windowsExceptions = WindowsExceptions.Build(userSid);
+                foreach (var name in AccountRole.ListOtherStandardAccounts(account!))
+                {
+                    try
+                    {
+                        string sid = new NTAccount(Environment.MachineName, name).Translate(typeof(SecurityIdentifier)).Value;
+                        otherAccounts.Add(new { name, sid });
+                        result.OtherAccounts.Add($"{name}={sid}");
+                    }
+                    catch (Exception ex)
+                    {
+                        result.Warnings.Add($"標準ユーザー {name} の識別子を読めないため、全許可を書けませんでした（{ex.Message}）。");
+                    }
+                }
+                result.WindowsExceptions = windowsExceptions;
             }
 
             var input = new
             {
                 action,
+                mode,
                 userSid,
+                windowsExceptions,
+                otherAccounts,
                 previousIds = previous == null
                     ? new List<string>()
                     : previous.AdminRuleIds.Concat(previous.Rules.Select(r => r.RuleId)).ToList(),
@@ -92,7 +117,7 @@ internal static class AppLockerRestriction
             result.Rules = output.Rules;
             result.AdminRuleIds = output.AdminRuleIds;
             result.Skipped = output.Skipped;
-            result.Warnings = output.Warnings;
+            result.Warnings.AddRange(output.Warnings);
             result.Collections = output.Collections;
             result.Verified = output.Verified;
             result.AppIdServiceOriginalStart = output.AppIdServiceOriginalStart;
@@ -113,14 +138,15 @@ internal static class AppLockerRestriction
             else if (action == "apply")
             {
                 result.Status = StatusApplied;
-                result.Message = $"記録だけのモードで書き込みました（アプリのルール {result.Rules.Count} 本、許可できなかったもの {result.Skipped.Count} 件）。止めることはしません。";
-                var others = AccountRole.ListOtherStandardAccounts(account!);
-                if (others.Count > 0)
-                {
-                    result.Warnings.Add(
-                        $"起動アカウントのほかに標準ユーザー（{string.Join("、", others)}）がいます。記録だけのモードでは影響しませんが、" +
-                        "制限中に切り替えると、これらのアカウントでは何も起動できなくなります。");
-                }
+                result.Message = (mode == ModeEnforce
+                        ? "制限中：記録したアプリと Windows の中だけを通し、それ以外は止めます"
+                        : "記録だけ：止めることはしません（止めるはずのものを Windows が記録します）") +
+                    $"（アプリのルール {result.Rules.Count} 本、許可できなかったもの {result.Skipped.Count} 件、" +
+                    $"Windows の中で止める場所 {windowsExceptions.Count} 件）。";
+                if (result.OtherAccounts.Count > 0)
+                    result.Message += $"\nほかの標準ユーザー（{string.Join("、", result.OtherAccounts.Select(a => a[..a.IndexOf('=')]))}）には、すべて通すルールを書きました。";
+                if (mode == ModeEnforce)
+                    result.Message += "\nこのあと新しく作った標準ユーザーは、保存しなおすまで何も起動できません。";
             }
             else
             {
@@ -143,6 +169,15 @@ internal static class AppLockerRestriction
             }
         }
         return result;
+    }
+
+    /// <summary>今のモードの一言（「制限中」「記録だけ」「制限なし」）。管理者の画面と利用者の「記録の状況」に出す。</summary>
+    public static string ModeLabel(AdminPolicy? policy)
+    {
+        var r = policy?.Restriction;
+        if (r == null || r.Status != StatusApplied)
+            return "制限なし";
+        return r.Mode == ModeEnforce ? "制限中" : "記録だけ";
     }
 
     /// <summary>画面に出す一言。</summary>
@@ -268,6 +303,7 @@ internal static class AppLockerRestriction
     {
         ExecutionLogger.Info(
             $"AppLocker: action={action} status={r.Status} mode={r.Mode} userSid={r.UserSid ?? "-"} verified={r.Verified} " +
+            $"others=[{string.Join(", ", r.OtherAccounts)}] windowsExceptions={r.WindowsExceptions.Count} " +
             $"rules={r.Rules.Count} adminRules={r.AdminRuleIds.Count} skipped={r.Skipped.Count} removed={removedIds.Count} " +
             $"collections={string.Join(",", r.Collections.Select(c => c.Key + ":" + c.Value))} " +
             $"appIdSvc={r.AppIdServiceStartNow ?? "-"} original={r.AppIdServiceOriginalStart ?? "-"}");
@@ -277,6 +313,8 @@ internal static class AppLockerRestriction
             ExecutionLogger.Info(
                 $"AppLocker: ルール ruleId={rule.RuleId} app=\"{rule.AppName}\" key=\"{rule.AppKey}\" " +
                 $"collection={rule.Collection} kind={rule.Kind} condition=\"{rule.Condition}\"");
+        foreach (var e in r.WindowsExceptions)
+            ExecutionLogger.Info($"AppLocker: Windows の中で止める path={e}");
         foreach (var s in r.Skipped)
             ExecutionLogger.Info($"AppLocker: 許可できない app=\"{s.Name}\" key=\"{s.Key}\" reason={s.Reason}");
         foreach (var id in removedIds)

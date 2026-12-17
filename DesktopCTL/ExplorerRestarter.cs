@@ -1,0 +1,93 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace DesktopCTL;
+
+/// <summary>
+/// 固定（と固定中の保存）のとき、起動アカウントのエクスプローラーを一度終わらせ、保存（ピン情報の削除と
+/// 並びの指定）が済んでから起動しなおす（docs/回答_段階Aの報告へ_v1.md 2章）。
+/// ・終わらせておくのは、サインインしたまま保存すると、エクスプローラーが古いピンを書き戻すため
+/// ・起動しなおしで並びの指定がその場で当たり、管理者が固定したその場で仕上がりを確かめられる
+/// 画面（利用者の権限で動く）から呼ぶ。管理者の権限で起動しなおすと管理者として動くエクスプローラーになるため。
+/// </summary>
+internal static class ExplorerRestarter
+{
+    private const uint WmExitExplorer = 0x5B4; // タスクバーの「エクスプローラーの終了」と同じ知らせ
+
+    public static async Task<T> AroundAsync<T>(Func<Task<T>> save)
+    {
+        int session = Process.GetCurrentProcess().SessionId;
+        await Task.Run(() => Exit(session));
+        try
+        {
+            return await save();
+        }
+        finally
+        {
+            await Task.Run(() => Start(session));
+        }
+    }
+
+    private static void Exit(int session)
+    {
+        try
+        {
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (tray != IntPtr.Zero)
+                PostMessage(tray, WmExitExplorer, IntPtr.Zero, IntPtr.Zero);
+
+            // 終わるのを待つ（終わるときにピン情報を書き出すので、書き出し終わってから消す）。
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 10000 && Explorers(session).Count > 0)
+                Thread.Sleep(250);
+            foreach (var p in Explorers(session))
+            {
+                // 残ったもの（フォルダーの窓の別プロセスなど）は止める。
+                try { p.Kill(); p.WaitForExit(3000); }
+                catch (Exception ex) { ExecutionLogger.Warn($"Explorer: 止められない pid={p.Id} error={ex.Message}"); }
+            }
+            ExecutionLogger.Info($"Explorer: 終わらせた session={session} tray={(tray != IntPtr.Zero)} ms={sw.ElapsedMilliseconds}");
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("Explorer: 終わらせられなかった", ex);
+        }
+    }
+
+    private static void Start(int session)
+    {
+        try
+        {
+            // Windows が自動で起動しなおしていれば、二重に起動しない（フォルダーの窓が開くだけになる）。
+            Thread.Sleep(1000);
+            if (Explorers(session).Count > 0)
+            {
+                ExecutionLogger.Info("Explorer: すでに動いているため起動しない");
+                return;
+            }
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                UseShellExecute = false
+            });
+            ExecutionLogger.Info("Explorer: 起動しなおした");
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("Explorer: 起動しなおせなかった", ex);
+        }
+    }
+
+    private static List<Process> Explorers(int session) =>
+        Process.GetProcessesByName("explorer").Where(p =>
+        {
+            try { return p.SessionId == session && !p.HasExited; }
+            catch { return false; }
+        }).ToList();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string? windowName);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+}

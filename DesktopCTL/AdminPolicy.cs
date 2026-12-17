@@ -27,6 +27,11 @@ internal sealed class AdminPolicy
     public string? ManagedAccount { get; set; }
     /// <summary>起動の固定。trueの間だけ、全アカウント共通のスタートアップに登録する。</summary>
     public bool StartupFixed { get; set; }
+    /// <summary>
+    /// 実際に止めるか（docs/指示_仮の制限で実際に止める_v1.md 3章）。2026-12-17利用者合意で、
+    /// 固定で true・解除で false にする（切り替えの画面はなくした）。固定中だけ効く。
+    /// </summary>
+    public bool RestrictionEnforced { get; set; }
     /// <summary>許可範囲を Windows の実行判定（AppLocker）へ書いた結果。保存のたびに補助役が書く。</summary>
     public RestrictionState? Restriction { get; set; }
     /// <summary>起動の固定で変えた自動サインインと起動するOSの、固定する前の値と結果（BootSignInFixer）。</summary>
@@ -59,8 +64,12 @@ internal sealed class AdminPolicy
     /// </summary>
     public sealed class RestrictionState
     {
-        /// <summary>audit（記録だけ）。制限中（強制）はまだ用意しない。</summary>
+        /// <summary>audit（記録だけ）／enforce（実際に止める）。</summary>
         public string Mode { get; set; } = "audit";
+        /// <summary>全許可のルールを書いた、起動アカウント以外の標準ユーザー（「名前=SID」）。</summary>
+        public List<string> OtherAccounts { get; set; } = new();
+        /// <summary>Windows の中で止めた場所（制限を外せる道具・利用者が書ける場所）。</summary>
+        public List<string> WindowsExceptions { get; set; } = new();
         /// <summary>applied／removed／notApplied／failed</summary>
         public string Status { get; set; } = string.Empty;
         public string Message { get; set; } = string.Empty;
@@ -91,6 +100,12 @@ internal sealed class AdminPolicy
         /// <summary>固定する前の既定のOS（{…} の識別子）。</summary>
         public string? OriginalBootDefault { get; set; }
         public int? OriginalBootTimeout { get; set; }
+        /// <summary>高速スタートアップを固定でオフにしたか。固定する前の値（HiberbootEnabled。なければnull＝解除で消す）。</summary>
+        public bool FastStartupApplied { get; set; }
+        public int? OriginalHiberbootEnabled { get; set; }
+        /// <summary>ユーザーの切り替えを固定で隠したか。固定する前の値（HideFastUserSwitching。なければnull＝解除で消す）。</summary>
+        public bool UserSwitchApplied { get; set; }
+        public int? OriginalHideFastUserSwitching { get; set; }
         /// <summary>直近の保存での結果（画面に出す）。</summary>
         public List<string> Messages { get; set; } = new();
     }
@@ -175,6 +190,7 @@ internal sealed class AdminPolicy
         {
             ExecutionLogger.Info("Release: 管理者の設定なし → 自動起動の登録だけ消す");
             StartupRegistration.ApplyCommon(false);
+            WriteReleaseEvent(0, "管理者の設定がないため、自動起動の登録だけを消しました。");
             return 0;
         }
 
@@ -188,12 +204,59 @@ internal sealed class AdminPolicy
                 $"bootSignIn=[{string.Join(" / ", policy.BootSignIn?.Messages ?? new())}] " +
                 $"taskbar=[{string.Join(" / ", policy.TaskbarLayout?.Messages ?? new())}] " +
                 $"appLocker={policy.Restriction?.Status}:{policy.Restriction?.Message}");
+            WriteReleaseEvent(0, string.Join("\n", new[]
+            {
+                string.Join("\n", policy.BootSignIn?.Messages ?? new()),
+                string.Join("\n", policy.TaskbarLayout?.Messages ?? new()),
+                "Windows の制限：" + (policy.Restriction?.Message ?? "なし")
+            }.Where(s => !string.IsNullOrWhiteSpace(s))));
             return 0;
         }
         catch (Exception ex)
         {
             ExecutionLogger.Error("Release: 解除に失敗", ex);
+            WriteReleaseEvent(1, "解除に失敗しました：" + ex.Message);
             return 1;
+        }
+    }
+
+    /// <summary>
+    /// 解除の結果を Windows のイベントログ（アプリケーション、ソース DesktopCTL）に残す
+    /// （docs/回答_段階Aの報告へ_v1.md 3章。アプリのフォルダーと一緒に消えないため）。
+    /// Windows 標準の eventcreate を使う（本文を出す部品が Windows の中にあり、アンインストール後も読める）。
+    /// 書くのは解除の結果と終了コードだけ。失敗しても解除は止めない。
+    /// </summary>
+    private static void WriteReleaseEvent(int exitCode, string summary)
+    {
+        try
+        {
+            string text = $"DesktopCTL 解除（アンインストール・初期状態に戻す前） 終了コード={exitCode}\n{summary}";
+            // eventcreate の本文は引数で渡すため、引用符を外し、長さを抑える。
+            text = text.Replace("\"", "'");
+            if (text.Length > 3000)
+                text = text[..3000];
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "eventcreate.exe"),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            foreach (var arg in new[] { "/L", "APPLICATION", "/T", exitCode == 0 ? "INFORMATION" : "ERROR",
+                                        "/SO", "DesktopCTL", "/ID", exitCode == 0 ? "100" : "101", "/D", text })
+                psi.ArgumentList.Add(arg);
+            using var process = System.Diagnostics.Process.Start(psi);
+            if (process == null)
+                return;
+            process.StandardOutput.ReadToEnd();
+            string err = process.StandardError.ReadToEnd();
+            process.WaitForExit(15000);
+            ExecutionLogger.Info($"Release: イベントログに残した exit={process.ExitCode} {err.Trim()}");
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"Release: イベントログに残せない error={ex.Message}");
         }
     }
 

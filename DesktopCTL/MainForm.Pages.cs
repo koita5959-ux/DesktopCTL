@@ -360,14 +360,20 @@ public partial class MainForm
             "PC起動時の自動起動：" + (StartupRegistration.IsCommonRegistered ? "登録あり" : "登録なし"),
             "自動サインイン：" + (policy?.BootSignIn?.SignInApplied == true ? $"{policy.BootSignIn.SignInAccount} で設定済み" : "設定なし"),
             "起動するOS：" + (policy?.BootSignIn?.BootApplied == true ? "このWindowsに固定（選択画面なし）" : "固定なし"),
+            "高速スタートアップ：" + (policy?.BootSignIn?.FastStartupApplied == true ? "オフに固定" : "固定なし"),
+            "ユーザーの切り替え：" + (policy?.BootSignIn?.UserSwitchApplied == true ? "隠している" : "Windowsの標準"),
             "タスクバー：" + (policy?.TaskbarLayout?.Applied == true
-                ? $"{policy.TaskbarLayout.Account} は記録したアプリと「{TaskbarLayoutFixer.RestoreShortcutName}」だけ（{policy.TaskbarLayout.Pins.Count} 個）"
-                : "Windowsの標準")
+                ? $"{policy.TaskbarLayout.Account} は記録したアプリと DesktopCTL・「{TaskbarLayoutFixer.RestoreShortcutName}」だけ（{policy.TaskbarLayout.Pins.Count} 個）"
+                : "Windowsの標準"),
+            "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy)
         }), gray: false));
-        AddRow(page, Note("※固定すると、起動アカウントのパスワードを空にして自動でサインインさせ、起動するOSをこのWindowsに決めます。" +
-                          "起動アカウントのタスクバーは、記録した画面のアプリと「元の画面に戻す」だけにします（記録しなおすと作り直します）。" +
-                          "許可範囲はWindowsの制限（AppLocker）へ記録だけのモードで書き込みます（止めることはしません）。" +
-                          "解除すると、自動サインインと起動するOSとタスクバーを元に戻し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のままです）。"));
+        AddRow(page, Note("※固定すると、起動アカウントのパスワードを空にして自動でサインインさせ、起動するOSをこのWindowsに決め、高速スタートアップをオフにし、ユーザーの切り替えを隠します。" +
+                          "起動アカウントのタスクバーは、記録した画面のアプリと DesktopCTL・「元の画面に戻す」だけにします（記録しなおすと作り直します）。" +
+                          "固定と保存のとき、エクスプローラーを起動しなおすため、画面が一瞬ちらつきます。" +
+                          "許可範囲はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
+                          "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
+                          "解除するときは、タスクバーの DesktopCTL を開き「管理者指定起動」から解除してください。" +
+                          "解除すると、自動サインインと起動するOSと高速スタートアップとユーザーの切り替えとタスクバーを元に戻し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のままです）。"));
 
         var btnFix = PageButton("固定する", 150);
         btnFix.Enabled = !isFixed;
@@ -395,6 +401,14 @@ public partial class MainForm
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
                 != DialogResult.Yes)
                 return;
+            // 固定と同時に実際に止める（2026-12-17利用者合意。「記録だけ」の切り替えはなくした）。
+            if (MessageBox.Show(this,
+                    "固定すると、起動アカウントでは記録したアプリとWindowsの中だけが動き、" +
+                    "それ以外のアプリと、コマンドプロンプト・設定・タスクマネージャーなどは止まります。\n\n" +
+                    "解除するときは、タスクバーの DesktopCTL を開き、「管理者指定起動」から解除してください。\n\n続けますか？",
+                    Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
+                != DialogResult.Yes)
+                return;
             await SetStartupFixedAsync(true);
         };
         var btnRelease = PageButton("解除する", 150);
@@ -410,6 +424,8 @@ public partial class MainForm
         if (startupFixed)
             current.ManagedAccount = AccountRole.CurrentAccountName;
         current.StartupFixed = startupFixed;
+        // Windowsの制限は固定と一緒に実際に止め、解除で取り除く（2026-12-17利用者合意）。
+        current.RestrictionEnforced = startupFixed;
         current.PasswordClearApprovedFor = startupFixed ? current.ManagedAccount : null;
         if (await SavePolicyAsync(current, startupFixed ? "起動の固定" : "起動の固定の解除"))
         {
@@ -439,6 +455,8 @@ public partial class MainForm
                 ? "固定中：このアカウントでPCを起動するたびに、下の画面を再現します"
                 : $"固定中：対象は {policy.ManagedAccount} です（このアカウントは対象外）";
         AddRow(page, Note("起動：" + startupText, gray: false));
+        AddRow(page, Note("Windowsの制限：" + AppLockerRestriction.ModeLabel(policy) +
+                          (isTarget ? string.Empty : "（このアカウントは対象外）"), gray: false));
 
         AddRow(page, Heading(record != null
             ? $"記録した画面（記録日時 {record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件）"

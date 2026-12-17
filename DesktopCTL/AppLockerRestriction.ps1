@@ -3,13 +3,14 @@ DesktopCTL の許可範囲を、Windows の実行判定（AppLocker）へ書き�
 管理者の権限で動く補助役（AppLockerRestriction.cs）が、admin\work に置いて実行する。
 docs/許可範囲リスト仕様_v0.1.md 6章・6-2 に従う。
 
-・書くのは「実行ファイル」と「ストアアプリ」の2種類だけ。モードは記録だけ（監査）
-・管理者（Administrators）の全許可を必ず一緒に書く
+・書くのは「実行ファイル」と「ストアアプリ」の2種類だけ。モードは記録だけ（監査）か、実際に止める（mode=enforce）
+・管理者（Administrators）の全許可と、起動アカウント以外の標準ユーザー（otherAccounts）の全許可を必ず一緒に書く
+・起動アカウントには仮の②（Windows の中・Windows の部品のストアアプリ。windowsExceptions と設定は例外）を書く
 ・一覧から作るルールは、起動アカウントの SID だけに向ける
 ・自分のルールには名前の先頭に「DesktopCTL:」をつけ、識別子（GUID）を結果に返す
 ・既存のルール（名前の目印がなく、前回の識別子にもないもの）には触れない
 
-入力（JSON）: action(apply/remove), userSid, previousIds, rows[{key,name,kind,path,pfn,unsignedRule}],
+入力（JSON）: action(apply/remove), mode(audit/enforce), userSid, windowsExceptions[], otherAccounts[{name,sid}], previousIds, rows[{key,name,kind,path,pfn,unsignedRule}],
               appIdServiceOriginalStart, workDir
 出力（JSON）: 下の $out
 #>
@@ -55,10 +56,11 @@ function Get-Collection($root, [string]$type) {
     return $c
 }
 
-function Add-Rule($collection, [string]$kind, [string]$name, [string]$sid, [string]$conditionXml) {
+function Add-Rule($collection, [string]$kind, [string]$name, [string]$sid, [string]$conditionXml, [string]$exceptionsXml = '') {
     $id = [guid]::NewGuid().ToString()
     $frag = $collection.OwnerDocument.CreateDocumentFragment()
-    $frag.InnerXml = "<$kind Id=""$id"" Name=""$(Esc $name)"" Description=""DesktopCTL"" UserOrGroupSid=""$sid"" Action=""Allow""><Conditions>$conditionXml</Conditions></$kind>"
+    $exceptions = if ($exceptionsXml) { "<Exceptions>$exceptionsXml</Exceptions>" } else { '' }
+    $frag.InnerXml = "<$kind Id=""$id"" Name=""$(Esc $name)"" Description=""DesktopCTL"" UserOrGroupSid=""$sid"" Action=""Allow""><Conditions>$conditionXml</Conditions>$exceptions</$kind>"
     # 拡張情報（RuleCollectionExtensions）があれば、その前に置く
     $ext = $collection.SelectSingleNode('RuleCollectionExtensions')
     if ($ext) { [void]$collection.InsertBefore($frag, $ext) } else { [void]$collection.AppendChild($frag) }
@@ -104,8 +106,39 @@ try {
         $out.adminRuleIds += Add-Rule $appx 'FilePublisherRule' "$prefix 管理者の全許可（ストアアプリ）" $adminSid `
             "<FilePublisherCondition PublisherName=""*"" ProductName=""*"" BinaryName=""*"">$anyVersion</FilePublisherCondition>"
 
-        # --- 3. 一覧の1行ごとのルール（起動アカウントの SID だけ） ---
+        # --- 2b. 起動アカウント以外の標準ユーザーの全許可（止めるモードで画面が真っ暗にならないように） ---
+        foreach ($other in @($in.otherAccounts)) {
+            $out.adminRuleIds += Add-Rule $exe 'FilePathRule' "$prefix 全許可 $($other.name)（実行ファイル）" $other.sid '<FilePathCondition Path="*" />'
+            $out.adminRuleIds += Add-Rule $appx 'FilePublisherRule' "$prefix 全許可 $($other.name)（ストアアプリ）" $other.sid `
+                "<FilePublisherCondition PublisherName=""*"" ProductName=""*"" BinaryName=""*"">$anyVersion</FilePublisherCondition>"
+        }
+
+        # --- 2b-2. Windows 自身が動かすものの全許可（2026-12-17 実機：止めるモードでユーザーの切り替えをすると、
+        #     新しい画面の dwm.exe（DWM-N、S-1-5-90-0-N）・fontdrvhost.exe（UMFD-N、S-1-5-96-0-N）が止められ、
+        #     サインインのやり直しが続いてフリーズした。管理者の許可の画面などを動かす SYSTEM でも止められていた） ---
+        foreach ($sys in @(
+                @{ name = 'SYSTEM'; sid = 'S-1-5-18' },
+                @{ name = 'LOCAL SERVICE'; sid = 'S-1-5-19' },
+                @{ name = 'NETWORK SERVICE'; sid = 'S-1-5-20' })) {
+            $out.adminRuleIds += Add-Rule $exe 'FilePathRule' "$prefix 全許可 Windows 自身 $($sys.name)（実行ファイル）" $sys.sid '<FilePathCondition Path="*" />'
+        }
+        # DWM-N・UMFD-N は番号が画面ごとに変わるため、その2つの実行ファイルだけを全員に通す（利用者が動かしても害はない）
+        foreach ($p in @('%SYSTEM32%\dwm.exe', '%SYSTEM32%\fontdrvhost.exe')) {
+            $out.adminRuleIds += Add-Rule $exe 'FilePathRule' "$prefix 全許可 Windows 自身 $p" 'S-1-1-0' "<FilePathCondition Path=""$p"" />"
+        }
+
+        # --- 2c. 仮の②：Windows の中（起動アカウント）。制限を外せる道具・利用者が書ける場所は例外で止める ---
         $sid = $in.userSid
+        $winExceptions = (@($in.windowsExceptions) | ForEach-Object { "<FilePathCondition Path=""$(Esc $_)"" />" }) -join ''
+        $id = Add-Rule $exe 'FilePathRule' "$prefix Windows の中（仮）" $sid '<FilePathCondition Path="%WINDIR%\*" />' $winExceptions
+        $out.rules += [ordered]@{ appKey = '%WINDIR%\*'; appName = 'Windows の中（仮）'; ruleId = $id; ruleName = "$prefix Windows の中（仮）"; collection = 'Exe'; kind = 'path'; condition = "%WINDIR%\* 例外 $(@($in.windowsExceptions).Count) 件" }
+        $winPublisher = 'CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
+        $appxException = "<FilePublisherCondition PublisherName=""$(Esc $winPublisher)"" ProductName=""windows.immersivecontrolpanel"" BinaryName=""*"">$anyVersion</FilePublisherCondition>"
+        $id = Add-Rule $appx 'FilePublisherRule' "$prefix Windows の部品（仮）" $sid `
+            "<FilePublisherCondition PublisherName=""$(Esc $winPublisher)"" ProductName=""*"" BinaryName=""*"">$anyVersion</FilePublisherCondition>" $appxException
+        $out.rules += [ordered]@{ appKey = $winPublisher; appName = 'Windows の部品（仮）'; ruleId = $id; ruleName = "$prefix Windows の部品（仮）"; collection = 'Appx'; kind = 'publisher'; condition = "$winPublisher 例外 windows.immersivecontrolpanel" }
+
+        # --- 3. 一覧の1行ごとのルール（起動アカウントの SID だけ） ---
         $packages = $null
         foreach ($row in @($in.rows)) {
             try {
@@ -152,7 +185,7 @@ try {
     foreach ($pair in @(@('Exe', $exe), @('Appx', $appx))) {
         $type = $pair[0]; $col = $pair[1]
         if ($foreign[$type] -eq 0) {
-            $mode = if ($in.action -eq 'apply') { 'AuditOnly' } else { 'NotConfigured' }
+            $mode = if ($in.action -ne 'apply') { 'NotConfigured' } elseif ($in.mode -eq 'enforce') { 'Enabled' } else { 'AuditOnly' }
             $col.SetAttribute('EnforcementMode', $mode)
         }
         $out.collections[$type] = $col.GetAttribute('EnforcementMode')
@@ -182,6 +215,10 @@ try {
         $sc = & sc.exe config AppIDSvc start= auto 2>&1
         if ($LASTEXITCODE -ne 0) { $out.warnings += "Application Identity を自動起動にできない: $sc" }
         try { Start-Service -Name AppIDSvc } catch { $out.warnings += "Application Identity を開始できない: $($_.Exception.Message)" }
+        if ($in.mode -eq 'enforce') {
+            $svc = Get-Service -Name AppIDSvc
+            if ($svc.Status -ne 'Running') { $out.warnings += "Windows の制限を働かせるサービス（Application Identity）が動いていないため、まだ止まりません（今の状態: $($svc.Status)）。" }
+        }
     } elseif ($out.appIdServiceOriginalStart) {
         $map = @{ Manual = 'demand'; Automatic = 'auto'; Disabled = 'disabled' }
         $back = $map["$($out.appIdServiceOriginalStart)"]

@@ -20,6 +20,7 @@ namespace DesktopCTL;
 internal static class TaskbarLayoutFixer
 {
     public const string RestoreShortcutName = "元の画面に戻す";
+    private const string RestoreAppUserModelId = "DesktopCTL.RestoreScreen";
 
     private const string PolicySubKey = @"Software\Policies\Microsoft\Windows\Explorer";
     private const string SearchSubKey = @"Software\Microsoft\Windows\CurrentVersion\Search";
@@ -77,7 +78,7 @@ internal static class TaskbarLayoutFixer
             ExecutionLogger.Info(
                 $"TaskbarLayout: 並びを当てた account={account} sid={sid} file={LayoutPath} " +
                 $"pins=[{string.Join(", ", pins)}]");
-            state.Messages.Add($"タスクバー：{account} のタスクバーを、記録したアプリと「{RestoreShortcutName}」の {pins.Count} 個にし、検索ボックスとタスクビューを隠します（次のサインインから）。");
+            state.Messages.Add($"タスクバー：{account} のタスクバーを、記録したアプリと DesktopCTL・「{RestoreShortcutName}」の {pins.Count} 個にし、検索ボックスとタスクビューを隠します（起動アカウントの画面で保存したときはその場で、ほかは次のサインインから）。");
         }
         catch (Exception ex)
         {
@@ -174,10 +175,26 @@ internal static class TaskbarLayoutFixer
             described.Add($"{name}={link}");
         }
 
+        // 画面を開く通常の DesktopCTL。利用者のアカウントから「管理者指定起動」で解除する入口
+        // （2026-12-17利用者合意。v1.08 実機：「元の画面に戻す」だけでは画面を開けず解除できなかった）。
+        // 絵は実行ファイルではなく、同梱の絵を admin\taskbar に置いて指す（実行ファイルを指すと黒い四角になった。v1.06 実機）。
+        string? iconPath = WriteIcon();
+        if (!startMenu.Value.TryGetValue(Path.GetFullPath(selfPath), out var selfLink))
+        {
+            selfLink = Path.Combine(PinsDirectory, "DesktopCTL.lnk");
+            CreateShortcut(selfLink, selfPath, null, "DesktopCTL", iconPath);
+            ExecutionLogger.Warn($"TaskbarLayout: スタートメニューに DesktopCTL がないため自前のショートカット path={selfPath}");
+        }
+        pinList.Add(new XElement(tb + "DesktopApp", new XAttribute("DesktopApplicationLinkPath", selfLink)));
+        described.Add($"DesktopCTL={selfLink}");
+
         // 最後に「元の画面に戻す」。起動アカウントのスタートメニューに置いて指す（ほかのアカウントには出ない）。
+        // 通常の DesktopCTL と同じ実行ファイルを指すため、別のアプリの印（AppUserModelID）を付けて1つにまとめられないようにする。
         string restoreLink = RestoreShortcutPath(profilePath);
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(restoreLink)!);
-        CreateShortcut(restoreLink, selfPath, StartupRegistration.RestoreArgument, RestoreShortcutName);
+        CreateShortcut(restoreLink, selfPath, StartupRegistration.RestoreArgument, RestoreShortcutName, iconPath);
+        try { ShortcutAppId.Set(restoreLink, RestoreAppUserModelId); }
+        catch (Exception ex) { ExecutionLogger.Warn($"TaskbarLayout: 「{RestoreShortcutName}」に印を付けられない error={ex.Message}"); }
         pinList.Add(new XElement(tb + "DesktopApp", new XAttribute("DesktopApplicationLinkPath", restoreLink)));
         described.Add($"{RestoreShortcutName}={restoreLink}（{selfPath} {StartupRegistration.RestoreArgument}）");
 
@@ -284,7 +301,26 @@ internal static class TaskbarLayoutFixer
         }
     }
 
-    private static void CreateShortcut(string path, string target, string? arguments, string description)
+    /// <summary>同梱の DesktopCTL の絵を admin\taskbar\DesktopCTL.ico に置く。置けなければnull（実行ファイルの絵を使う）。</summary>
+    private static string? WriteIcon()
+    {
+        try
+        {
+            string path = Path.Combine(Directory, "DesktopCTL.ico");
+            using var stream = typeof(TaskbarLayoutFixer).Assembly.GetManifestResourceStream("app.ico")
+                ?? throw new InvalidOperationException("同梱の絵がない");
+            using (var file = File.Create(path))
+                stream.CopyTo(file);
+            return path;
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"TaskbarLayout: 「元の画面に戻す」の絵を置けない error={ex.Message}");
+            return null;
+        }
+    }
+
+    private static void CreateShortcut(string path, string target, string? arguments, string description, string? iconPath = null)
     {
         var shellType = Type.GetTypeFromProgID("WScript.Shell")
             ?? throw new InvalidOperationException("ショートカットを作る部品を使えません。");
@@ -294,9 +330,81 @@ internal static class TaskbarLayoutFixer
         if (arguments != null)
             shortcut.Arguments = arguments;
         shortcut.WorkingDirectory = Path.GetDirectoryName(target);
-        shortcut.IconLocation = target + ",0";
+        shortcut.IconLocation = (iconPath ?? target) + ",0";
         shortcut.Description = description;
         shortcut.Save();
+    }
+
+    /// <summary>ショートカットにアプリの印（System.AppUserModel.ID）を書く。</summary>
+    private static class ShortcutAppId
+    {
+        private static readonly Guid ShellLinkClsid = new("00021401-0000-0000-C000-000000000046");
+        private static readonly PropertyKey AppUserModelIdKey = new(new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5);
+
+        public static void Set(string linkPath, string appId)
+        {
+            object link = Activator.CreateInstance(Type.GetTypeFromCLSID(ShellLinkClsid)!)!;
+            try
+            {
+                var file = (IPersistFile)link;
+                file.Load(linkPath, 2 /* STGM_READWRITE */);
+                var store = (IPropertyStore)link;
+                var value = new PropVariant { vt = 31 /* VT_LPWSTR */, pointer = Marshal.StringToCoTaskMemUni(appId) };
+                try
+                {
+                    var key = AppUserModelIdKey;
+                    Marshal.ThrowExceptionForHR(store.SetValue(ref key, ref value));
+                    Marshal.ThrowExceptionForHR(store.Commit());
+                }
+                finally
+                {
+                    Marshal.FreeCoTaskMem(value.pointer);
+                }
+                file.Save(linkPath, true);
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(link);
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropertyKey
+        {
+            public Guid fmtid;
+            public uint pid;
+            public PropertyKey(Guid f, uint p) { fmtid = f; pid = p; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropVariant
+        {
+            public ushort vt;
+            public ushort r1, r2, r3;
+            public IntPtr pointer;
+            public IntPtr extra;
+        }
+
+        [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            [PreserveSig] int GetCount(out uint count);
+            [PreserveSig] int GetAt(uint index, out PropertyKey key);
+            [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant value);
+            [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant value);
+            [PreserveSig] int Commit();
+        }
+
+        [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPersistFile
+        {
+            void GetClassID(out Guid classId);
+            [PreserveSig] int IsDirty();
+            void Load([MarshalAs(UnmanagedType.LPWStr)] string fileName, uint mode);
+            void Save([MarshalAs(UnmanagedType.LPWStr)] string fileName, [MarshalAs(UnmanagedType.Bool)] bool remember);
+            void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string fileName);
+            void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string fileName);
+        }
     }
 
     private static string SafeFileName(string name)
@@ -373,6 +481,9 @@ internal static class TaskbarLayoutFixer
                 advanced?.SetValue("ShowTaskViewButton", 0, RegistryValueKind.DWord);
             }
 
+            // 固定する前のピン留めを控える（解除で書き戻す。2026-12-17利用者合意）。
+            if (!state.Applied)
+                BackupPins(root, profilePath);
             // 今のピン留め（利用者が並べたものとして残る Copilot 等）を消し、次のサインインで指定だけから作り直させる。
             ResetPins(root, profilePath);
         });
@@ -413,8 +524,13 @@ internal static class TaskbarLayoutFixer
                 using (var advanced = root.OpenSubKey(AdvancedSubKey, writable: true))
                     RestoreDword(advanced, "ShowTaskViewButton", state.OriginalShowTaskViewButton);
 
-                // 指定で並べたピンを消し、次のサインインで Windows の標準の並びから作り直させる。
+                // 指定で並べたピンを消し、固定する前に控えたピン留めを書き戻す。
+                // （v1.08 実機：消すだけでは Windows は標準の並びを作り直さず、タスクバーが空のまま残った）
                 ResetPins(root, profilePath);
+                if (RestorePins(root, profilePath))
+                    state.Messages.Add($"タスクバー：{state.Account} のピン留めを固定する前の並びに戻しました（次のサインインから）。");
+                else
+                    state.Messages.Add($"タスクバー：固定する前のピン留めの控えがないため、{state.Account} のタスクバーは空のままです。必要なアプリをピン留めしなおしてください。");
             });
             if (profilePath != null)
             {
@@ -480,6 +596,108 @@ internal static class TaskbarLayoutFixer
             }
         }
         ExecutionLogger.Info($"TaskbarLayout: 今のピン留めを消した（次のサインインで作り直す） shortcuts={deleted}");
+    }
+
+    // ===== 固定する前のピン留めの控え（admin\taskbar_original。解除で書き戻して消す） =====
+
+    private static string BackupDirectory => Path.Combine(AdminPolicy.Directory, "taskbar_original");
+    private static string BackupTaskbandPath => Path.Combine(BackupDirectory, "taskband.json");
+    private static string BackupPinsDirectory => Path.Combine(BackupDirectory, "pins");
+
+    private static string PinnedDirectory(string profilePath) =>
+        Path.Combine(profilePath, @"AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+
+    private sealed class SavedValue
+    {
+        public string Name { get; set; } = string.Empty;
+        public RegistryValueKind Kind { get; set; }
+        public string? Base64 { get; set; }
+        public string? Text { get; set; }
+        public long? Number { get; set; }
+    }
+
+    /// <summary>Taskband の値（サブキーは除く）とピン留めのショートカットを控える。</summary>
+    private static void BackupPins(RegistryKey root, string? profilePath)
+    {
+        if (System.IO.Directory.Exists(BackupDirectory))
+            System.IO.Directory.Delete(BackupDirectory, recursive: true);
+        System.IO.Directory.CreateDirectory(BackupPinsDirectory);
+
+        var values = new List<SavedValue>();
+        using (var taskband = root.OpenSubKey(TaskbandSubKey))
+        {
+            if (taskband != null)
+            {
+                foreach (var name in taskband.GetValueNames())
+                {
+                    var kind = taskband.GetValueKind(name);
+                    object? data = taskband.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    var saved = new SavedValue { Name = name, Kind = kind };
+                    switch (data)
+                    {
+                        case byte[] bytes: saved.Base64 = Convert.ToBase64String(bytes); break;
+                        case int i: saved.Number = i; break;
+                        case long l: saved.Number = l; break;
+                        case string s: saved.Text = s; break;
+                        default: continue;
+                    }
+                    values.Add(saved);
+                }
+            }
+        }
+        File.WriteAllText(BackupTaskbandPath, System.Text.Json.JsonSerializer.Serialize(values));
+
+        int copied = 0;
+        if (profilePath != null && System.IO.Directory.Exists(PinnedDirectory(profilePath)))
+        {
+            foreach (var file in System.IO.Directory.EnumerateFiles(PinnedDirectory(profilePath), "*.lnk"))
+            {
+                File.Copy(file, Path.Combine(BackupPinsDirectory, Path.GetFileName(file)), overwrite: true);
+                copied++;
+            }
+        }
+        ExecutionLogger.Info($"TaskbarLayout: 固定する前のピン留めを控えた values={values.Count} shortcuts={copied} dir={BackupDirectory}");
+    }
+
+    /// <summary>控えたピン留めを書き戻し、控えを消す。控えがなければfalse。</summary>
+    private static bool RestorePins(RegistryKey root, string? profilePath)
+    {
+        if (!File.Exists(BackupTaskbandPath))
+        {
+            ExecutionLogger.Warn($"TaskbarLayout: 固定する前のピン留めの控えがない dir={BackupDirectory}");
+            return false;
+        }
+        var values = System.Text.Json.JsonSerializer.Deserialize<List<SavedValue>>(File.ReadAllText(BackupTaskbandPath)) ?? new();
+        using (var taskband = root.CreateSubKey(TaskbandSubKey, writable: true))
+        {
+            foreach (var v in values)
+            {
+                object? data = v.Kind switch
+                {
+                    RegistryValueKind.Binary or RegistryValueKind.None => v.Base64 == null ? null : Convert.FromBase64String(v.Base64),
+                    RegistryValueKind.DWord => v.Number == null ? null : unchecked((int)v.Number.Value),
+                    RegistryValueKind.QWord => v.Number,
+                    _ => v.Text
+                };
+                if (data != null)
+                    taskband.SetValue(v.Name, data, v.Kind == RegistryValueKind.None ? RegistryValueKind.Binary : v.Kind);
+            }
+        }
+
+        int copied = 0;
+        if (profilePath != null && System.IO.Directory.Exists(BackupPinsDirectory))
+        {
+            string pinned = PinnedDirectory(profilePath);
+            System.IO.Directory.CreateDirectory(pinned);
+            foreach (var file in System.IO.Directory.EnumerateFiles(BackupPinsDirectory, "*.lnk"))
+            {
+                File.Copy(file, Path.Combine(pinned, Path.GetFileName(file)), overwrite: true);
+                copied++;
+            }
+        }
+        System.IO.Directory.Delete(BackupDirectory, recursive: true);
+        ExecutionLogger.Info($"TaskbarLayout: 固定する前のピン留めを書き戻した values={values.Count} shortcuts={copied}");
+        return true;
     }
 
     /// <summary>

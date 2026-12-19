@@ -11,8 +11,8 @@ namespace DesktopCTL;
 /// インストーラーの確認と初期化（2026-12-17利用者合意。「プラス発想より安全」）。
 /// ・確認（--installer-check）：管理者のアカウントでサインインして実行しているか。初期化するときは、
 ///   DesktopCTL の跡があるアカウントがサインインしたままでないか。どちらも満たさなければ何も変えずに止める。
-/// ・初期化（--cleanup）：記録（policy.json）の値は使わず、DesktopCTL が書いたと分かるものだけを、
-///   アカウントを追加したときと同じ Windows 標準の状態へ揃える。利用者が自分で設定したものには触れない。
+/// ・初期化（--cleanup）：記録（policy.json）の値は使わず、DesktopCTL が書いたと分かる使えなくする設定だけを
+///   外す（タスクバー等を元の並びへ戻す復元的な処理はしない。2026-12-18利用者合意）。利用者が自分で設定したものには触れない。
 ///   順番は「Windows の制限 → サインインと起動の設定 → アカウントごとの設定」（途中で止まっても使えない状態を残さない）。
 ///   各手順は独立させ、書いた後に読み戻して、項目ごとの結果を結果ファイル（インストーラーが表示する）とログに残す。
 ///   パスワードには触れない。高速スタートアップにも触れない（オフのままで差し支えない）。
@@ -22,6 +22,8 @@ internal static class InstallerCleanup
 {
     public const string CheckArgument = "--installer-check";
     public const string CleanupArgument = "--cleanup";
+    public const string SignOutArgument = "--signout";
+    private const int SignOutWaitSeconds = 90;
 
     public const int ExitOk = 0;
     public const int ExitPartial = 1;
@@ -39,7 +41,6 @@ internal static class InstallerCleanup
     private const string LayoutPolicySubKey = @"Software\Policies\Microsoft\Windows\Explorer";
     private const string SearchSubKey = @"Software\Microsoft\Windows\CurrentVersion\Search";
     private const string AdvancedSubKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
-    private const string TaskbandSubKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
     private const string UserExplorerPolicySubKey = @"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
     private const string UserSystemPolicySubKey = @"Software\Microsoft\Windows\CurrentVersion\Policies\System";
 
@@ -107,9 +108,130 @@ internal static class InstallerCleanup
         return code;
     }
 
+    /// <summary>
+    /// 引数：--signout &lt;結果ファイル&gt; &lt;インストール先（| 区切り）&gt;
+    /// 利用者がインストーラーで OK したときだけ呼ばれる（2026-12-17利用者合意）。DesktopCTL が設定したアカウントのうち、
+    /// サインインしたままのものだけをサインアウトさせ、サインインの終了と設定（レジストリ）の書き戻しが終わるまで待つ。
+    /// 待ちきれなければ、初期化へ進まないよう止める。
+    /// </summary>
+    public static int RunSignOut(string[] args)
+    {
+        string resultFile = Arg(args, 2) ?? DefaultResultFile;
+        var dirs = SplitDirs(Arg(args, 3));
+        string? account = Arg(args, 4);
+        AttachLog(dirs);
+        ExecutionLogger.Info($"=== インストーラーのサインアウト dirs=[{string.Join(" | ", dirs)}] account={account ?? "(跡のあるアカウント)"} exe={Environment.ProcessPath} ===");
+        var lines = new List<string>();
+        int code;
+        try
+        {
+            code = SignOut(dirs, account, lines);
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("InstallerCleanup: サインアウトに失敗", ex);
+            lines.Add("サインアウトの途中で問題が起きたため、止めました：" + ex.Message);
+            code = ExitSignedIn;
+        }
+        ExecutionLogger.Info($"InstallerCleanup: サインアウトの結果 exit={code} [{string.Join(" / ", lines)}]");
+        WriteResult(resultFile, lines);
+        return code;
+    }
+
+    internal static int SignOut(List<string> dirs, string? accountName, List<string> lines)
+    {
+        var checkLines = new List<string>();
+        var targets = new List<Account>();
+        int code;
+        if (accountName != null)
+        {
+            // プロファイルを削除する、指定したアカウント（管理者・実行している本人は対象にしない）
+            code = Check(false, dirs, checkLines);
+            if (code != ExitOk)
+            {
+                lines.AddRange(checkLines);
+                return code;
+            }
+            if (string.Equals(accountName, Environment.UserName, StringComparison.OrdinalIgnoreCase) || AccountRole.IsAdministratorMember(accountName))
+            {
+                lines.Add($"{accountName} は管理者のアカウントのため、サインアウトさせません（何も変えずに止めました）。");
+                return ExitSignedIn;
+            }
+            var target = TryAccount(accountName);
+            if (target == null || !SignedInUserNames().Contains(accountName, StringComparer.OrdinalIgnoreCase))
+            {
+                lines.Add($"{accountName} はサインインしていません。");
+                return ExitOk;
+            }
+            targets.Add(target);
+        }
+        else
+        {
+            code = Check(true, dirs, checkLines, targets);
+            if (code != ExitSignedIn)
+            {
+                lines.AddRange(checkLines);
+                return code; // 権限・サインインの確認で止まった、またはサインアウトの必要がない
+            }
+        }
+
+        foreach (var account in targets)
+        {
+            foreach (int sessionId in SessionIdsOf(account.Name))
+            {
+                bool ok = WTSLogoffSession(IntPtr.Zero, sessionId, true);
+                ExecutionLogger.Info($"InstallerCleanup: サインアウト account={account.Name} session={sessionId} ok={ok} error={(ok ? 0 : Marshal.GetLastWin32Error())}");
+            }
+        }
+
+        // サインインが終わり、そのアカウントの設定が書き戻されて閉じられるまで待つ（開いたままでは正しく初期化できない）。
+        var deadline = DateTime.UtcNow.AddSeconds(SignOutWaitSeconds);
+        List<string> remaining;
+        while (true)
+        {
+            var signedIn = SignedInUserNames();
+            remaining = targets
+                .Where(a => signedIn.Contains(a.Name, StringComparer.OrdinalIgnoreCase) || HiveLoaded(a.Sid))
+                .Select(a => a.Name)
+                .ToList();
+            if (remaining.Count == 0 || DateTime.UtcNow >= deadline)
+                break;
+            Thread.Sleep(1000);
+        }
+        if (remaining.Count > 0)
+        {
+            lines.Add($"{string.Join("、", remaining)} のサインアウトが {SignOutWaitSeconds} 秒以内に終わらなかったため、何も変えずに止めました。");
+            return ExitSignedIn;
+        }
+        lines.Add($"{string.Join("、", targets.Select(a => a.Name))} をサインアウトしました。");
+        return ExitOk;
+    }
+
+    /// <summary>InstallerAccounts 用：サインインしているアカウントの名前。</summary>
+    internal static List<string> SignedInUserNamesForInstaller() => SignedInUserNames();
+
+    /// <summary>InstallerAccounts 用：管理者の権限で、管理者のアカウントでサインインして実行しているか（止めるときだけ理由を lines に足す）。</summary>
+    internal static int CheckAdminLogon(List<string> lines)
+    {
+        var checkLines = new List<string>();
+        int code = Check(false, new List<string>(), checkLines);
+        if (code != ExitOk)
+            lines.AddRange(checkLines);
+        return code;
+    }
+
+    private static bool HiveLoaded(string sid)
+    {
+        using var key = Registry.Users.OpenSubKey(sid);
+        return key != null;
+    }
+
     // ===== 確認 =====
 
-    private static int Check(bool forCleanup, List<string> dirs, List<string> lines)
+    private static int Check(bool forCleanup, List<string> dirs, List<string> lines) =>
+        Check(forCleanup, dirs, lines, new List<Account>());
+
+    private static int Check(bool forCleanup, List<string> dirs, List<string> lines, List<Account> blockingAccounts)
     {
         if (!AccountRole.IsElevated())
         {
@@ -156,14 +278,14 @@ internal static class InstallerCleanup
             if (account.Reasons.Count > 0)
             {
                 blocking.Add(account.Name);
+                blockingAccounts.Add(account);
                 ExecutionLogger.Info($"InstallerCleanup: サインインしたままの対象 account={account.Name} reasons=[{string.Join(", ", account.Reasons)}]");
             }
         }
         if (blocking.Count > 0)
         {
+            // 次にどうするか（サインアウトさせるか、終了するか）はインストーラーが尋ねる。
             lines.Add($"DesktopCTL が設定したアカウント（{string.Join("、", blocking)}）がサインインしたままです。");
-            lines.Add("そのアカウントをサインアウトしてから、もう一度実行してください（何も変えずに止めました）。" +
-                      "サインアウトは、そのアカウントに切り替えて行うか、タスクマネージャーの「ユーザー」から行えます。");
             return ExitSignedIn;
         }
         return ExitOk;
@@ -287,16 +409,20 @@ internal static class InstallerCleanup
 
         lines.Add("－ 高速スタートアップ：触れていません（オフのままで差し支えありません）。");
 
-        // 7. アカウントごとの設定（タスクバー・スタートメニューの指定・サインアウト等の表示）
+        // 7. アカウントごとの設定（使えなくする設定・並びの指定・サインアウト等の表示）。
+        //    タスクバーやスタートメニューを元の並びへ戻すことはしない（2026-12-18利用者合意。復元的な処理は一掃し、
+        //    元の状態で使うときはプロファイルの初期化を案内する）。
         foreach (var account in accounts)
             allOk &= Step(lines, $"{account.Name} の設定", () => CleanAccount(account));
+        if (accounts.Count > 0)
+            lines.Add("－ タスクバーとスタートメニュー：元の並びには戻していません。元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントで、DesktopCTL の「利用アカウント」の画面か、このインストーラーの「固定する予定のアカウント」から行えます）。");
 
         return allOk ? ExitOk : ExitPartial;
     }
 
     /// <summary>
-    /// アカウントの、DesktopCTL が書き換える項目だけを、新しいアカウントのひな形と同じ「値なし」へ戻す。
-    /// タスクバーの記録は入れ物ごと消す（ひな形には記録自体がなく、次のサインインで Windows が標準を作る）。
+    /// アカウントの、DesktopCTL が書いた使えなくする設定と並びの指定だけを、新しいアカウントのひな形と同じ「値なし」へ戻す。
+    /// タスクバーのピン留めには触れない（固定で並べたものが残る。元に戻すのはプロファイルの初期化）。
     /// </summary>
     private static string CleanAccount(Account account)
     {
@@ -304,7 +430,7 @@ internal static class InstallerCleanup
         var problems = new List<string>();
         TaskbarLayoutFixer.WithUserHive(account.Sid, account.ProfilePath, root =>
         {
-            // スタートメニュー・タスクバーの並びの指定（DesktopCTL のファイルを指しているときだけ）
+            // タスクバーの並びの指定と固定（DesktopCTL のファイルを指しているときだけ）
             using (var key = root.OpenSubKey(LayoutPolicySubKey, writable: true))
             {
                 string? layout = key?.GetValue("StartLayoutFile", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
@@ -312,7 +438,7 @@ internal static class InstallerCleanup
                 {
                     key!.DeleteValue("StartLayoutFile", throwOnMissingValue: false);
                     key.DeleteValue("LockedStartLayout", throwOnMissingValue: false);
-                    done.Add("並びの指定");
+                    done.Add("並びの指定と固定");
                 }
                 else if (layout != null)
                 {
@@ -325,17 +451,9 @@ internal static class InstallerCleanup
             DeleteValues(root, UserSystemPolicySubKey, "DisableLockWorkstation", "DisableChangePassword");
             done.Add("検索ボックス・タスクビュー・サインアウト等の表示");
 
-            root.DeleteSubKeyTree(TaskbandSubKey, throwOnMissingSubKey: false);
-            done.Add("タスクバーの記録");
-
             root.DeleteSubKeyTree(DesktopCtlMarks.UserKey, throwOnMissingSubKey: false);
 
             // 読み戻し
-            if (root.OpenSubKey(TaskbandSubKey) is { } left)
-            {
-                left.Dispose();
-                problems.Add("タスクバーの記録が残っています");
-            }
             foreach (var (sub, name) in new[]
                      {
                          (SearchSubKey, "SearchboxTaskbarMode"), (AdvancedSubKey, "ShowTaskViewButton"),
@@ -351,16 +469,6 @@ internal static class InstallerCleanup
 
         if (account.ProfilePath != null)
         {
-            string pinned = Path.Combine(account.ProfilePath, @"AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
-            if (System.IO.Directory.Exists(pinned))
-            {
-                foreach (var file in System.IO.Directory.GetFiles(pinned, "*.lnk"))
-                    File.Delete(file);
-                if (System.IO.Directory.GetFiles(pinned, "*.lnk").Length > 0)
-                    problems.Add("ピン留めのショートカットが残っています");
-            }
-            done.Add("ピン留めのショートカット");
-
             string restore = TaskbarLayoutFixer.RestoreShortcutPath(account.ProfilePath);
             if (File.Exists(restore) && PointsToDesktopCtl(restore))
             {
@@ -371,7 +479,7 @@ internal static class InstallerCleanup
 
         if (problems.Count > 0)
             throw new InvalidOperationException(string.Join("、", problems));
-        return $"{string.Join("・", done)}を初期化しました（次のサインインで Windows が標準のタスクバーを作ります）。";
+        return $"{string.Join("・", done)}を外しました。";
     }
 
     private static void DeleteValues(RegistryKey root, string subKey, params string[] names)
@@ -583,6 +691,28 @@ internal static class InstallerCleanup
         return names;
     }
 
+    private static List<int> SessionIdsOf(string userName)
+    {
+        var ids = new List<int>();
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out IntPtr buffer, out int count))
+            throw new InvalidOperationException("サインインしているアカウントを確かめられません。");
+        try
+        {
+            int size = Marshal.SizeOf<WtsSessionInfo>();
+            for (int i = 0; i < count; i++)
+            {
+                var info = Marshal.PtrToStructure<WtsSessionInfo>(buffer + i * size);
+                if (string.Equals(SessionUserName(info.SessionId), userName, StringComparison.OrdinalIgnoreCase))
+                    ids.Add(info.SessionId);
+            }
+        }
+        finally
+        {
+            WTSFreeMemory(buffer);
+        }
+        return ids;
+    }
+
     private static string? SessionUserName(int sessionId)
     {
         if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, 5 /* WTSUserName */, out IntPtr buffer, out _))
@@ -614,4 +744,7 @@ internal static class InstallerCleanup
 
     [DllImport("wtsapi32.dll")]
     private static extern void WTSFreeMemory(IntPtr memory);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSLogoffSession(IntPtr server, int sessionId, bool wait);
 }

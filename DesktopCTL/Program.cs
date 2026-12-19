@@ -59,6 +59,26 @@ static class Program
             Environment.ExitCode = InstallerCleanup.RunCleanup(args);
             return;
         }
+        if (args.Length >= 2 && args[1] == InstallerCleanup.SignOutArgument)
+        {
+            Environment.ExitCode = InstallerCleanup.RunSignOut(args);
+            return;
+        }
+        if (args.Length >= 2 && args[1] == InstallerAccounts.ListArgument)
+        {
+            Environment.ExitCode = InstallerAccounts.RunList(args);
+            return;
+        }
+        if (args.Length >= 2 && args[1] == InstallerAccounts.InfoArgument)
+        {
+            Environment.ExitCode = InstallerAccounts.RunInfo(args);
+            return;
+        }
+        if (args.Length >= 2 && args[1] == InstallerAccounts.DeleteArgument)
+        {
+            Environment.ExitCode = InstallerAccounts.RunDelete(args);
+            return;
+        }
 
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] ===");

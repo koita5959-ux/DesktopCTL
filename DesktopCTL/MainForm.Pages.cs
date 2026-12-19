@@ -85,14 +85,22 @@ public partial class MainForm
     {
         _pages.Clear();
         string account = AccountRole.CurrentAccountName;
-        if (CanManage)
+        if (_isAdminAccount)
+        {
+            // 管理者のアカウントでは、利用アカウントの状況・固定の解除・プロファイルの初期化だけを行う
+            // （画面の記録・許可範囲・固定は利用アカウントで行う。2026-12-18利用者合意）。
+            _pages.Add(("利用アカウント", BuildAccountPage));
+            _lblAccount.Text = $"管理者のアカウント（{account}）";
+        }
+        else if (CanManage)
         {
             _pages.Add(("画面の記録", BuildRecordPage));
             _pages.Add(("許可範囲", () => new AppPermissionPanel(p => SavePolicyAsync(p, "許可範囲"))));
             _pages.Add(("起動の固定", BuildFixPage));
-            _lblAccount.Text = _isAdminAccount
-                ? $"管理者のアカウント（{account}）"
-                : $"利用者のアカウント（{account}）　管理者指定起動中";
+            string? designated = DesignatedAccount.Read();
+            _lblAccount.Text = string.Equals(designated, account, StringComparison.OrdinalIgnoreCase)
+                ? $"利用者のアカウント（{account}）　管理者指定起動中"
+                : $"利用者のアカウント（{account}）　管理者指定起動中　※固定する予定のアカウントではありません";
         }
         else
         {
@@ -306,6 +314,18 @@ public partial class MainForm
         var btnRecord = PageButton("今の画面を記録する", 200);
         btnRecord.Click += async (s, e) =>
         {
+            // 記録できるのは、固定する予定のアカウントだけ（2026-12-18利用者合意。ほかのアカウントで記録すると、
+            // 固定する予定のアカウントの記録が置き換わってしまうため）。
+            string? designated = DesignatedAccount.Read();
+            if (!string.Equals(designated, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(this,
+                    designated == null
+                        ? "固定する予定のアカウントが指定されていません。\n管理者のアカウントで DesktopCTL のインストーラーを実行し、固定する予定のアカウントを指定してください。"
+                        : $"このアカウント（{AccountRole.CurrentAccountName}）は、固定する予定のアカウントではありません。\n画面を記録できるのは、インストール時に指定した {designated} だけです。",
+                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             btnRecord.Enabled = false;
             try { await RecordScreenAsync(); }
             finally { RefreshPage(); }
@@ -346,15 +366,21 @@ public partial class MainForm
         // 固定中は固定したアカウントを見せる。
         string currentAccount = AccountRole.CurrentAccountName;
         bool currentIsAdmin = AccountRole.IsAdministratorMember(currentAccount);
+        // 固定できるのは、インストーラーで指定した「固定する予定のアカウント」だけ（2026-12-18利用者合意）。
+        string? designated = DesignatedAccount.Read();
+        bool currentIsDesignated = designated != null && string.Equals(designated, currentAccount, StringComparison.OrdinalIgnoreCase);
 
         AddRow(page, Heading(isFixed ? "現在：固定中" : "現在：解除中"));
         AddRow(page, Note(string.Join("\n", new[]
         {
+            "固定する予定のアカウント：" + (designated ?? "（未指定。管理者のアカウントでインストーラーを実行し、指定してください）"),
             "起動アカウント：" + (isFixed
                 ? policy!.ManagedAccount
                 : currentIsAdmin
                     ? "（管理者のアカウントでは固定できません。利用者のアカウントで「管理者指定起動」して行ってください）"
-                    : $"{currentAccount}（このアカウントで固定します）"),
+                    : currentIsDesignated
+                        ? $"{currentAccount}（このアカウントで固定します）"
+                        : $"（このアカウント {currentAccount} は固定する予定のアカウントではないため、固定できません）"),
             "記録した画面：" + (record == null ? "なし" : $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件"),
             "許可範囲：" + (policy == null || policy.Apps.Count == 0 ? "未設定" : $"{allowedCount} 件を許可"),
             "PC起動時の自動起動：" + (StartupRegistration.IsCommonRegistered ? "登録あり" : "登録なし"),
@@ -374,7 +400,8 @@ public partial class MainForm
                           "許可範囲はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
                           "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
                           "解除するときは、タスクバーの DesktopCTL を開き「管理者指定起動」から解除してください。" +
-                          "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更、タスクバーを元に戻し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のまま、高速スタートアップはオフのままです）。"));
+                          "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更とタスクバーの固定を外し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のまま、高速スタートアップはオフのまま、タスクバーの並びは固定したときのままです）。" +
+                          "元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」から行えます）。"));
 
         // 固定・解除の間は「処理中」と出し、ボタンとページの切り替えを止める
         // （2026-12-17利用者報告：表示がなく、止まったように見えた）。中身はボタンを作った後で決める。
@@ -391,6 +418,15 @@ public partial class MainForm
             {
                 MessageBox.Show(this,
                     "管理者のアカウントは起動アカウントにできません。\n利用者のアカウントで「管理者指定起動」して固定してください。",
+                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!currentIsDesignated)
+            {
+                MessageBox.Show(this,
+                    designated == null
+                        ? "固定する予定のアカウントが指定されていません。\n管理者のアカウントで DesktopCTL のインストーラーを実行し、固定する予定のアカウントを指定してください。"
+                        : $"このアカウント（{currentAccount}）は、固定する予定のアカウントではありません。\n固定できるのは、インストール時に指定した {designated} だけです。",
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -471,9 +507,15 @@ public partial class MainForm
         {
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
             var saved = AdminPolicy.Load();
-            return ((startupFixed ? "固定しました。" : "解除しました。") + "\n\n" +
+            string text = ((startupFixed ? "固定しました。" : "解除しました。") + "\n\n" +
                 BootSignInFixer.Describe(saved) + "\n\n" + TaskbarLayoutFixer.Describe(saved) + "\n\n" +
                 AppLockerRestriction.Describe(saved)).TrimEnd();
+            // 解除では、タスクバーなどを元の並びへ戻さない。元の状態で使うときはプロファイルの初期化を案内する（2026-12-18利用者合意）。
+            if (!startupFixed)
+                text += "\n\nタスクバーなどの並びは、固定したときのまま残っています。" +
+                        "このアカウントを元の状態で使うときは、プロファイルの初期化をおすすめします。" +
+                        "プロファイルの初期化は、管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」の画面から行ってください（インストーラーからも行えます）。";
+            return text;
         }
         return null;
     }

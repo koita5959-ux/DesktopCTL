@@ -14,7 +14,7 @@ namespace DesktopCTL;
 ///   起動アカウントだけのポリシー（HKU\&lt;SID&gt;\Software\Policies\Microsoft\Windows\Explorer の
 ///   StartLayoutFile・LockedStartLayout）で当てる。起動アカウントがサインインしていなければ、
 ///   そのアカウントのレジストリ（NTUSER.DAT）を一時的に読み込んで書く。
-/// ・解除：書いた値を固定する前の値へ戻し（なければ消し）、admin\taskbar を消す。
+/// ・解除：書いた値を固定する前の値へ戻し（なければ消し）、admin\taskbar を消す。ピン留めの並びは元へ戻さない（2026-12-18）。
 /// 固定する前の値は policy.json（TaskbarLayout）に残す。
 /// </summary>
 internal static class TaskbarLayoutFixer
@@ -194,7 +194,9 @@ internal static class TaskbarLayoutFixer
         // 通常の DesktopCTL と同じ実行ファイルを指すため、別のアプリの印（AppUserModelID）を付けて1つにまとめられないようにする。
         string restoreLink = RestoreShortcutPath(profilePath);
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(restoreLink)!);
-        CreateShortcut(restoreLink, selfPath, StartupRegistration.RestoreArgument, RestoreShortcutName, iconPath);
+        // 絵は DesktopCTL 本体と見分けられるよう、別の絵（restore.ico）にする。置けなければ本体と同じ絵。
+        string? restoreIconPath = WriteIcon("restore.ico", "Restore.ico") ?? iconPath;
+        CreateShortcut(restoreLink, selfPath, StartupRegistration.RestoreArgument, RestoreShortcutName, restoreIconPath);
         try { ShortcutAppId.Set(restoreLink, RestoreAppUserModelId); }
         catch (Exception ex) { ExecutionLogger.Warn($"TaskbarLayout: 「{RestoreShortcutName}」に印を付けられない error={ex.Message}"); }
         pinList.Add(new XElement(tb + "DesktopApp", new XAttribute("DesktopApplicationLinkPath", restoreLink)));
@@ -303,13 +305,13 @@ internal static class TaskbarLayoutFixer
         }
     }
 
-    /// <summary>同梱の DesktopCTL の絵を admin\taskbar\DesktopCTL.ico に置く。置けなければnull（実行ファイルの絵を使う）。</summary>
-    private static string? WriteIcon()
+    /// <summary>同梱の絵を admin\taskbar に置く。置けなければnull（呼び出し側で代わりの絵を使う）。</summary>
+    private static string? WriteIcon(string resourceName = "app.ico", string fileName = "DesktopCTL.ico")
     {
         try
         {
-            string path = Path.Combine(Directory, "DesktopCTL.ico");
-            using var stream = typeof(TaskbarLayoutFixer).Assembly.GetManifestResourceStream("app.ico")
+            string path = Path.Combine(Directory, fileName);
+            using var stream = typeof(TaskbarLayoutFixer).Assembly.GetManifestResourceStream(resourceName)
                 ?? throw new InvalidOperationException("同梱の絵がない");
             using (var file = File.Create(path))
                 stream.CopyTo(file);
@@ -506,9 +508,6 @@ internal static class TaskbarLayoutFixer
                 ExecutionLogger.Info("TaskbarLayout: サインアウト・ロック・パスワードの変更を隠した");
             }
 
-            // 固定する前のピン留めを控える（解除で書き戻す。2026-12-17利用者合意）。
-            if (!state.Applied)
-                BackupPins(root, profilePath);
             // 今のピン留め（利用者が並べたものとして残る Copilot 等）を消し、次のサインインで指定だけから作り直させる。
             ResetPins(root, profilePath);
         });
@@ -557,14 +556,12 @@ internal static class TaskbarLayoutFixer
                 }
                 ExecutionLogger.Info("TaskbarLayout: サインアウト・ロック・パスワードの変更を固定する前の設定に戻した");
 
-                // 指定で並べたピンを消し、固定する前に控えたピン留めを書き戻す。
-                // （v1.08 実機：消すだけでは Windows は標準の並びを作り直さず、タスクバーが空のまま残った）
-                ResetPins(root, profilePath);
-                if (RestorePins(root, profilePath))
-                    state.Messages.Add($"タスクバー：{state.Account} のピン留めを固定する前の並びに戻しました（次のサインインから）。");
-                else
-                    state.Messages.Add($"タスクバー：固定する前のピン留めの控えがないため、{state.Account} のタスクバーは空のままです。必要なアプリをピン留めしなおしてください。");
+                // タスクバーのピン留めは元の並びへ戻さない（2026-12-18利用者合意。復元的な処理は一掃し、
+                // 元の状態で使うときはプロファイルの初期化を案内する）。固定で並べたものがそのまま残る。
             });
+            // 以前の版が作った、固定する前のピン留めの控えが残っていれば消す（もう使わない）。
+            if (System.IO.Directory.Exists(BackupDirectory))
+                System.IO.Directory.Delete(BackupDirectory, recursive: true);
             if (profilePath != null)
             {
                 string restoreLink = RestoreShortcutPath(profilePath);
@@ -575,7 +572,7 @@ internal static class TaskbarLayoutFixer
                 $"TaskbarLayout: 固定する前の値へ戻した account={state.Account} sid={sid} " +
                 $"StartLayoutFile={state.OriginalStartLayoutFile ?? "(消した)"} " +
                 $"LockedStartLayout={state.OriginalLockedStartLayout?.ToString() ?? "(消した)"}");
-            state.Messages.Add($"タスクバー：{state.Account} のタスクバーの指定を外しました（次のサインインから）。");
+            state.Messages.Add($"タスクバー：{state.Account} のタスクバーの固定を外しました（並びは固定したときのまま残ります）。");
         }
         state.Applied = false;
         state.UserSid = null;
@@ -634,107 +631,9 @@ internal static class TaskbarLayoutFixer
         ExecutionLogger.Info($"TaskbarLayout: 今のピン留めを消した（次のサインインで作り直す） shortcuts={deleted}");
     }
 
-    // ===== 固定する前のピン留めの控え（admin\taskbar_original。解除で書き戻して消す） =====
+    // ===== 以前の版の、固定する前のピン留めの控え（admin\taskbar_original。もう使わず、解除で消す） =====
 
     private static string BackupDirectory => Path.Combine(AdminPolicy.Directory, "taskbar_original");
-    private static string BackupTaskbandPath => Path.Combine(BackupDirectory, "taskband.json");
-    private static string BackupPinsDirectory => Path.Combine(BackupDirectory, "pins");
-
-    private static string PinnedDirectory(string profilePath) =>
-        Path.Combine(profilePath, @"AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
-
-    private sealed class SavedValue
-    {
-        public string Name { get; set; } = string.Empty;
-        public RegistryValueKind Kind { get; set; }
-        public string? Base64 { get; set; }
-        public string? Text { get; set; }
-        public long? Number { get; set; }
-    }
-
-    /// <summary>Taskband の値（サブキーは除く）とピン留めのショートカットを控える。</summary>
-    private static void BackupPins(RegistryKey root, string? profilePath)
-    {
-        if (System.IO.Directory.Exists(BackupDirectory))
-            System.IO.Directory.Delete(BackupDirectory, recursive: true);
-        System.IO.Directory.CreateDirectory(BackupPinsDirectory);
-
-        var values = new List<SavedValue>();
-        using (var taskband = root.OpenSubKey(TaskbandSubKey))
-        {
-            if (taskband != null)
-            {
-                foreach (var name in taskband.GetValueNames())
-                {
-                    var kind = taskband.GetValueKind(name);
-                    object? data = taskband.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-                    var saved = new SavedValue { Name = name, Kind = kind };
-                    switch (data)
-                    {
-                        case byte[] bytes: saved.Base64 = Convert.ToBase64String(bytes); break;
-                        case int i: saved.Number = i; break;
-                        case long l: saved.Number = l; break;
-                        case string s: saved.Text = s; break;
-                        default: continue;
-                    }
-                    values.Add(saved);
-                }
-            }
-        }
-        File.WriteAllText(BackupTaskbandPath, System.Text.Json.JsonSerializer.Serialize(values));
-
-        int copied = 0;
-        if (profilePath != null && System.IO.Directory.Exists(PinnedDirectory(profilePath)))
-        {
-            foreach (var file in System.IO.Directory.EnumerateFiles(PinnedDirectory(profilePath), "*.lnk"))
-            {
-                File.Copy(file, Path.Combine(BackupPinsDirectory, Path.GetFileName(file)), overwrite: true);
-                copied++;
-            }
-        }
-        ExecutionLogger.Info($"TaskbarLayout: 固定する前のピン留めを控えた values={values.Count} shortcuts={copied} dir={BackupDirectory}");
-    }
-
-    /// <summary>控えたピン留めを書き戻し、控えを消す。控えがなければfalse。</summary>
-    private static bool RestorePins(RegistryKey root, string? profilePath)
-    {
-        if (!File.Exists(BackupTaskbandPath))
-        {
-            ExecutionLogger.Warn($"TaskbarLayout: 固定する前のピン留めの控えがない dir={BackupDirectory}");
-            return false;
-        }
-        var values = System.Text.Json.JsonSerializer.Deserialize<List<SavedValue>>(File.ReadAllText(BackupTaskbandPath)) ?? new();
-        using (var taskband = root.CreateSubKey(TaskbandSubKey, writable: true))
-        {
-            foreach (var v in values)
-            {
-                object? data = v.Kind switch
-                {
-                    RegistryValueKind.Binary or RegistryValueKind.None => v.Base64 == null ? null : Convert.FromBase64String(v.Base64),
-                    RegistryValueKind.DWord => v.Number == null ? null : unchecked((int)v.Number.Value),
-                    RegistryValueKind.QWord => v.Number,
-                    _ => v.Text
-                };
-                if (data != null)
-                    taskband.SetValue(v.Name, data, v.Kind == RegistryValueKind.None ? RegistryValueKind.Binary : v.Kind);
-            }
-        }
-
-        int copied = 0;
-        if (profilePath != null && System.IO.Directory.Exists(BackupPinsDirectory))
-        {
-            string pinned = PinnedDirectory(profilePath);
-            System.IO.Directory.CreateDirectory(pinned);
-            foreach (var file in System.IO.Directory.EnumerateFiles(BackupPinsDirectory, "*.lnk"))
-            {
-                File.Copy(file, Path.Combine(pinned, Path.GetFileName(file)), overwrite: true);
-                copied++;
-            }
-        }
-        System.IO.Directory.Delete(BackupDirectory, recursive: true);
-        ExecutionLogger.Info($"TaskbarLayout: 固定する前のピン留めを書き戻した values={values.Count} shortcuts={copied}");
-        return true;
-    }
 
     /// <summary>
     /// 起動アカウントのレジストリ（HKU\&lt;SID&gt;）で action を行う。サインインしていなければ

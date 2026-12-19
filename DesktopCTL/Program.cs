@@ -79,6 +79,12 @@ static class Program
             Environment.ExitCode = InstallerAccounts.RunDelete(args);
             return;
         }
+        // 管理者のアカウントの画面から、共有用のアカウントの名前とパスワードを変える（SharedFolderFixer 参照）。
+        if (args.Length >= 2 && args[1] == SharedFolderFixer.ChangeArgument)
+        {
+            Environment.ExitCode = SharedFolderFixer.RunChange(args);
+            return;
+        }
 
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] ===");

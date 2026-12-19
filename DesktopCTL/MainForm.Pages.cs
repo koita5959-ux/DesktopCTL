@@ -391,7 +391,11 @@ public partial class MainForm
             "タスクバー：" + (policy?.TaskbarLayout?.Applied == true
                 ? $"{policy.TaskbarLayout.Account} は記録したアプリと DesktopCTL・「{TaskbarLayoutFixer.RestoreShortcutName}」だけ（{policy.TaskbarLayout.Pins.Count} 個）"
                 : "Windowsの標準"),
-            "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy)
+            "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy),
+            "共有フォルダー：" + (policy?.SharedFolder?.Folders.FirstOrDefault(f => f.Ready &&
+                    string.Equals(f.Account, isFixed ? policy.ManagedAccount : currentAccount, StringComparison.OrdinalIgnoreCase)) is { } shared
+                ? $"{shared.Path}（外からは \\\\{Environment.MachineName}\\{shared.ShareName}）"
+                : "なし（固定したときに作ります）")
         }), gray: false));
         AddRow(page, Note("※固定すると、起動アカウントのパスワードを空にして自動でサインインさせ、起動するOSをこのWindowsに決め、高速スタートアップをオフにし、ユーザーの切り替えを隠します。" +
                           "起動アカウントでは、Ctrl+Alt+Del の画面とスタートメニューから、サインアウト・ロック・パスワードの変更も隠します（シャットダウンと再起動は使えます）。" +
@@ -401,7 +405,9 @@ public partial class MainForm
                           "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
                           "解除するときは、タスクバーの DesktopCTL を開き「管理者指定起動」から解除してください。" +
                           "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更とタスクバーの固定を外し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のまま、高速スタートアップはオフのまま、タスクバーの並びは固定したときのままです）。" +
-                          "元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」から行えます）。"));
+                          "元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」から行えます）。" +
+                          "また、固定すると C ドライブ直下に「{アカウント名}_共有」のフォルダーを作って共有し、同じネットワークの範囲から共有用のアカウント（はじめは PC／0000）でつなげるようにします" +
+                          "（中の「設定（閲覧用）」には、管理者の設定と画面の記録の写しを置きます。解除しても共有は残ります）。"));
 
         // 固定・解除の間は「処理中」と出し、ボタンとページの切り替えを止める
         // （2026-12-17利用者報告：表示がなく、止まったように見えた）。中身はボタンを作った後で決める。
@@ -509,7 +515,7 @@ public partial class MainForm
             var saved = AdminPolicy.Load();
             string text = ((startupFixed ? "固定しました。" : "解除しました。") + "\n\n" +
                 BootSignInFixer.Describe(saved) + "\n\n" + TaskbarLayoutFixer.Describe(saved) + "\n\n" +
-                AppLockerRestriction.Describe(saved)).TrimEnd();
+                AppLockerRestriction.Describe(saved) + "\n\n" + SharedFolderFixer.Describe(saved)).TrimEnd();
             // 解除では、タスクバーなどを元の並びへ戻さない。元の状態で使うときはプロファイルの初期化を案内する（2026-12-18利用者合意）。
             if (!startupFixed)
                 text += "\n\nタスクバーなどの並びは、固定したときのまま残っています。" +

@@ -40,6 +40,11 @@ internal sealed class AdminPolicy
     public TaskbarLayoutState? TaskbarLayout { get; set; }
     /// <summary>「起動の固定」の画面で、パスワードを空にすることを管理者が確かめたアカウント。これ以外は空にしない。</summary>
     public string? PasswordClearApprovedFor { get; set; }
+    /// <summary>共有用のアカウントの名前とパスワード（未指定は PC／0000。管理者のアカウントの画面で変える）。</summary>
+    public string? SharedAccountName { get; set; }
+    public string? SharedAccountPassword { get; set; }
+    /// <summary>利用者のアカウントの共有フォルダーと共有用のアカウントの結果（SharedFolderFixer）。</summary>
+    public SharedFolderState? SharedFolder { get; set; }
 
     /// <summary>1行のJSON（補助役へ渡す形）。</summary>
     public string ToSingleLineJson() =>
@@ -130,6 +135,32 @@ internal sealed class AdminPolicy
         public List<string> Pins { get; set; } = new();
         /// <summary>直近の保存での結果（画面に出す）。</summary>
         public List<string> Messages { get; set; } = new();
+    }
+
+    public sealed class SharedFolderState
+    {
+        /// <summary>DesktopCTL が作った共有用のアカウントの名前と、当てたパスワード。</summary>
+        public string? AccountName { get; set; }
+        public string? Password { get; set; }
+        public bool AccountCreated { get; set; }
+        /// <summary>共有用のアカウントが使える状態か（サインインの拒否まで済んだ）。</summary>
+        public bool AccountReady { get; set; }
+        /// <summary>通信の許可（ファイルとプリンターの共有）を設定できたか。</summary>
+        public bool FirewallApplied { get; set; }
+        /// <summary>利用者のアカウントごとの共有フォルダー（複数の利用者に備える）。固定を解除しても残す。</summary>
+        public List<SharedFolderEntry> Folders { get; set; } = new();
+        public DateTime? WrittenAt { get; set; }
+        /// <summary>直近の保存での結果（画面に出す）。</summary>
+        public List<string> Messages { get; set; } = new();
+    }
+
+    public sealed class SharedFolderEntry
+    {
+        public string Account { get; set; } = string.Empty;
+        public string ShareName { get; set; } = string.Empty;
+        public string Path { get; set; } = string.Empty;
+        public bool Ready { get; set; }
+        public DateTime? CreatedAt { get; set; }
     }
 
     public sealed class RuleRecord
@@ -305,12 +336,16 @@ internal sealed class AdminPolicy
         BootSignIn = BootSignInFixer.Reconcile(this, saved?.BootSignIn);
         // タスクバーの並びを記録から作り直す（段階A）。admin の権限を整えた後に admin\taskbar へ書く。
         TaskbarLayout = TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
+        // 利用者のアカウントの共有フォルダーと共有用のアカウントをそろえる。結果は保存済みのファイルから引き継ぐ。
+        SharedFolder = SharedFolderFixer.Reconcile(this, saved?.SharedFolder);
         UpdatedAt = DateTime.Now;
         UpdatedBy = WindowsIdentity.GetCurrent().Name;
         var tempPath = PolicyPath + ".tmp";
         File.WriteAllText(tempPath, JsonSerializer.Serialize(this, JsonOptions));
         File.Move(tempPath, PolicyPath, overwrite: true);
         StartupRegistration.ApplyCommon(StartupFixed);
+        // 閲覧用のフォルダーへ、保存した設定と画面の記録の写しを置く。
+        SharedFolderFixer.WriteCopies(this, PolicyPath);
     }
 
     private static void EnsureProtectedDirectory()

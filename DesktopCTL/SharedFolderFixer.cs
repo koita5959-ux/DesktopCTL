@@ -1,0 +1,631 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace DesktopCTL;
+
+/// <summary>
+/// 利用者のアカウントの共有フォルダー（2026-12-20利用者合意）。
+/// ・固定したとき、C ドライブ直下に「{利用者のアカウント名}_共有」を作り、同じ名前で共有する。
+///   上のフォルダーは全員が読み書きでき（権限は「変更」。フルコントロールにすると閲覧用のフォルダーごと消せてしまうため）、
+///   中の「設定（閲覧用）」は管理者だけが書け、ほかは見るだけにする。持ち主は管理者（Administrators）。
+/// ・外からは共有用のアカウント（既定は PC／0000。管理者のアカウントの画面で変えられる）でつなぐ。
+///   このアカウントはこのパソコンへはサインインできない（サインイン画面に出さず、直接・リモートのサインインを拒否）。
+/// ・通信の許可は「ファイルとプリンターの共有」をプライベートのネットワークで有効にし、相手を同じネットワークの範囲に絞る。
+/// ・スリープとネットワークの種類はパソコン全体の設定なので変えず、確かめて知らせるだけにする。
+/// ・管理者の設定の保存のたびに、閲覧用のフォルダーへ管理者の設定と画面の記録の写しを置く。
+/// ・固定を解除しても、データが入っているので共有・フォルダー・共有用のアカウントは残す。
+/// 管理者の権限で動く保存（AdminPolicy.Save）から呼ぶ。例外は投げない。
+/// </summary>
+internal static class SharedFolderFixer
+{
+    public const string DefaultAccountName = "PC";
+    public const string DefaultPassword = "0000";
+    public const string ViewFolderName = "設定（閲覧用）";
+    public const string ChangeArgument = "--shared-account";
+
+    /// <summary>DesktopCTL が作った共有用のアカウントの目印（アカウントの説明に書く）。</summary>
+    private const string AccountMark = "DesktopCTL の共有用（このパソコンへはサインインできません）";
+
+    private const string HiddenAccountsKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList";
+
+    public static string ShareName(string account) => account + "_共有";
+
+    public static string FolderPath(string account) =>
+        Path.Combine(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\", ShareName(account));
+
+    public static string AccountNameOf(AdminPolicy? policy) =>
+        string.IsNullOrWhiteSpace(policy?.SharedAccountName) ? DefaultAccountName : policy!.SharedAccountName!.Trim();
+
+    public static string PasswordOf(AdminPolicy? policy) =>
+        string.IsNullOrEmpty(policy?.SharedAccountPassword) ? DefaultPassword : policy!.SharedAccountPassword!;
+
+    /// <summary>policy の内容に合わせて共有をそろえ、結果（policy.json に残すもの）を返す。</summary>
+    public static AdminPolicy.SharedFolderState Reconcile(AdminPolicy policy, AdminPolicy.SharedFolderState? previous)
+    {
+        var state = previous ?? new AdminPolicy.SharedFolderState();
+        state.Messages = new List<string>();
+        try
+        {
+            string? account = policy.ManagedAccount;
+            bool needed = policy.StartupFixed && !string.IsNullOrWhiteSpace(account) &&
+                          !AccountRole.IsAdministratorMember(account!);
+            string name = AccountNameOf(policy);
+            string password = PasswordOf(policy);
+
+            // 共有用のアカウントは、共有が要るとき、または作ったものの名前・パスワードを変えるときにそろえる。
+            bool accountChanged = state.AccountCreated &&
+                                  (!string.Equals(state.AccountName, name, StringComparison.OrdinalIgnoreCase) ||
+                                   state.Password != password);
+            if (needed || accountChanged)
+                EnsureShareAccount(policy, name, password, state);
+            else if (!state.AccountCreated)
+                state.Messages.Add("共有用のアカウントは、固定したときに作ります。");
+
+            if (needed && state.AccountReady)
+            {
+                var entry = state.Folders.FirstOrDefault(f => string.Equals(f.Account, account, StringComparison.OrdinalIgnoreCase));
+                if (entry == null)
+                {
+                    entry = new AdminPolicy.SharedFolderEntry { Account = account!, CreatedAt = DateTime.Now };
+                    state.Folders.Add(entry);
+                }
+                entry.Path = FolderPath(account!);
+                entry.ShareName = ShareName(account!);
+                entry.Ready = EnsureFolder(entry.Path, state) && EnsureShare(entry.ShareName, entry.Path, state);
+                if (entry.Ready)
+                    state.Messages.Add($"共有フォルダー：{entry.Path}（外からは \\\\{Environment.MachineName}\\{entry.ShareName}）");
+                EnsureFirewallAndCheck(state);
+            }
+            else if (!needed && state.Folders.Count > 0)
+            {
+                state.Messages.Add("固定を解除しても、共有フォルダーはデータが入っているため残しています。");
+            }
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("SharedFolder: 共有をそろえる途中で失敗", ex);
+            state.Messages.Add("共有をそろえる途中で問題が起きました：" + ex.Message);
+        }
+        state.WrittenAt = DateTime.Now;
+        ExecutionLogger.Info($"SharedFolder: 結果 account={state.AccountName} ready={state.AccountReady} " +
+                             $"folders=[{string.Join(", ", state.Folders.Select(f => $"{f.Account}:{f.Ready}"))}] " +
+                             $"messages=[{string.Join(" / ", state.Messages)}]");
+        return state;
+    }
+
+    /// <summary>
+    /// 管理者の設定（保存後の policy.json）と画面の記録の写しを、起動アカウントの閲覧用のフォルダーへ置く。
+    /// 保存（AdminPolicy.Save）の最後に呼ぶ。失敗しても保存は止めない。
+    /// </summary>
+    public static void WriteCopies(AdminPolicy policy, string policyPath)
+    {
+        try
+        {
+            var entry = policy.SharedFolder?.Folders.FirstOrDefault(f =>
+                f.Ready && string.Equals(f.Account, policy.ManagedAccount, StringComparison.OrdinalIgnoreCase));
+            if (entry == null)
+                return;
+            string viewDir = Path.Combine(entry.Path, ViewFolderName);
+            if (!Directory.Exists(viewDir))
+                return;
+            File.Copy(policyPath, Path.Combine(viewDir, "管理者の設定.json"), overwrite: true);
+            // 画面の記録はアプリのフォルダーの data にある（admin と同じ親。インストーラーの一時フォルダーから動くときも同じ）。
+            string appDir = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(AdminPolicy.Directory)) ?? AppPaths.ApplicationDirectory;
+            string snapshot = Path.Combine(appDir, "data", "snapshot.json");
+            if (File.Exists(snapshot))
+                File.Copy(snapshot, Path.Combine(viewDir, "画面の記録.json"), overwrite: true);
+            ExecutionLogger.Info($"SharedFolder: 閲覧用の写しを置いた dir={viewDir} snapshot={File.Exists(snapshot)}");
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"SharedFolder: 閲覧用の写しを置けない error={ex.Message}");
+        }
+    }
+
+    /// <summary>画面に出す説明（固定の結果・管理者のアカウントの画面）。</summary>
+    public static string Describe(AdminPolicy? policy)
+    {
+        var state = policy?.SharedFolder;
+        var lines = new List<string> { "共有：" };
+        if (state == null)
+        {
+            lines.Add("・まだ作っていません（固定したときに作ります）。");
+        }
+        else
+        {
+            lines.Add(state.AccountReady
+                ? $"・共有用のアカウント：{state.AccountName}　パスワード：{state.Password}"
+                : $"・共有用のアカウント：{AccountNameOf(policy)}（まだ使える状態ではありません）");
+            lines.AddRange(state.Messages.Select(m => "・" + m));
+        }
+        return string.Join("\n", lines);
+    }
+
+    // ===== 共有用のアカウント =====
+
+    private static void EnsureShareAccount(AdminPolicy policy, string name, string password, AdminPolicy.SharedFolderState state)
+    {
+        state.AccountReady = false;
+        string? problem = CheckAccountName(name, policy);
+        if (problem != null)
+        {
+            state.Messages.Add(problem);
+            return;
+        }
+
+        string? oldName = state.AccountCreated && !string.Equals(state.AccountName, name, StringComparison.OrdinalIgnoreCase)
+            ? state.AccountName
+            : null;
+        bool setPassword = !state.AccountCreated || state.Password != password ||
+                           !string.Equals(state.AccountName, name, StringComparison.OrdinalIgnoreCase);
+        var result = RunPowerShell(AccountScript, new Dictionary<string, string>
+        {
+            ["DCTL_NAME"] = name,
+            ["DCTL_OLD"] = oldName ?? string.Empty,
+            ["DCTL_MARK"] = AccountMark,
+            ["DCTL_PW"] = password,
+            ["DCTL_SETPW"] = setPassword ? "1" : "0"
+        });
+        if (result.Values.ContainsKey("NOTOURS"))
+        {
+            state.Messages.Add($"「{name}」という名前のアカウントがすでにあり、DesktopCTL が作ったものではないため、共有用には使いません。" +
+                               "管理者のアカウントの画面で、共有用のアカウントの名前を変えてください。");
+            return;
+        }
+        if (!result.Values.ContainsKey("OK"))
+        {
+            state.Messages.Add("共有用のアカウントを用意できませんでした：" +
+                               (result.Values.TryGetValue("ERR", out var err) ? err : result.Error));
+            return;
+        }
+        if (AccountRole.IsAdministratorMember(name))
+        {
+            state.Messages.Add($"共有用のアカウント {name} が管理者のグループに入っているため、使いません（管理者のグループから外してください）。");
+            return;
+        }
+
+        if (oldName != null && result.Values.ContainsKey("RENAMED"))
+            SetHidden(oldName, false);
+        SetHidden(name, true);
+        string? denyProblem = DenySignIn(name);
+        if (denyProblem != null)
+        {
+            // サインインを止められないまま使うと、誰でもこのアカウントでサインインできてしまうため使わない。
+            state.Messages.Add("共有用のアカウントのサインインを止められなかったため、使いません：" + denyProblem);
+            return;
+        }
+
+        state.AccountCreated = true;
+        state.AccountName = name;
+        state.Password = password;
+        state.AccountReady = true;
+        if (result.Values.ContainsKey("CREATED"))
+            state.Messages.Add($"共有用のアカウント {name} を作りました（このパソコンへはサインインできません）。");
+        else if (result.Values.ContainsKey("RENAMED"))
+            state.Messages.Add($"共有用のアカウントの名前を {oldName} から {name} に変えました。つなぐ側のパソコンで、入れ直してもらってください。");
+        else if (result.Values.ContainsKey("PASSWORD"))
+            state.Messages.Add("共有用のアカウントのパスワードを変えました。つなぐ側のパソコンで、入れ直してもらってください。");
+    }
+
+    /// <summary>名前として使えないときは理由を返す。</summary>
+    internal static string? CheckAccountName(string name, AdminPolicy? policy)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "共有用のアカウントの名前が空です。";
+        // 文字数は文字で数える（Windows のアカウント名は20文字まで）。
+        if (name.EnumerateRunes().Count() > 20)
+            return "共有用のアカウントの名前は20文字までです。";
+        if (Regex.IsMatch(name, @"[""/\\\[\]:;|=,+*?<>@]", RegexOptions.None) || name.Trim('.', ' ').Length == 0)
+            return "共有用のアカウントの名前に使えない文字が入っています（\" / \\ [ ] : ; | = , + * ? < > @ は使えません）。";
+        if (string.Equals(name, Environment.MachineName, StringComparison.OrdinalIgnoreCase))
+            return $"共有用のアカウントの名前が、このパソコンの名前（{Environment.MachineName}）と同じです。つながらない原因になるため、別の名前にしてください。";
+        if (string.Equals(name, policy?.ManagedAccount, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, DesignatedAccount.Read(), StringComparison.OrdinalIgnoreCase))
+            return $"共有用のアカウントの名前が、利用者のアカウント（{name}）と同じです。別の名前にしてください。";
+        if (AccountRole.IsAdministratorMember(name))
+            return $"{name} は管理者のアカウントのため、共有用には使えません。別の名前にしてください。";
+        return null;
+    }
+
+    private const string AccountScript = """
+        $ErrorActionPreference = 'Stop'
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        $name = $env:DCTL_NAME; $old = $env:DCTL_OLD; $mark = $env:DCTL_MARK
+        try {
+            $u = Get-LocalUser -Name $name -ErrorAction SilentlyContinue
+            if (-not $u -and $old) {
+                $o = Get-LocalUser -Name $old -ErrorAction SilentlyContinue
+                if ($o -and $o.Description -eq $mark) {
+                    Rename-LocalUser -Name $old -NewName $name
+                    $u = Get-LocalUser -Name $name
+                    'RENAMED=1'
+                }
+            }
+            if ($u) {
+                if ($u.Description -ne $mark) { 'NOTOURS=1'; exit 0 }
+                if (-not $u.Enabled) { Enable-LocalUser -Name $name; 'ENABLED=1' }
+            } else {
+                $pw = ConvertTo-SecureString $env:DCTL_PW -AsPlainText -Force
+                New-LocalUser -Name $name -Password $pw -Description $mark -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires | Out-Null
+                'CREATED=1'
+            }
+            if ($env:DCTL_SETPW -eq '1') {
+                $pw = ConvertTo-SecureString $env:DCTL_PW -AsPlainText -Force
+                Set-LocalUser -Name $name -Password $pw -PasswordNeverExpires $true
+                'PASSWORD=1'
+            }
+            try { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name; 'USERS=1' }
+            catch [Microsoft.PowerShell.Commands.MemberExistsException] { }
+            'OK=1'
+        } catch {
+            'ERR=' + $_.Exception.Message
+            exit 1
+        }
+        """;
+
+    /// <summary>サインイン画面に出さない（値0）。戻すときは値を消す。</summary>
+    private static void SetHidden(string name, bool hidden)
+    {
+        try
+        {
+            using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            if (hidden)
+            {
+                using var key = baseKey.CreateSubKey(HiddenAccountsKey);
+                key.SetValue(name, 0, RegistryValueKind.DWord);
+            }
+            else
+            {
+                using var key = baseKey.OpenSubKey(HiddenAccountsKey, writable: true);
+                key?.DeleteValue(name, throwOnMissingValue: false);
+            }
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"SharedFolder: サインイン画面の表示を変えられない account={name} hidden={hidden} error={ex.Message}");
+        }
+    }
+
+    /// <summary>このパソコンへの直接・リモートのサインインを拒否する（ネットワーク越しの接続だけに使う）。失敗なら理由を返す。</summary>
+    private static string? DenySignIn(string name)
+    {
+        try
+        {
+            var sid = (SecurityIdentifier)new NTAccount(Environment.MachineName, name).Translate(typeof(SecurityIdentifier));
+            byte[] sidBytes = new byte[sid.BinaryLength];
+            sid.GetBinaryForm(sidBytes, 0);
+
+            var attributes = new LsaObjectAttributes { Length = Marshal.SizeOf<LsaObjectAttributes>() };
+            uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, PolicyCreateAccount | PolicyLookupNames, out IntPtr handle);
+            if (status != 0)
+                return $"Windows の設定を開けない（{LsaNtStatusToWinError(status)}）";
+            try
+            {
+                foreach (string right in new[] { "SeDenyInteractiveLogonRight", "SeDenyRemoteInteractiveLogonRight" })
+                {
+                    IntPtr buffer = Marshal.StringToHGlobalUni(right);
+                    try
+                    {
+                        var rights = new[]
+                        {
+                            new LsaUnicodeString
+                            {
+                                Length = (ushort)(right.Length * 2),
+                                MaximumLength = (ushort)(right.Length * 2 + 2),
+                                Buffer = buffer
+                            }
+                        };
+                        status = LsaAddAccountRights(handle, sidBytes, rights, 1);
+                        if (status != 0)
+                            return $"{right} を書けない（{LsaNtStatusToWinError(status)}）";
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(buffer);
+                    }
+                }
+            }
+            finally
+            {
+                LsaClose(handle);
+            }
+            ExecutionLogger.Info($"SharedFolder: サインインを拒否 account={name} sid={sid.Value}");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    // ===== フォルダーと共有 =====
+
+    private static bool EnsureFolder(string path, AdminPolicy.SharedFolderState state)
+    {
+        try
+        {
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+            // 上のフォルダー：持ち主は管理者。全員（Users。共有用のアカウントも含む）が読み書きできる「変更」。
+            var top = Directory.CreateDirectory(path);
+            var topSecurity = new DirectorySecurity();
+            topSecurity.SetOwner(admins);
+            topSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            topSecurity.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            topSecurity.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            topSecurity.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Modify, inherit, PropagationFlags.None, AccessControlType.Allow));
+            top.SetAccessControl(topSecurity);
+
+            // 閲覧用のフォルダー：上の権限を受け継がず、管理者だけが書け、ほかは見るだけ。
+            var view = Directory.CreateDirectory(Path.Combine(path, ViewFolderName));
+            var viewSecurity = new DirectorySecurity();
+            viewSecurity.SetOwner(admins);
+            viewSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            viewSecurity.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            viewSecurity.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            viewSecurity.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+            view.SetAccessControl(viewSecurity);
+            ExecutionLogger.Info($"SharedFolder: フォルダーの権限をそろえた path={path}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error($"SharedFolder: フォルダーを用意できない path={path}", ex);
+            state.Messages.Add($"共有フォルダー {path} を用意できませんでした：{ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool EnsureShare(string shareName, string path, AdminPolicy.SharedFolderState state)
+    {
+        var result = RunPowerShell(ShareScript, new Dictionary<string, string>
+        {
+            ["DCTL_SHARE"] = shareName,
+            ["DCTL_PATH"] = path
+        });
+        if (result.Values.TryGetValue("OTHERPATH", out var other))
+        {
+            state.Messages.Add($"「{shareName}」という共有が別の場所（{other}）にすでにあるため、共有できませんでした。");
+            return false;
+        }
+        if (!result.Values.ContainsKey("OK"))
+        {
+            state.Messages.Add($"「{shareName}」を共有できませんでした：" +
+                               (result.Values.TryGetValue("ERR", out var err) ? err : result.Error));
+            return false;
+        }
+        return true;
+    }
+
+    // 共有の権限は全員に許し、実際の読み書きはフォルダーの権限で決める（厳しいほうが効く）。
+    // Everyone の名前は Windows の言語で変わりうるため、SID から引く。
+    private const string ShareScript = """
+        $ErrorActionPreference = 'Stop'
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        try {
+            $s = Get-SmbShare -Name $env:DCTL_SHARE -ErrorAction SilentlyContinue
+            if ($s) {
+                if ($s.Path.TrimEnd('\') -ne $env:DCTL_PATH.TrimEnd('\')) { 'OTHERPATH=' + $s.Path; exit 0 }
+                'EXISTS=1'
+            } else {
+                $everyone = (New-Object System.Security.Principal.SecurityIdentifier 'S-1-1-0').Translate([System.Security.Principal.NTAccount]).Value
+                New-SmbShare -Name $env:DCTL_SHARE -Path $env:DCTL_PATH -FullAccess $everyone -Description 'DesktopCTL' | Out-Null
+                'CREATED=1'
+            }
+            'OK=1'
+        } catch {
+            'ERR=' + $_.Exception.Message
+            exit 1
+        }
+        """;
+
+    /// <summary>
+    /// 通信の許可（ファイルとプリンターの共有。プライベートを含むものだけ）を有効にして相手を同じネットワークの範囲に絞り、
+    /// ネットワークの種類とスリープを確かめる。スリープとネットワークの種類は変えずに知らせるだけ。
+    /// </summary>
+    private static void EnsureFirewallAndCheck(AdminPolicy.SharedFolderState state)
+    {
+        var result = RunPowerShell(FirewallScript, new Dictionary<string, string>());
+        if (result.Values.ContainsKey("FWERR"))
+            state.Messages.Add("通信の許可（ファイルとプリンターの共有）を設定できませんでした：" + result.Values["FWERR"]);
+        else
+            state.FirewallApplied = true;
+
+        if (result.Values.TryGetValue("NET", out var nets))
+        {
+            var publicNets = nets.Split('\u001f', StringSplitOptions.RemoveEmptyEntries)
+                                 .Where(n => n.StartsWith("Public|", StringComparison.OrdinalIgnoreCase))
+                                 .Select(n => n[7..])
+                                 .ToList();
+            if (publicNets.Count > 0)
+                state.Messages.Add($"ネットワーク（{string.Join("、", publicNets)}）の種類が「パブリック」のため、外からつながりません。" +
+                                   "Windows の設定で「プライベート」に変えてください。");
+        }
+        if (result.Values.TryGetValue("SLEEPAC", out var sleep) && int.TryParse(sleep, out int seconds) && seconds > 0)
+            state.Messages.Add($"電源につないだときに {seconds / 60} 分でスリープする設定です。スリープ中は外からつながらないため、" +
+                               "共有に使うときは「なし」にしてください。");
+    }
+
+    // 「ファイルとプリンターの共有」の受信の規則（グループは言語によらない名前で指定する）。
+    // 複数の値は区切り文字（\x1f）でつなぎ、1行で返す。
+    private const string FirewallScript = """
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        try {
+            $rules = @(Get-NetFirewallRule -Group '@FirewallAPI.dll,-28502' -Direction Inbound -ErrorAction Stop |
+                Where-Object { ([int]$_.Profile -eq 0) -or (([int]$_.Profile -band 2) -ne 0) })
+            foreach ($r in $rules) {
+                if ("$($r.Enabled)" -ne 'True') { Enable-NetFirewallRule -Name $r.Name -ErrorAction Stop }
+                $af = $r | Get-NetFirewallAddressFilter
+                if ((@($af.RemoteAddress) -join ',') -ne 'LocalSubnet') { Set-NetFirewallRule -Name $r.Name -RemoteAddress LocalSubnet -ErrorAction Stop }
+            }
+            'FWCOUNT=' + $rules.Count
+        } catch {
+            'FWERR=' + $_.Exception.Message
+        }
+        try {
+            $nets = @(Get-NetConnectionProfile -ErrorAction Stop | ForEach-Object { "$($_.NetworkCategory)|$($_.Name)" })
+            'NET=' + ($nets -join [char]0x1f)
+        } catch { }
+        try {
+            $o = (powercfg /q SCHEME_CURRENT SUB_SLEEP STANDBYIDLE) -join "`n"
+            $h = [regex]::Matches($o, '0x[0-9a-fA-F]+')
+            if ($h.Count -ge 2) { 'SLEEPAC=' + [Convert]::ToInt32($h[$h.Count - 2].Value, 16) }
+        } catch { }
+        """;
+
+    // ===== 管理者のアカウントの画面から：共有用のアカウントを変える =====
+
+    /// <summary>
+    /// 入口。args: [exe, --shared-account, 結果ファイル, 名前, パスワード]。管理者の権限で呼ばれる。
+    /// 管理者の設定に名前とパスワードを書き、保存（共有のそろえ直しを含む）する。終了コード：0＝変えた、1＝変えられない。
+    /// </summary>
+    public static int RunChange(string[] args)
+    {
+        string resultFile = args.Length > 2 ? args[2].Trim('"') : Path.Combine(Path.GetTempPath(), "DesktopCTL_shared.txt");
+        string name = args.Length > 3 ? args[3].Trim('"').Trim() : string.Empty;
+        string password = args.Length > 4 ? args[4].Trim('"') : string.Empty;
+        string logDir = Path.Combine(AppPaths.ApplicationDirectory, "data", "logs");
+        ExecutionLogger.Attach(Directory.Exists(logDir)
+            ? Path.Combine(logDir, "current.log")
+            : Path.Combine(Path.GetTempPath(), "DesktopCTL_installer.log"));
+        ExecutionLogger.Info($"=== 共有用のアカウントの変更 name={name} ===");
+
+        var lines = new List<string>();
+        int code = 1;
+        try
+        {
+            var policy = AdminPolicy.Load();
+            string? problem = !AccountRole.IsElevated()
+                ? "管理者の権限で動いていないため、何も変えていません。"
+                : policy == null
+                    ? "まだ管理者の設定がありません。利用者のアカウントで一度固定してから変えてください。"
+                    : string.IsNullOrEmpty(password)
+                        ? "パスワードが空です。"
+                        : CheckAccountName(name, policy);
+            if (problem != null)
+            {
+                lines.Add(problem);
+            }
+            else
+            {
+                policy!.SharedAccountName = name;
+                policy.SharedAccountPassword = password;
+                policy.Save();
+                var saved = AdminPolicy.Load();
+                lines.Add(Describe(saved));
+                code = saved?.SharedFolder?.AccountReady == true ||
+                       saved?.SharedFolder?.AccountCreated != true ? 0 : 1;
+            }
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("SharedFolder: 共有用のアカウントを変えられない", ex);
+            lines.Add("共有用のアカウントを変える途中で問題が起きました：" + ex.Message);
+        }
+        try { File.WriteAllLines(resultFile, lines, new UTF8Encoding(true)); }
+        catch (Exception ex) { ExecutionLogger.Warn($"SharedFolder: 結果ファイルを書けない error={ex.Message}"); }
+        ExecutionLogger.Info($"SharedFolder: 変更の結果 exit={code} [{string.Join(" / ", lines).Replace("\n", " / ")}]");
+        return code;
+    }
+
+    // ===== PowerShell =====
+
+    private sealed record ScriptResult(Dictionary<string, string> Values, string Error);
+
+    /// <summary>
+    /// 台本を Windows PowerShell で動かし、「名前=値」の行を受け取る。台本は -EncodedCommand で渡し、
+    /// 名前やパスワードは環境変数で渡す（引数に出さず、日本語も崩さないため）。
+    /// </summary>
+    private static ScriptResult RunPowerShell(string script, Dictionary<string, string> environment)
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                        "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) })
+                psi.ArgumentList.Add(arg);
+            foreach (var pair in environment)
+                psi.Environment[pair.Key] = pair.Value;
+
+            using var process = Process.Start(psi);
+            if (process == null)
+                return new ScriptResult(values, "PowerShell を起動できない");
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(120000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return new ScriptResult(values, "時間内に終わらなかった");
+            }
+            string stdout = stdoutTask.GetAwaiter().GetResult();
+            string stderr = stderrTask.GetAwaiter().GetResult();
+            foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                int eq = line.IndexOf('=');
+                if (eq > 0)
+                    values[line[..eq]] = line[(eq + 1)..];
+            }
+            ExecutionLogger.Info($"SharedFolder: PowerShell exit={process.ExitCode} out=[{stdout.Trim().Replace("\n", " / ").Replace('\u001f', ',')}]" +
+                                 (string.IsNullOrWhiteSpace(stderr) ? string.Empty : $" err=[{stderr.Trim().Replace("\n", " / ")}]"));
+            return new ScriptResult(values, string.IsNullOrWhiteSpace(stderr) ? $"終了コード {process.ExitCode}" : stderr.Trim());
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"SharedFolder: PowerShell を動かせない error={ex.Message}");
+            return new ScriptResult(values, ex.Message);
+        }
+    }
+
+    // ===== Windows の権利の設定（LSA） =====
+
+    private const uint PolicyCreateAccount = 0x00000010;
+    private const uint PolicyLookupNames = 0x00000800;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LsaUnicodeString
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LsaObjectAttributes
+    {
+        public int Length;
+        public IntPtr RootDirectory;
+        public IntPtr ObjectName;
+        public uint Attributes;
+        public IntPtr SecurityDescriptor;
+        public IntPtr SecurityQualityOfService;
+    }
+
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaOpenPolicy(IntPtr systemName, ref LsaObjectAttributes objectAttributes, uint desiredAccess, out IntPtr policyHandle);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaAddAccountRights(IntPtr policyHandle, byte[] accountSid, LsaUnicodeString[] userRights, uint countOfRights);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint LsaClose(IntPtr policyHandle);
+
+    [DllImport("advapi32.dll")]
+    private static extern int LsaNtStatusToWinError(uint status);
+}

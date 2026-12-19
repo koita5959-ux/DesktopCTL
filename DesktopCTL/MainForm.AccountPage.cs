@@ -113,7 +113,96 @@ public partial class MainForm
         AddRow(page, lblBusy);
         AddRow(page, Note("※プロファイルの初期化は、固定を解除してから行えます。" +
                           "固定する予定のアカウントを変えるときは、インストーラーを実行してください。"));
+
+        // 共有フォルダーと共有用のアカウント（2026-12-20利用者合意）。
+        AddRow(page, Heading("共有"));
+        AddRow(page, Note(SharedFolderFixer.Describe(policy), gray: false));
+        var btnShared = PageButton("共有用のアカウントを変える", 230);
+        btnShared.Enabled = policy != null;
+        btnShared.Click += async (s, e) =>
+        {
+            var input = AskSharedAccount(SharedFolderFixer.AccountNameOf(policy), SharedFolderFixer.PasswordOf(policy));
+            if (input == null)
+                return;
+            SetBusy("共有用のアカウントを変えています。しばらくお待ちください。");
+            btnShared.Enabled = false;
+            (int Code, string Text) result;
+            try
+            {
+                result = await RunElevatedToolAsync(SharedFolderFixer.ChangeArgument, input.Value.Name, input.Value.Password);
+            }
+            finally
+            {
+                SetBusy(null);
+            }
+            ExecutionLogger.Info($"AccountPage: 共有用のアカウントの変更 name={input.Value.Name} exit={result.Code} [{result.Text.Replace("\n", " / ")}]");
+            MessageBox.Show(this, result.Text, Program.DisplayName, MessageBoxButtons.OK,
+                result.Code == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            RefreshPage();
+        };
+        AddRow(page, ButtonRow(btnShared));
+        AddRow(page, Note("※つなぐ側のパソコンでは、最初の1回だけ「" + Environment.MachineName + "\\共有用のアカウント名」とパスワードを入れ、" +
+                          "「資格情報を記憶する」にチェックを入れてもらってください。名前やパスワードを変えたときは、入れ直しが要ります。"));
         return page;
+    }
+
+    /// <summary>共有用のアカウントの名前とパスワードを聞く。やめたら null。</summary>
+    private (string Name, string Password)? AskSharedAccount(string currentName, string currentPassword)
+    {
+        using var dialog = new Form
+        {
+            Text = "共有用のアカウントを変える",
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Font = Font,
+            Padding = new Padding(12)
+        };
+        var layout = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+        var txtName = new TextBox { Text = currentName, Width = 220 };
+        var txtPassword = new TextBox { Text = currentPassword, Width = 220 };
+        layout.Controls.Add(new Label { Text = "名前", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        layout.Controls.Add(txtName, 1, 0);
+        layout.Controls.Add(new Label { Text = "パスワード", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
+        layout.Controls.Add(txtPassword, 1, 1);
+        var lblNote = new Label
+        {
+            Text = "覚えやすいものにしてください（このパソコンへのサインインには使えません）。",
+            AutoSize = true,
+            MaximumSize = new Size(360, 0)
+        };
+        layout.Controls.Add(lblNote, 0, 2);
+        layout.SetColumnSpan(lblNote, 2);
+        var btnOk = new Button { Text = "変える", DialogResult = DialogResult.OK, AutoSize = true };
+        var btnCancel = new Button { Text = "やめる", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill };
+        buttons.Controls.Add(btnCancel);
+        buttons.Controls.Add(btnOk);
+        layout.Controls.Add(buttons, 0, 3);
+        layout.SetColumnSpan(buttons, 2);
+        dialog.Controls.Add(layout);
+        dialog.AcceptButton = btnOk;
+        dialog.CancelButton = btnCancel;
+
+        while (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            string name = txtName.Text.Trim();
+            string password = txtPassword.Text;
+            // 引数で渡すため、" と \ は使えないことにする（引数の区切りを崩さないため）。
+            string? problem = string.IsNullOrEmpty(password)
+                ? "パスワードを入れてください。"
+                : password.IndexOfAny(new[] { '"', '\\' }) >= 0
+                    ? "パスワードに \" と \\ は使えません。"
+                    : SharedFolderFixer.CheckAccountName(name, AdminPolicy.Load());
+            if (problem == null)
+                return (name, password);
+            MessageBox.Show(dialog, problem, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        return null;
     }
 
     private static bool IsSignedIn(string name)

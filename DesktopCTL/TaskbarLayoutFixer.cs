@@ -115,6 +115,12 @@ internal static class TaskbarLayoutFixer
         string selfPath = Environment.ProcessPath ?? Application.ExecutablePath;
         var startMenu = new Lazy<Dictionary<string, string>>(() => IndexStartMenu(profilePath));
 
+        // エクスプローラーは記録にあるかどうかにかかわらず、いつも先頭に並べる（2026-12-20利用者合意。
+        // 記録にエクスプローラーの窓があっても並ばないことがあったため）。記録の中のエクスプローラーは下で重ねない。
+        seen.Add("explorer");
+        pinList.Add(new XElement(tb + "DesktopApp", new XAttribute("DesktopApplicationID", "Microsoft.Windows.Explorer")));
+        described.Add("エクスプローラー=Microsoft.Windows.Explorer");
+
         // 記録の並び順（StartFormの記録の順）のまま、アプリごとに1つ。
         foreach (var entry in profile.Entries)
         {
@@ -419,7 +425,7 @@ internal static class TaskbarLayoutFixer
     }
 
     /// <summary>記録の %LOCALAPPDATA% 等を、管理者ではなく起動アカウントのフォルダーへ展開する。</summary>
-    private static string ExpandForAccount(string path, string profilePath)
+    internal static string ExpandForAccount(string path, string profilePath)
     {
         if (string.IsNullOrWhiteSpace(path))
             return string.Empty;
@@ -438,7 +444,7 @@ internal static class TaskbarLayoutFixer
 
     // ===== 起動アカウントのポリシー =====
 
-    private static string ResolveSid(string account) =>
+    internal static string ResolveSid(string account) =>
         new NTAccount(Environment.MachineName, account).Translate(typeof(SecurityIdentifier)).Value;
 
     internal static string? ReadProfilePath(string sid)

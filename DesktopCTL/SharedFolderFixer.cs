@@ -78,7 +78,10 @@ internal static class SharedFolderFixer
                 entry.ShareName = ShareName(account!);
                 entry.Ready = EnsureFolder(entry.Path, state) && EnsureShare(entry.ShareName, entry.Path, state);
                 if (entry.Ready)
+                {
                     state.Messages.Add($"共有フォルダー：{entry.Path}（外からは \\\\{Environment.MachineName}\\{entry.ShareName}）");
+                    EnsureDesktopShortcut(account!, entry.Path, entry.ShareName, state);
+                }
                 EnsureFirewallAndCheck(state);
             }
             else if (!needed && state.Folders.Count > 0)
@@ -210,6 +213,105 @@ internal static class SharedFolderFixer
             state.Messages.Add($"共有用のアカウントの名前を {oldName} から {name} に変えました。つなぐ側のパソコンで、入れ直してもらってください。");
         else if (result.Values.ContainsKey("PASSWORD"))
             state.Messages.Add("共有用のアカウントのパスワードを変えました。つなぐ側のパソコンで、入れ直してもらってください。");
+    }
+
+    // ===== デスクトップのショートカット =====
+
+    /// <summary>
+    /// 利用者のアカウントのデスクトップに、共有フォルダーへのショートカットを置く（2026-12-20利用者合意）。
+    /// デスクトップに共有フォルダーを指すショートカットが1つでもあれば（名前を変えられていても）作らない。
+    /// 解除・アンインストールでは消さない（共有フォルダーと同じく残す）。失敗しても固定は止めない。
+    /// </summary>
+    private static void EnsureDesktopShortcut(string account, string folderPath, string shareName, AdminPolicy.SharedFolderState state)
+    {
+        try
+        {
+            string sid = TaskbarLayoutFixer.ResolveSid(account);
+            string? profilePath = TaskbarLayoutFixer.ReadProfilePath(sid);
+            if (profilePath == null)
+            {
+                ExecutionLogger.Warn($"SharedFolder: 利用者のフォルダーがないためショートカットを置かない account={account}");
+                state.Messages.Add("デスクトップのショートカット：利用者のアカウントがまだ一度もサインインしていないため、置いていません。");
+                return;
+            }
+            string desktop = DesktopPath(sid, profilePath);
+            if (!Directory.Exists(desktop))
+                Directory.CreateDirectory(desktop);
+
+            string target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath));
+            foreach (var link in Directory.EnumerateFiles(desktop, "*.lnk"))
+            {
+                string? linked = ReadShortcutTarget(link);
+                if (linked != null &&
+                    string.Equals(Path.TrimEndingDirectorySeparator(linked), target, StringComparison.OrdinalIgnoreCase))
+                {
+                    ExecutionLogger.Info($"SharedFolder: デスクトップにショートカットがあるため作らない link={link}");
+                    return;
+                }
+            }
+
+            string path = Path.Combine(desktop, shareName + ".lnk");
+            for (int i = 2; File.Exists(path); i++)
+                path = Path.Combine(desktop, $"{shareName} ({i}).lnk");
+            // 絵は指定しない（フォルダーを指すショートカットは、Windows が通常のフォルダーの絵で出す）。
+            var shellType = Type.GetTypeFromProgID("WScript.Shell")
+                ?? throw new InvalidOperationException("ショートカットを作る部品を使えません。");
+            dynamic shell = Activator.CreateInstance(shellType)!;
+            dynamic shortcut = shell.CreateShortcut(path);
+            shortcut.TargetPath = folderPath;
+            shortcut.Description = shareName;
+            shortcut.Save();
+            ExecutionLogger.Info($"SharedFolder: デスクトップにショートカットを置いた link={path}");
+            state.Messages.Add($"デスクトップに「{Path.GetFileNameWithoutExtension(path)}」のショートカットを置きました。");
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"SharedFolder: デスクトップのショートカットを置けない account={account} error={ex.Message}");
+            state.Messages.Add("デスクトップのショートカットを置けませんでした：" + ex.Message);
+        }
+    }
+
+    /// <summary>利用者のアカウントのデスクトップの場所（OneDrive などへ移されていればその場所）。</summary>
+    private static string DesktopPath(string sid, string profilePath)
+    {
+        string fallback = Path.Combine(profilePath, "Desktop");
+        string? raw = null;
+        try
+        {
+            TaskbarLayoutFixer.WithUserHive(sid, profilePath, root =>
+            {
+                using var key = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+                raw = key?.GetValue("Desktop", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+            });
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"SharedFolder: デスクトップの場所を読めない error={ex.Message}");
+        }
+        if (string.IsNullOrWhiteSpace(raw))
+            return fallback;
+        // 「%USERPROFILE%」などは管理者の値ではなく、利用者のフォルダーで置き換える。
+        string path = TaskbarLayoutFixer.ExpandForAccount(raw!, profilePath);
+        path = Environment.ExpandEnvironmentVariables(path);
+        return Path.IsPathRooted(path) && !path.Contains('%') ? path : fallback;
+    }
+
+    private static string? ReadShortcutTarget(string linkPath)
+    {
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null)
+                return null;
+            dynamic shell = Activator.CreateInstance(shellType)!;
+            dynamic shortcut = shell.CreateShortcut(linkPath);
+            string? target = shortcut.TargetPath as string;
+            return string.IsNullOrWhiteSpace(target) ? null : Path.GetFullPath(target);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>名前として使えないときは理由を返す。</summary>

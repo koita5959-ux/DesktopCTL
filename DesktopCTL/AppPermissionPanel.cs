@@ -6,28 +6,18 @@ namespace DesktopCTL;
 /// 対象のアカウントは1つだけ）。
 /// ・候補：記録した画面にあるアプリ（最初からチェック）、スタートメニュー（全ユーザー分と
 ///   このアカウントの分）のショートカット、Windows標準のシステム機能（設定・コントロールパネル等。
-///   スタートメニューのショートカットからは拾えないため固定で加える）
+///   スタートメニューのショートカットからは拾えないため固定で加える）、「すべてのアプリ」に並ぶストアアプリ
+///   （Snipping Tool・電卓などの Windows の機能を含む）
 /// ・カテゴリー別の表示と、列見出しの押下による並べ替え（2026-12-16利用者依頼）
-/// 許可リストは、起動の固定中に記録だけのモードで AppLocker へ書く（AdminPolicy.Save → AppLockerRestriction）。
+/// ・分け方と最初のチェックは AppCatalog（基本の道具は最初から許可、止めるものは最初は許可しない）
+/// 許可リストは、起動の固定中に AppLocker へ書く（AdminPolicy.Save → AppLockerRestriction）。
 /// </summary>
 internal sealed class AppPermissionPanel : UserControl
 {
     private const string SourceRemembered = "remembered";
     private const string SourceStartMenu = "startMenu";
     private const string SourceSystem = "system";
-
-    private const string CategorySystem = "システム機能（Windows）";
-    private const string CategoryBrowser = "ブラウザー";
-    private const string CategoryOffice = "Microsoft Office";
-    private const string CategoryAdobe = "Adobe";
-    private const string CategoryOther = "その他のアプリ";
-    private static readonly string[] CategoryOrder =
-        { CategorySystem, CategoryBrowser, CategoryOffice, CategoryAdobe, CategoryOther };
-
-    private static readonly HashSet<string> BrowserExecutables = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "iexplore.exe"
-    };
+    private const string SourceBasic = "basic";
 
     private readonly Func<AdminPolicy, Task<bool>> _savePolicy;
 
@@ -77,8 +67,8 @@ internal sealed class AppPermissionPanel : UserControl
 
         var guide = new Label
         {
-            Text = "このアカウントが使ってよいアプリをチェックして保存します。\n" +
-                   "※起動の固定中は、Windowsの制限（AppLocker）へ記録だけのモードで書き込みます。止めることはせず、許可していない起動を記録します。",
+            Text = "このアカウントが使ってよいアプリをチェックして保存します。業務アプリを許可すると、その補助部品も一緒に使えます。\n" +
+                   "※起動を固定している間は、許可していないアプリは止まります。Windowsの中の部品は、チェックがなくても動きます。",
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
             Margin = new Padding(0, 0, 0, 8)
@@ -167,7 +157,7 @@ internal sealed class AppPermissionPanel : UserControl
                 string key = KeyOf(entry);
                 if (string.IsNullOrEmpty(key) || candidates.ContainsKey(key)) continue;
                 string label = !string.IsNullOrWhiteSpace(entry.ApplicationName) ? entry.ApplicationName : entry.ProcessName;
-                candidates[key] = new Candidate(key, label, SourceRemembered, entry.ProcessPath, CategoryOf(entry.ProcessPath));
+                candidates[key] = new Candidate(key, label, SourceRemembered, entry.ProcessPath, AppCatalog.CategoryOf(key));
             }
         }
         int rememberedCount = candidates.Count;
@@ -176,7 +166,7 @@ internal sealed class AppPermissionPanel : UserControl
         foreach (var (target, name) in SystemFunctions())
         {
             if (!candidates.ContainsKey(target))
-                candidates[target] = new Candidate(target, name, SourceSystem, target, CategorySystem);
+                candidates[target] = new Candidate(target, name, SourceSystem, target, AppCatalog.CategoryOf(target));
         }
 
         // 3. スタートメニュー（全ユーザー分とこのアカウントの分）のショートカット。
@@ -190,15 +180,31 @@ internal sealed class AppPermissionPanel : UserControl
             {
                 string key = Normalize(target);
                 if (!candidates.ContainsKey(key))
-                    candidates[key] = new Candidate(key, name, SourceStartMenu, key, CategoryOf(target));
+                    candidates[key] = new Candidate(key, name, SourceStartMenu, key, AppCatalog.CategoryOf(target));
             }
+        }
+
+        // 3b. ストアアプリ（「すべてのアプリ」に並ぶもの）。スタートメニューのショートカットを持たないため、
+        //     Snipping Tool・電卓・フォトなどの Windows の機能もここで拾う（2026-12-21利用者指示：
+        //     一覧には Windows の機能が全部いる）。
+        foreach (var (aumid, name) in EnumerateStoreApps())
+        {
+            if (!candidates.ContainsKey(aumid))
+                candidates[aumid] = new Candidate(aumid, name, SourceStartMenu, aumid, AppCatalog.CategoryOf(aumid));
+        }
+
+        // 3c. 基本の道具のうち、「すべてのアプリ」に並ばないもの（フォト・文字入力の部品など）。
+        foreach (var (key, name) in AppCatalog.InstalledBasicTools())
+        {
+            if (!candidates.ContainsKey(key))
+                candidates[key] = new Candidate(key, name, SourceBasic, key, AppCatalog.CategoryOf(key));
         }
 
         // 4. 保存済みの許可にあって、今は見つからないもの（アンインストール等）も残して見せる。
         foreach (var app in policy.Apps)
         {
             if (!candidates.ContainsKey(app.Key))
-                candidates[app.Key] = new Candidate(app.Key, app.Name, app.Source, app.Key, CategoryOf(app.Key));
+                candidates[app.Key] = new Candidate(app.Key, app.Name, app.Source, app.Key, AppCatalog.CategoryOf(app.Key));
         }
 
         // 以前の版で保存したもの（保存日時なし）は、設定全体の更新日時で比べる。
@@ -207,7 +213,8 @@ internal sealed class AppPermissionPanel : UserControl
         var saved = resetToStandard
             ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
             : policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
-        var groups = CategoryOrder.ToDictionary(c => c, c => new ListViewGroup(c, c));
+        var remembered = candidates.Values.Where(c => c.Source == SourceRemembered).ToList();
+        var groups = AppCatalog.CategoryOrder.ToDictionary(c => c, c => new ListViewGroup(c, c));
 
         _list.BeginUpdate();
         foreach (var group in groups.Values)
@@ -218,8 +225,13 @@ internal sealed class AppPermissionPanel : UserControl
             {
                 Tag = c,
                 Group = groups[c.Category],
-                // 保存済みならその値、未保存なら「記録にあるものだけ許可」（最初は覚えた起動以外OFF）。
-                Checked = saved.TryGetValue(c.Key, out bool allowed) ? allowed : c.Source == SourceRemembered
+                // 保存済みならその値、なければ基本の道具と記録にあるものを許可し、止めるものは記録にあっても許可しない
+                // （2026-12-21利用者合意）。以前の保存になかった基本の道具にも、最初からチェックが入る。
+                Checked = saved.TryGetValue(c.Key, out bool allowed)
+                    ? allowed
+                    : AppCatalog.IsBasicTool(c.Key) ||
+                      (!AppCatalog.IsRestrictedTool(c.Key) &&
+                       remembered.Any(r => r.Key == c.Key || AppCatalog.IsSameProgram(r.Key, c.Key)))
             };
             item.SubItems.Add(c.Category);
             item.SubItems.Add(DescribeSource(c.Source));
@@ -239,6 +251,7 @@ internal sealed class AppPermissionPanel : UserControl
     {
         SourceRemembered => "記録した画面",
         SourceSystem => "Windows標準",
+        SourceBasic => "基本の道具",
         _ => "スタートメニュー"
     };
 
@@ -265,24 +278,6 @@ internal sealed class AppPermissionPanel : UserControl
             if (File.Exists(target))
                 yield return (target, name);
         }
-    }
-
-    private static string CategoryOf(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return CategoryOther;
-        string expanded = Environment.ExpandEnvironmentVariables(path);
-        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (!string.IsNullOrEmpty(windows) &&
-            expanded.StartsWith(windows + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            return CategorySystem;
-        if (BrowserExecutables.Contains(Path.GetFileName(expanded)))
-            return CategoryBrowser;
-        if (expanded.Contains(@"\Microsoft Office\", StringComparison.OrdinalIgnoreCase))
-            return CategoryOffice;
-        if (expanded.Contains(@"\Adobe\", StringComparison.OrdinalIgnoreCase))
-            return CategoryAdobe;
-        return CategoryOther;
     }
 
     private static string KeyOf(ProfileEntry entry)
@@ -361,6 +356,44 @@ internal sealed class AppPermissionPanel : UserControl
                 yield return (target, name);
             }
         }
+    }
+
+    /// <summary>
+    /// 「すべてのアプリ」（shell:AppsFolder）のうち、ストアアプリ（パッケージファミリー名!アプリID）だけを返す。
+    /// 従来型のアプリはスタートメニューのショートカットから拾っているため、ここでは扱わない。
+    /// </summary>
+    private static List<(string Aumid, string Name)> EnumerateStoreApps()
+    {
+        var result = new List<(string, string)>();
+        try
+        {
+            var type = Type.GetTypeFromProgID("Shell.Application");
+            if (type == null) return result;
+            dynamic shell = Activator.CreateInstance(type)!;
+            dynamic? folder = shell.NameSpace("shell:AppsFolder");
+            if (folder == null) return result;
+            dynamic items = folder.Items();
+            int count = items.Count;
+            for (int i = 0; i < count; i++)
+            {
+                try
+                {
+                    dynamic item = items.Item(i);
+                    string path = (string)item.Path;
+                    string name = (string)item.Name;
+                    if (!string.IsNullOrWhiteSpace(path) && !path.Contains('\\') && path.Contains('!') &&
+                        !string.IsNullOrWhiteSpace(name))
+                        result.Add((path, name));
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("AppPermission: すべてのアプリの一覧を読めなかった", ex);
+        }
+        ExecutionLogger.Info($"AppPermission: ストアアプリ count={result.Count}");
+        return result;
     }
 
     // ===== 並べ替え =====

@@ -1,0 +1,231 @@
+using Microsoft.Win32;
+
+namespace DesktopCTL;
+
+/// <summary>
+/// 許可範囲のアプリの分け方（2026-12-21利用者合意。v1.24）。許可範囲の画面・制限の書き込み・設定状況が同じ判断を使う。
+/// ・業務アプリ：管理者が選ぶ。選んだアプリの補助部品（同じインストール先のプログラム）も一緒に通す
+/// ・基本の道具：キー操作やファイルを開いたときに一時的に使うもの。最初から許可し、管理者が外せる
+/// ・止めるもの：制限を外したり外部とつないだりできるもの。最初は許可しない（記録した画面にあっても）
+/// </summary>
+internal static class AppCatalog
+{
+    public const string CategoryBasic = "基本の道具（最初から許可）";
+    public const string CategoryBrowser = "業務アプリ：ブラウザー";
+    public const string CategoryOffice = "業務アプリ：Microsoft Office";
+    public const string CategoryAdobe = "業務アプリ：Adobe";
+    public const string CategoryOther = "業務アプリ：その他";
+    public const string CategorySystem = "Windowsの機能";
+    public const string CategoryRestricted = "止めるもの（最初は許可しない）";
+
+    public static readonly string[] CategoryOrder =
+    {
+        CategoryBasic, CategoryBrowser, CategoryOffice, CategoryAdobe, CategoryOther, CategorySystem, CategoryRestricted
+    };
+
+    private static readonly HashSet<string> BrowserExecutables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "iexplore.exe"
+    };
+
+    /// <summary>基本の道具のうちストアアプリ（パッケージファミリー名と呼び名）。</summary>
+    private static readonly (string Family, string Name)[] BasicStoreApps =
+    {
+        ("Microsoft.ScreenSketch_8wekyb3d8bbwe", "Snipping Tool"),
+        ("Microsoft.WindowsNotepad_8wekyb3d8bbwe", "メモ帳"),
+        ("Microsoft.WindowsCalculator_8wekyb3d8bbwe", "電卓"),
+        ("Microsoft.Windows.Photos_8wekyb3d8bbwe", "フォト")
+    };
+
+    /// <summary>基本の道具のうち、文字入力の部品（Program Files からの相対パス）。Windows の IME は Windows の中なので要らない。</summary>
+    private const string GoogleInputPath = @"Google\Google Japanese Input\GoogleIMEJaBroker.exe";
+
+    private static readonly HashSet<string> RestrictedExecutables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cmd.exe", "powershell.exe", "powershell_ise.exe", "pwsh.exe", "regedit.exe", "regedt32.exe", "mmc.exe",
+        "Taskmgr.exe", "control.exe", "SystemSettings.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+        "git-bash.exe", "git-cmd.exe"
+    };
+
+    private static readonly HashSet<string> RestrictedFamilies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "windows.immersivecontrolpanel_cw5n1h2txyewy", "Microsoft.WindowsStore_8wekyb3d8bbwe",
+        "Microsoft.WindowsTerminal_8wekyb3d8bbwe", "Microsoft.PowerShell_8wekyb3d8bbwe",
+        "Microsoft.CommandPalette_8wekyb3d8bbwe", "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe",
+        "Microsoft.SecHealthUI_8wekyb3d8bbwe", "MicrosoftCorporationII.QuickAssist_8wekyb3d8bbwe"
+    };
+
+    /// <summary>ストアアプリの識別名（パッケージファミリー名!アプリID）なら、パッケージファミリー名を返す。</summary>
+    public static string? FamilyOf(string? key)
+    {
+        if (string.IsNullOrEmpty(key) || key.Contains('\\'))
+            return null;
+        int cut = key.IndexOf('!');
+        return cut > 0 ? key[..cut] : null;
+    }
+
+    /// <summary>このPCにある基本の道具。「すべてのアプリ」に並ばないもの（フォトなど）も返す。</summary>
+    public static IEnumerable<(string Key, string Name)> InstalledBasicTools()
+    {
+        var packages = new List<string>();
+        try
+        {
+            using var root = Registry.CurrentUser.OpenSubKey(
+                @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
+            if (root != null) packages.AddRange(root.GetSubKeyNames());
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("AppCatalog: ストアアプリの登録を読めなかった", ex);
+        }
+        foreach (var (family, name) in BasicStoreApps)
+        {
+            int cut = family.LastIndexOf('_');
+            string head = family[..(cut + 1)], tail = "_" + family[(cut + 1)..];
+            if (packages.Any(p => p.StartsWith(head, StringComparison.OrdinalIgnoreCase) &&
+                                  p.EndsWith(tail, StringComparison.OrdinalIgnoreCase)))
+                yield return (family + "!App", name);
+        }
+        foreach (var root in ProgramFolders())
+        {
+            string path = Path.Combine(root, GoogleInputPath);
+            if (File.Exists(path))
+                yield return (path, "Google 日本語入力（文字入力の部品）");
+        }
+    }
+
+    public static bool IsBasicTool(string key) =>
+        FamilyOf(key) is { } family
+            ? BasicStoreApps.Any(b => b.Family.Equals(family, StringComparison.OrdinalIgnoreCase))
+            : key.EndsWith("\\" + GoogleInputPath, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsRestrictedTool(string key) =>
+        FamilyOf(key) is { } family
+            ? RestrictedFamilies.Contains(family)
+            : RestrictedExecutables.Contains(Path.GetFileName(key));
+
+    public static string CategoryOf(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return CategoryOther;
+        if (IsBasicTool(key)) return CategoryBasic;
+        if (IsRestrictedTool(key)) return CategoryRestricted;
+        if (FamilyOf(key) is { } family)
+        {
+            // Microsoft のパッケージは Windows の機能・標準アプリとして見せる。
+            return family.EndsWith("_8wekyb3d8bbwe", StringComparison.OrdinalIgnoreCase) || IsWindowsFamily(family)
+                ? CategorySystem
+                : CategoryOther;
+        }
+        string expanded = Environment.ExpandEnvironmentVariables(key);
+        if (IsUnder(expanded, Environment.GetFolderPath(Environment.SpecialFolder.Windows))) return CategorySystem;
+        if (BrowserExecutables.Contains(Path.GetFileName(expanded))) return CategoryBrowser;
+        if (expanded.Contains(@"\Microsoft Office\", StringComparison.OrdinalIgnoreCase)) return CategoryOffice;
+        if (expanded.Contains(@"\Adobe\", StringComparison.OrdinalIgnoreCase)) return CategoryAdobe;
+        return CategoryOther;
+    }
+
+    /// <summary>発行元が Microsoft Windows のパッケージ（制限では「Windows の部品」としてまとめて通す）。</summary>
+    public static bool IsWindowsFamily(string family) =>
+        family.EndsWith("_cw5n1h2txyewy", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 補助部品も通すフォルダー。PC全体のインストール先（Program Files）の中だけで、それ以外は null。
+    /// Office は部品がほかのフォルダーにもあるため、root 以下をまとめて扱う。
+    /// </summary>
+    public static string? CompanionFolder(string fullPath)
+    {
+        foreach (var root in ProgramFolders())
+        {
+            if (!IsUnder(fullPath, root) || IsUnder(fullPath, Path.Combine(root, "WindowsApps")))
+                continue;
+            string office = Path.Combine(root, "Microsoft Office", "root");
+            if (IsUnder(fullPath, office))
+                return office;
+            string? folder = Path.GetDirectoryName(fullPath);
+            return folder != null && IsUnder(folder, root) &&
+                   !folder.Equals(Path.Combine(root, "Common Files"), StringComparison.OrdinalIgnoreCase)
+                ? folder
+                : null;
+        }
+        return null;
+    }
+
+    /// <summary>補助部品のフォルダーの中にあっても通さないもの＝一覧にあって許可していないアプリ。</summary>
+    public static List<string> CompanionExceptions(string folder, IEnumerable<AdminPolicy.AllowedApp> apps)
+    {
+        var all = apps.ToList();
+        return all.Where(a => !a.Allowed && IsUnder(a.Key, folder) && !IsPartOfAllowed(a.Key, all))
+            .Select(a => a.Key)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// 許可したアプリと同じフォルダーの同じ名前の実行ファイルか（LibreOffice は動いているのが soffice.bin、
+    /// 起動するのが soffice.exe で、片方だけ許可しても起動できないため、同じアプリとして扱う）。
+    /// </summary>
+    public static bool IsPartOfAllowed(string key, IEnumerable<AdminPolicy.AllowedApp> apps) =>
+        apps.Any(a => a.Allowed && IsSameProgram(a.Key, key));
+
+    public static bool IsSameProgram(string a, string b) =>
+        a.Contains('\\') && b.Contains('\\') &&
+        string.Equals(Path.ChangeExtension(a, null), Path.ChangeExtension(b, null), StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsUnder(string path, string? folder) =>
+        !string.IsNullOrEmpty(folder) &&
+        path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+
+    private static IEnumerable<string> ProgramFolders() => new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+        }
+        .Where(p => !string.IsNullOrEmpty(p))
+        .Distinct(StringComparer.OrdinalIgnoreCase);
+
+    // ===== いまの設定で使えるか（設定状況の画面用） =====
+
+    /// <summary>一覧の1つが、固定中に使えるかと、その理由。</summary>
+    public static (bool Usable, string Note) Judge(AdminPolicy policy, AdminPolicy.AllowedApp app)
+    {
+        if (app.Allowed)
+        {
+            string? reason = policy.Restriction?.Skipped
+                                 .FirstOrDefault(s => s.Key.Equals(app.Key, StringComparison.OrdinalIgnoreCase))?.Reason
+                             ?? AppLockerRestriction.UserLocationReason(app.Key);
+            return reason == null ? (true, "許可") : (false, "許可したが使えない：" + reason);
+        }
+        if (FamilyOf(app.Key) is { } family)
+        {
+            if (IsWindowsFamily(family) && !IsRestrictedTool(app.Key))
+                return (true, "Windowsの部品（許可がなくても動く）");
+            if (policy.Apps.Any(a => a.Allowed && family.Equals(FamilyOf(a.Key), StringComparison.OrdinalIgnoreCase)))
+                return (true, "許可したアプリの一部");
+            return (false, "許可していない");
+        }
+        if (WindowsPasses(policy, app.Key))
+            return (true, "Windowsの中（許可がなくても動く）");
+        if (IsPartOfAllowed(app.Key, policy.Apps))
+            return (true, "許可したアプリの一部");
+        return (false, "許可していない");
+    }
+
+    /// <summary>止まった記録にある実行ファイルが、いまの設定なら使えるか。</summary>
+    public static bool IsPathUsable(AdminPolicy policy, string path)
+    {
+        var app = policy.Apps.FirstOrDefault(a => a.Key.Equals(path, StringComparison.OrdinalIgnoreCase));
+        if (app != null)
+            return Judge(policy, app).Usable;
+        return WindowsPasses(policy, path) ||
+               policy.Apps.Any(a => a.Allowed && CompanionFolder(a.Key) is { } folder && IsUnder(path, folder));
+    }
+
+    /// <summary>止まった記録にあるストアアプリ（パッケージ名）が、いまの設定なら使えるか。</summary>
+    public static bool IsPackageUsable(AdminPolicy policy, string package) =>
+        policy.Apps.Any(a => FamilyOf(a.Key)?.StartsWith(package + "_", StringComparison.OrdinalIgnoreCase) == true &&
+                             Judge(policy, a).Usable);
+
+    private static bool WindowsPasses(AdminPolicy policy, string path) =>
+        IsUnder(path, Environment.GetFolderPath(Environment.SpecialFolder.Windows)) &&
+        !WindowsExceptions.Stops(path, policy.Restriction?.WindowsExceptions);
+}

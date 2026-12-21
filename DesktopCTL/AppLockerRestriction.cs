@@ -79,7 +79,7 @@ internal static class AppLockerRestriction
                 userSid = new NTAccount(Environment.MachineName, account!)
                     .Translate(typeof(SecurityIdentifier)).Value;
                 rows.Add(SelfRow());
-                rows.AddRange(policy.Apps.Where(a => a.Allowed).Select(BuildRow));
+                rows.AddRange(policy.Apps.Where(a => a.Allowed).Select(a => BuildRow(a, policy.Apps, userSid)));
                 windowsExceptions = WindowsExceptions.Build(userSid);
                 foreach (var name in AccountRole.ListOtherStandardAccounts(account!))
                 {
@@ -204,24 +204,19 @@ internal static class AppLockerRestriction
     }
 
     /// <summary>一覧の1行を、ルールの作り方へ置き換える（5章。場所で決める）。</summary>
-    private static object BuildRow(AdminPolicy.AllowedApp app)
+    private static object BuildRow(AdminPolicy.AllowedApp app, List<AdminPolicy.AllowedApp> apps, string userSid)
     {
         string key = app.Key;
         // ストアアプリ（AppUserModelId = パッケージファミリー名!アプリID）
         if (!key.Contains('\\') && key.Contains('!'))
             return new { key, name = app.Name, kind = "appx", path = (string?)null, pfn = key[..key.IndexOf('!')], unsignedRule = (string?)null };
 
-        string reason = "利用者の場所にあるアプリは許可できない（PC全体へのインストールが必要です）";
-        if (key.StartsWith('%'))
+        if (UserLocationReason(key) is { } reason)
             return new { key, name = app.Name, kind = "skip", path = (string?)null, pfn = (string?)null, unsignedRule = reason };
 
         string full;
         try { full = Path.GetFullPath(key); }
         catch { return new { key, name = app.Name, kind = "skip", path = (string?)null, pfn = (string?)null, unsignedRule = "実行ファイルの場所を読めない" }; }
-
-        string usersRoot = Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) ?? @"C:\Users";
-        if (IsUnder(full, usersRoot))
-            return new { key, name = app.Name, kind = "skip", path = (string?)null, pfn = (string?)null, unsignedRule = reason };
 
         // 署名がないときの扱い。ProgramData などの利用者が書ける場所は場所では許可しない（仕様への補足）
         string unsignedRule = "none";
@@ -230,7 +225,29 @@ internal static class AppLockerRestriction
             unsignedRule = "folder";
         else if (IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.Windows)))
             unsignedRule = "file";
-        return new { key, name = app.Name, kind = "file", path = full, pfn = (string?)null, unsignedRule };
+
+        // 補助部品：同じインストール先のプログラムも通す。一覧にあって許可していないアプリは例外で止める
+        // （2026-12-21利用者合意。許可したアプリの部品が止まっていたため）。
+        // 利用者がファイルを置けるフォルダーなら、まとめては通さない。
+        string? companionFolder = AppCatalog.CompanionFolder(full);
+        if (companionFolder != null && WindowsExceptions.IsUserWritable(companionFolder, userSid))
+            companionFolder = null;
+        if (companionFolder != null && unsignedRule == "folder")
+            unsignedRule = "file";
+        return new
+        {
+            key, name = app.Name, kind = "file", path = full, pfn = (string?)null, unsignedRule, companionFolder,
+            companionExceptions = companionFolder == null ? new List<string>() : AppCatalog.CompanionExceptions(companionFolder, apps)
+        };
+    }
+
+    /// <summary>利用者の場所（ユーザーのフォルダー）にあって許可できないときの理由。許可できる場所なら null。</summary>
+    public static string? UserLocationReason(string key)
+    {
+        string usersRoot = Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) ?? @"C:\Users";
+        return key.StartsWith('%') || IsUnder(key, usersRoot)
+            ? "利用者の場所にあるアプリは許可できない（PC全体へのインストールが必要です）"
+            : null;
     }
 
     private static bool IsUnder(string path, string? folder) =>

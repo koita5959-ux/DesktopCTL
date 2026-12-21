@@ -147,6 +147,36 @@ internal static class WindowsExceptions
         }
     }
 
+    /// <summary>
+    /// Windows の中のその実行ファイルを止めるか（設定状況の画面用）。固定中は実際に書いた例外の一覧で、
+    /// 一覧がなければ（解除中）決まった道具の一覧で判断する。
+    /// </summary>
+    public static bool Stops(string path, IReadOnlyCollection<string>? written)
+    {
+        string windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!IsSameOrUnder(path, windir))
+            return false;
+        string rulePath = ToRulePath(windir, path);
+        if (written != null && written.Count > 0)
+            return written.Any(e => e.EndsWith(@"\*", StringComparison.Ordinal)
+                ? rulePath.StartsWith(e[..^1], StringComparison.OrdinalIgnoreCase)
+                : rulePath.Equals(e, StringComparison.OrdinalIgnoreCase));
+        string normalized = rulePath.Replace(@"%WINDIR%\SysWOW64\", @"%WINDIR%\System32\", StringComparison.OrdinalIgnoreCase);
+        return Tools.Any(t => normalized.Equals(@"%WINDIR%\" + t, StringComparison.OrdinalIgnoreCase)) ||
+               KnownWritable.Any(k => normalized.StartsWith(@"%WINDIR%\" + k + @"\", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>そのフォルダーに利用者がファイルを置けるか（補助部品をまとめて通してよいかの確認用）。読めなければ置けるとみなす。</summary>
+    public static bool IsUserWritable(string dir, string userSid)
+    {
+        int unreadable = 0;
+        var principals = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "S-1-1-0", "S-1-5-11", "S-1-5-32-545", "S-1-5-4", userSid
+        };
+        return IsWritable(new DirectoryInfo(dir), principals, ref unreadable) || unreadable > 0;
+    }
+
     private static bool IsSameOrUnder(string path, string folder) =>
         path.Equals(folder, StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);

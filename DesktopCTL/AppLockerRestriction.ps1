@@ -10,7 +10,7 @@ docs/許可範囲リスト仕様_v0.1.md 6章・6-2 に従う。
 ・自分のルールには名前の先頭に「DesktopCTL:」をつけ、識別子（GUID）を結果に返す
 ・既存のルール（名前の目印がなく、前回の識別子にもないもの）には触れない
 
-入力（JSON）: action(apply/remove), mode(audit/enforce), userSid, windowsExceptions[], otherAccounts[{name,sid}], previousIds, rows[{key,name,kind,path,pfn,unsignedRule}],
+入力（JSON）: action(apply/remove), mode(audit/enforce), userSid, windowsExceptions[], otherAccounts[{name,sid}], previousIds, rows[{key,name,kind,path,pfn,unsignedRule,companionFolder,companionExceptions[]}],
               appIdServiceOriginalStart, workDir, resetService（インストーラーの初期化のときだけ true）
 出力（JSON）: 下の $out
 #>
@@ -140,6 +140,7 @@ try {
 
         # --- 3. 一覧の1行ごとのルール（起動アカウントの SID だけ） ---
         $packages = $null
+        $companions = @{}
         foreach ($row in @($in.rows)) {
             try {
                 if ($row.kind -eq 'skip') {
@@ -156,6 +157,14 @@ try {
                     $cond = "<FilePublisherCondition PublisherName=""$(Esc $pub.PublisherName)"" ProductName=""$(Esc $pub.ProductName)"" BinaryName=""*"">$anyVersion</FilePublisherCondition>"
                     $id = Add-Rule $appx 'FilePublisherRule' "$prefix $($row.name)" $sid $cond
                     $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Appx'; kind = 'publisher'; condition = "$($pub.PublisherName) / $($pub.ProductName)" }
+                    # 中身が普通のプログラムのストアアプリ（Snipping Tool・メモ帳など）は、実行ファイルとしても判定されうるため、
+                    # そのパッケージのフォルダーも通す（WindowsApps は利用者が書けない。版は問わない）
+                    if (-not $companions.ContainsKey($row.pfn)) {
+                        $companions[$row.pfn] = $true
+                        $path = '%PROGRAMFILES%\WindowsApps\' + $row.pfn.Substring(0, $row.pfn.LastIndexOf('_')) + '_*'
+                        $id = Add-Rule $exe 'FilePathRule' "$prefix $($row.name) の中身" $sid "<FilePathCondition Path=""$(Esc $path)"" />"
+                        $out.rules += [ordered]@{ appKey = $row.key; appName = "$($row.name) の中身"; ruleId = $id; ruleName = "$prefix $($row.name) の中身"; collection = 'Exe'; kind = 'path'; condition = $path }
+                    }
                     continue
                 }
 
@@ -174,6 +183,15 @@ try {
                     $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Exe'; kind = 'path'; condition = $path }
                 } else {
                     Skip $row '署名がなく、利用者が書ける場所にあるため許可できない'
+                }
+                # 補助部品：同じインストール先をまとめて通す（一覧にあって許可していないアプリは例外）。フォルダーごとに1本
+                if ($row.companionFolder -and -not $companions.ContainsKey($row.companionFolder)) {
+                    $companions[$row.companionFolder] = $true
+                    $path = $row.companionFolder + '\*'
+                    $denied = @($row.companionExceptions | Where-Object { $_ })
+                    $exceptions = ($denied | ForEach-Object { "<FilePathCondition Path=""$(Esc $_)"" />" }) -join ''
+                    $id = Add-Rule $exe 'FilePathRule' "$prefix $($row.name) の補助部品" $sid "<FilePathCondition Path=""$(Esc $path)"" />" $exceptions
+                    $out.rules += [ordered]@{ appKey = $row.key; appName = "$($row.name) の補助部品"; ruleId = $id; ruleName = "$prefix $($row.name) の補助部品"; collection = 'Exe'; kind = 'path'; condition = "$path 例外 $($denied.Count) 件" }
                 }
             } catch {
                 Skip $row "ルールを作れない: $($_.Exception.Message)"

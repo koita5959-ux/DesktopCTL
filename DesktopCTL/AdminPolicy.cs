@@ -32,6 +32,11 @@ internal sealed class AdminPolicy
     /// 固定で true・解除で false にする（切り替えの画面はなくした）。固定中だけ効く。
     /// </summary>
     public bool RestrictionEnforced { get; set; }
+    /// <summary>
+    /// 調査用の許可（2026-12-22利用者合意。テストの間だけ）。許可したのに場所と署名の理由で使えないアプリ（VSCodium など）と、
+    /// 調べるためのコマンドの画面・Git を通す。制限が大きく緩むため最初はオフで、固定を解除すると必ずオフに戻る。
+    /// </summary>
+    public bool InvestigationMode { get; set; }
     /// <summary>許可範囲を Windows の実行判定（AppLocker）へ書いた結果。保存のたびに補助役が書く。</summary>
     public RestrictionState? Restriction { get; set; }
     /// <summary>起動の固定で変えた自動サインインと起動するOSの、固定する前の値と結果（BootSignInFixer）。</summary>
@@ -82,6 +87,8 @@ internal sealed class AdminPolicy
         public string? UserSid { get; set; }
         /// <summary>書き込み後に読み戻し、識別子がそろっていたか。</summary>
         public bool Verified { get; set; }
+        /// <summary>Windows が実際に反映したことまで確かめたか（待たなかったときは null）。</summary>
+        public bool? Reflected { get; set; }
         public List<RuleRecord> Rules { get; set; } = new();
         /// <summary>管理者（Administrators）の全許可ルールの識別子。</summary>
         public List<string> AdminRuleIds { get; set; } = new();
@@ -124,9 +131,6 @@ internal sealed class AdminPolicy
         /// <summary>固定する前のポリシーの値（なければnull＝解除で消す）。</summary>
         public string? OriginalStartLayoutFile { get; set; }
         public int? OriginalLockedStartLayout { get; set; }
-        /// <summary>固定する前の検索ボックスとタスクビューのボタンの設定（なければnull＝解除で消す）。</summary>
-        public int? OriginalSearchboxTaskbarMode { get; set; }
-        public int? OriginalShowTaskViewButton { get; set; }
         /// <summary>固定する前のサインアウト・ロック・パスワードの変更を隠す設定（なければnull＝解除で消す）。</summary>
         public int? OriginalNoLogoff { get; set; }
         public int? OriginalDisableLockWorkstation { get; set; }
@@ -331,11 +335,15 @@ internal sealed class AdminPolicy
         EnsureProtectedDirectory();
         // 許可範囲を AppLocker へ揃える。前回の識別子は、受け取った内容ではなく保存済みのファイルから取る。
         var saved = Load();
+        if (!StartupFixed)
+            InvestigationMode = false;
+        // 固定中に調査用の許可だけを切り替えたときは、タスクバーに触れない。
+        bool onlyInvestigation = StartupFixed && saved?.StartupFixed == true && saved.InvestigationMode != InvestigationMode;
         Restriction = AppLockerRestriction.Reconcile(this, saved?.Restriction);
         // 自動サインインと起動するOSを揃える。固定する前の値は保存済みのファイルから引き継ぐ。
         BootSignIn = BootSignInFixer.Reconcile(this, saved?.BootSignIn);
         // タスクバーの並びを記録から作り直す（段階A）。admin の権限を整えた後に admin\taskbar へ書く。
-        TaskbarLayout = TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
+        TaskbarLayout = onlyInvestigation ? saved!.TaskbarLayout : TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
         // 利用者のアカウントの共有フォルダーと共有用のアカウントをそろえる。結果は保存済みのファイルから引き継ぐ。
         SharedFolder = SharedFolderFixer.Reconcile(this, saved?.SharedFolder);
         UpdatedAt = DateTime.Now;

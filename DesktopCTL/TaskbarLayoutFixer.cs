@@ -14,7 +14,8 @@ namespace DesktopCTL;
 ///   起動アカウントだけのポリシー（HKU\&lt;SID&gt;\Software\Policies\Microsoft\Windows\Explorer の
 ///   StartLayoutFile・LockedStartLayout）で当てる。起動アカウントがサインインしていなければ、
 ///   そのアカウントのレジストリ（NTUSER.DAT）を一時的に読み込んで書く。
-/// ・解除：書いた値を固定する前の値へ戻し（なければ消し）、admin\taskbar を絵だけ残して消す。ピン留めの並びは元へ戻さない（2026-12-18）。
+/// ・解除：権限の解放だけを行う（タスクバーを変えられなくする指定と、サインアウト等を隠す設定を外す）。
+///   タスクバーの見た目（並び・検索ボックス・タスクビュー・「元の画面に戻す」）には触れない（2026-12-22利用者決定）。
 /// 固定する前の値は policy.json（TaskbarLayout）に残す。
 /// </summary>
 internal static class TaskbarLayoutFixer
@@ -55,11 +56,9 @@ internal static class TaskbarLayoutFixer
             if (state.Applied && state.UserSid != null && (!apply || !string.Equals(state.UserSid, sid, StringComparison.OrdinalIgnoreCase)))
                 Remove(state);
 
+            // 固定していないときは、タスクバーにもその絵・ショートカットにも触れない。
             if (!apply)
-            {
-                DeleteFiles();
                 return state;
-            }
 
             var profile = RestoreStateStore.Load(AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName);
             if (profile == null || profile.Entries.Count == 0)
@@ -496,14 +495,6 @@ internal static class TaskbarLayoutFixer
             using (var search = root.CreateSubKey(SearchSubKey, writable: true))
             using (var advanced = root.CreateSubKey(AdvancedSubKey, writable: true))
             {
-                if (!state.Applied)
-                {
-                    state.OriginalSearchboxTaskbarMode = search?.GetValue("SearchboxTaskbarMode") as int?;
-                    state.OriginalShowTaskViewButton = advanced?.GetValue("ShowTaskViewButton") as int?;
-                    ExecutionLogger.Info(
-                        $"TaskbarLayout: 固定する前の値 SearchboxTaskbarMode={state.OriginalSearchboxTaskbarMode?.ToString() ?? "(なし)"} " +
-                        $"ShowTaskViewButton={state.OriginalShowTaskViewButton?.ToString() ?? "(なし)"}");
-                }
                 search?.SetValue("SearchboxTaskbarMode", 0, RegistryValueKind.DWord);
                 advanced?.SetValue("ShowTaskViewButton", 0, RegistryValueKind.DWord);
             }
@@ -564,10 +555,6 @@ internal static class TaskbarLayoutFixer
                 else
                     key.SetValue("LockedStartLayout", state.OriginalLockedStartLayout.Value, RegistryValueKind.DWord);
 
-                using (var search = root.OpenSubKey(SearchSubKey, writable: true))
-                    RestoreDword(search, "SearchboxTaskbarMode", state.OriginalSearchboxTaskbarMode);
-                using (var advanced = root.OpenSubKey(AdvancedSubKey, writable: true))
-                    RestoreDword(advanced, "ShowTaskViewButton", state.OriginalShowTaskViewButton);
                 using (var explorerPolicy = root.OpenSubKey(UserExplorerPolicySubKey, writable: true))
                     RestoreDword(explorerPolicy, "NoLogoff", state.OriginalNoLogoff);
                 using (var systemPolicy = root.OpenSubKey(UserSystemPolicySubKey, writable: true))
@@ -577,31 +564,22 @@ internal static class TaskbarLayoutFixer
                 }
                 ExecutionLogger.Info("TaskbarLayout: サインアウト・ロック・パスワードの変更を固定する前の設定に戻した");
 
-                // タスクバーのピン留めは元の並びへ戻さない（2026-12-18利用者合意。復元的な処理は一掃し、
-                // 元の状態で使うときはプロファイルの初期化を案内する）。固定で並べたものがそのまま残る。
+                // ピン留め・検索ボックス・タスクビューには触れない（2026-12-22利用者決定）。固定したときのまま残る。
             });
             // 以前の版が作った、固定する前のピン留めの控えが残っていれば消す（もう使わない）。
             if (System.IO.Directory.Exists(BackupDirectory))
                 System.IO.Directory.Delete(BackupDirectory, recursive: true);
-            if (profilePath != null)
-            {
-                string restoreLink = RestoreShortcutPath(profilePath);
-                if (File.Exists(restoreLink))
-                    File.Delete(restoreLink);
-            }
             ExecutionLogger.Info(
                 $"TaskbarLayout: 固定する前の値へ戻した account={state.Account} sid={sid} " +
                 $"StartLayoutFile={state.OriginalStartLayoutFile ?? "(消した)"} " +
                 $"LockedStartLayout={state.OriginalLockedStartLayout?.ToString() ?? "(消した)"}");
-            state.Messages.Add($"タスクバー：{state.Account} のタスクバーの固定を外しました（並びは固定したときのまま残ります）。");
+            state.Messages.Add($"タスクバー：{state.Account} のタスクバーを変えられるようにしました（見た目は固定したときのままです）。");
         }
         state.Applied = false;
         state.UserSid = null;
         state.Account = null;
         state.OriginalStartLayoutFile = null;
         state.OriginalLockedStartLayout = null;
-        state.OriginalSearchboxTaskbarMode = null;
-        state.OriginalShowTaskViewButton = null;
         state.OriginalNoLogoff = null;
         state.OriginalDisableLockWorkstation = null;
         state.OriginalDisableChangePassword = null;

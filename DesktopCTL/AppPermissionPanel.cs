@@ -483,7 +483,22 @@ internal sealed class AppPermissionPanel : UserControl
         if (await _savePolicy(policy))
         {
             ExecutionLogger.Info($"AppPermission: 保存 managed={policy.ManagedAccount} allowed={policy.Apps.Count(a => a.Allowed)}/{policy.Apps.Count}");
-            MessageBox.Show(FindForm(), ("保存しました。\n\n" + AppLockerRestriction.Describe(AdminPolicy.Load())).TrimEnd(), Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            // 許可しても固定中は使えないアプリは、この時点で理由を知らせる（2026-12-22利用者合意）。
+            var saved = AdminPolicy.Load();
+            var refused = policy.Apps.Where(a => a.Allowed)
+                .Select(a => (a.Name, Reason: AppLockerRestriction.CannotAllowReason(a.Key)))
+                .Where(x => x.Reason != null)
+                .ToList();
+            string text = "保存しました。\n\n" + AppLockerRestriction.Describe(saved);
+            if (refused.Count > 0 && saved?.StartupFixed != true)
+            {
+                ExecutionLogger.Info($"AppPermission: 許可しても使えない [{string.Join(", ", refused.Select(x => x.Name + "=" + x.Reason))}]");
+                text = text.TrimEnd() + "\n\n次のアプリは、許可しても固定中は使えません。\n" +
+                       string.Join("\n", refused.Select(x => $"・{x.Name}（{x.Reason}）")) +
+                       "\n\n署名がないためのものは、テストの間だけなら「起動の固定」の「調査用の許可」で使えます。";
+            }
+            MessageBox.Show(FindForm(), text.TrimEnd(), Program.DisplayName, MessageBoxButtons.OK,
+                refused.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
     }
 }

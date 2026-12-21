@@ -79,8 +79,11 @@ internal static class AppLockerRestriction
                 userSid = new NTAccount(Environment.MachineName, account!)
                     .Translate(typeof(SecurityIdentifier)).Value;
                 rows.Add(SelfRow());
-                rows.AddRange(policy.Apps.Where(a => a.Allowed).Select(a => BuildRow(a, policy.Apps, userSid)));
-                windowsExceptions = WindowsExceptions.Build(userSid);
+                rows.AddRange(policy.Apps.Where(a => a.Allowed).Select(a => BuildRow(a, policy.Apps, userSid, policy.InvestigationMode)));
+                if (policy.InvestigationMode && GitRow() is { } git)
+                    rows.Add(git);
+                ExecutionLogger.Info($"AppLocker: 調査用の許可={(policy.InvestigationMode ? "オン" : "オフ")}");
+                windowsExceptions = WindowsExceptions.Build(userSid, policy.InvestigationMode);
                 foreach (var name in AccountRole.ListOtherStandardAccounts(account!))
                 {
                     try
@@ -109,6 +112,8 @@ internal static class AppLockerRestriction
                     : previous.AdminRuleIds.Concat(previous.Rules.Select(r => r.RuleId)).ToList(),
                 rows,
                 appIdServiceOriginalStart = previous?.AppIdServiceOriginalStart,
+                // 解除は、Windows が実際に反映するまで待つ。固定はエクスプローラーを止めた画面で待たせるため短くする。
+                reflectTimeoutSec = action == "remove" ? 150 : 20,
                 workDir = WorkDirectory
             };
 
@@ -120,6 +125,7 @@ internal static class AppLockerRestriction
             result.Warnings.AddRange(output.Warnings);
             result.Collections = output.Collections;
             result.Verified = output.Verified;
+            result.Reflected = output.Reflected;
             result.AppIdServiceOriginalStart = output.AppIdServiceOriginalStart;
             result.AppIdServiceStartNow = output.AppIdServiceStartNow;
 
@@ -154,7 +160,12 @@ internal static class AppLockerRestriction
                 result.Message = notApplyReason + " DesktopCTL が書いたルールを取り除きました（" +
                                  $"{output.RemovedIds.Count} 本）。";
             }
+            if (output.Reflected == false)
+                result.Warnings.Add(action == "apply"
+                    ? "Windows がまだ制限を反映していません。PCの起動から2〜3分たつと効きます。"
+                    : "Windows がまだ制限の解除を反映していません。PCを再起動し、2〜3分待ってから使ってください。");
             Log(action, result, output.RemovedIds);
+            ExecutionLogger.Info($"AppLocker: Windows の反映 reflected={output.Reflected?.ToString() ?? "(待たない)"} ms={output.ReflectMs}");
         }
         catch (Exception ex)
         {
@@ -177,7 +188,16 @@ internal static class AppLockerRestriction
         var r = policy?.Restriction;
         if (r == null || r.Status != StatusApplied)
             return "制限なし";
-        return r.Mode == ModeEnforce ? "制限中" : "記録だけ";
+        return r.Mode != ModeEnforce ? "記録だけ"
+            : policy!.InvestigationMode ? "制限中（調査用の許可がオンのため、緩めています）" : "制限中";
+    }
+
+    /// <summary>解除のあと、Windows の制限が外れたことまで確かめられたか（固定したことがなければ true）。</summary>
+    public static bool IsReleased(AdminPolicy? policy)
+    {
+        var r = policy?.Restriction;
+        return r == null || r.Status == StatusNotApplied ||
+               (r.Status == StatusRemoved && r.Verified && r.Reflected != false);
     }
 
     /// <summary>画面に出す一言。</summary>
@@ -191,6 +211,9 @@ internal static class AppLockerRestriction
             sb.Append("\n※読み戻しで一致しない点がありました。ログを確認してください。");
         foreach (var w in r.Warnings)
             sb.Append("\n・").Append(w);
+        if (r.Status == StatusApplied)
+            foreach (var s in r.Skipped)
+                sb.Append($"\n・使えません：{s.Name}（{s.Reason}）");
         return sb.ToString();
     }
 
@@ -203,8 +226,50 @@ internal static class AppLockerRestriction
         return new { key = path, name = "DesktopCTL 本体", kind = "file", path, pfn = (string?)null, unsignedRule = "file" };
     }
 
+    /// <summary>調査用の許可で通す Git（コマンドの部品が多いため、インストール先をまとめて通す）。なければ null。</summary>
+    private static object? GitRow()
+    {
+        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Git");
+        string path = Path.Combine(folder, "cmd", "git.exe");
+        return !File.Exists(path) ? null : new
+        {
+            key = path, name = "Git（調査用の許可）", kind = "file", path, pfn = (string?)null, unsignedRule = "file",
+            companionFolder = folder, companionExceptions = new List<string>()
+        };
+    }
+
+    /// <summary>
+    /// 許可範囲で許可しても、固定中は使えない理由。使えるなら null。保存の時点で管理者に知らせるためのもので、
+    /// 実際のルールは固定のときに台本が決める。
+    /// </summary>
+    public static string? CannotAllowReason(string key)
+    {
+        if (!key.Contains('\\'))
+            return null;
+        if (UserLocationReason(key) is { } reason)
+            return reason;
+        if (IsUnder(key, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
+            IsUnder(key, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)) ||
+            IsUnder(key, Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ||
+            !File.Exists(key))
+            return null;
+        try
+        {
+            // 署名欄の有無で見る（CreateFromSignedFile は、VSCodium のように中に認証局の証明書を抱えたアプリを署名ありと取り違える）
+            using var stream = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var image = new System.Reflection.PortableExecutable.PEReader(stream);
+            return image.PEHeaders.PEHeader is { CertificateTableDirectory.Size: 0 }
+                ? "署名がなく、利用者が書ける場所にあるため許可できない"
+                : null;
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>一覧の1行を、ルールの作り方へ置き換える（5章。場所で決める）。</summary>
-    private static object BuildRow(AdminPolicy.AllowedApp app, List<AdminPolicy.AllowedApp> apps, string userSid)
+    private static object BuildRow(AdminPolicy.AllowedApp app, List<AdminPolicy.AllowedApp> apps, string userSid, bool investigation)
     {
         string key = app.Key;
         // ストアアプリ（AppUserModelId = パッケージファミリー名!アプリID）
@@ -225,6 +290,9 @@ internal static class AppLockerRestriction
             unsignedRule = "folder";
         else if (IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.Windows)))
             unsignedRule = "file";
+        else if (investigation)
+            // 調査用の許可：管理者が許可したアプリに限り、置き場所のフォルダーごと通す（ドライブの直下なら、そのファイルだけ）。
+            unsignedRule = Path.GetDirectoryName(Path.GetDirectoryName(full)) != null ? "folder" : "file";
 
         // 補助部品：同じインストール先のプログラムも通す。一覧にあって許可していないアプリは例外で止める
         // （2026-12-21利用者合意。許可したアプリの部品が止まっていたため）。
@@ -308,6 +376,9 @@ internal static class AppLockerRestriction
         public string? AppIdServiceOriginalStart { get; set; }
         public string? AppIdServiceStartNow { get; set; }
         public bool Verified { get; set; }
+        /// <summary>Windows が実際に反映したか（待たなかったときは null）。</summary>
+        public bool? Reflected { get; set; }
+        public int ReflectMs { get; set; }
     }
 
     private static ScriptOutput RunScript(string inputJson)
@@ -343,10 +414,10 @@ internal static class AppLockerRestriction
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("PowerShell を起動できない");
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(180000))
+        if (!process.WaitForExit(300000))
         {
             try { process.Kill(); } catch { }
-            throw new TimeoutException("AppLocker の書き込みが3分以内に終わらなかった");
+            throw new TimeoutException("AppLocker の書き込みが5分以内に終わらなかった");
         }
         if (!string.IsNullOrWhiteSpace(stderr.Result))
             ExecutionLogger.Warn($"AppLocker: 台本のエラー出力 {stderr.Result.Trim()}");

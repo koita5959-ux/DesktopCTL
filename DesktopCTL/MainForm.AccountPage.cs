@@ -72,7 +72,7 @@ public partial class MainForm
             if (MessageBox.Show(this,
                     $"{fixedAccount} の起動の固定を解除します。\n\n" +
                     "自動サインイン・起動するOS・ユーザーの切り替え・サインアウト等の非表示・タスクバーの固定・Windows の制限を外します" +
-                    "（タスクバーの並びは固定したときのまま残ります）。\n\n続けますか？",
+                    "（タスクバーの見た目は固定したときのまま残ります）。\n\n続けますか？",
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
             await SetStartupFixedAsync(false, SetBusy);

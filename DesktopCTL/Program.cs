@@ -12,6 +12,53 @@ static class Program
         return version == null ? "DesktopCTL" : $"DesktopCTL v{version.Major}.{version.Minor:D2}.{version.Build:D2}";
     }
 
+    private const string WindowInstanceName = "DesktopCTL_SingleInstance";
+    // 画面の再現（PC起動時・「元の画面に戻す」）を実行している間だけある名前。
+    private const string RestoreInstanceName = "DesktopCTL_Restore";
+    // 開いている画面が、記録・固定・解除・再起動の処理をしている間だけある名前。
+    internal const string BusyName = "DesktopCTL_Busy";
+
+    /// <summary>画面の再現を実行中か（どちらの入口からでも）。</summary>
+    internal static bool IsRestoreRunning()
+    {
+        if (!Mutex.TryOpenExisting(RestoreInstanceName, out var running))
+            return false;
+        running.Dispose();
+        return true;
+    }
+
+    internal static void ShowRestoreRunning(IWin32Window? owner = null) =>
+        MessageBox.Show(owner, "画面の再現を実行中です。\n終わってから、もう一度開いてください。",
+            DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+    /// <summary>
+    /// タスクバーの「元の画面に戻す」。画面を開いているか、固定しているかに関係なく単独で動く
+    /// （2026-12-22利用者指示。以前は、画面を開いていると再現せずにその画面を前に出すだけだった）。
+    /// 止めるのは、別の再現の途中と、開いている画面が処理をしている途中だけ。
+    /// </summary>
+    private static void RunRestore()
+    {
+        ApplicationConfiguration.Initialize();
+        using var restoring = new Mutex(true, RestoreInstanceName, out bool isNew);
+        if (!isNew)
+        {
+            ExecutionLogger.Info("Main: 別の再現を実行中 → 知らせて終了");
+            ShowRestoreRunning();
+            return;
+        }
+        if (EventWaitHandle.TryOpenExisting(BusyName, out var busy))
+        {
+            busy.Dispose();
+            ExecutionLogger.Info("Main: 開いている画面が処理中 → 知らせて終了");
+            MessageBox.Show("DesktopCTL の処理（記録・固定・解除・再起動）を実行中です。\n終わってから、もう一度押してください。",
+                DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.Run(new MainForm());
+        ExecutionLogger.Info("=== Main終了 ===");
+    }
+
     [STAThread]
     static void Main()
     {
@@ -99,12 +146,31 @@ static class Program
         AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
             ExecutionLogger.Error($"非UIスレッド未捕捉例外(IsTerminating={e.IsTerminating})", e.ExceptionObject as Exception);
 
-        using var mutex = new Mutex(true, "DesktopCTL_SingleInstance", out bool isNew);
+        bool startup = args.Any(a => a.Equals(StartupRegistration.StartupArgument, StringComparison.OrdinalIgnoreCase));
+        if (!startup && args.Any(a => a.Equals(StartupRegistration.RestoreArgument, StringComparison.OrdinalIgnoreCase)))
+        {
+            RunRestore();
+            return;
+        }
+
+        using var mutex = new Mutex(true, WindowInstanceName, out bool isNew);
         if (!isNew)
         {
             ExecutionLogger.Info("Main: 多重起動検知（既に起動済み） → 開いている画面を前に出して終了");
             ApplicationConfiguration.Initialize();
             ShowExistingInstance();
+            return;
+        }
+
+        // PC起動時の再現は、再現中の印も持つ。ふつうに画面を開くときは、再現の途中なら開かない
+        // （途中の画面を記録したり、閉じたりしないように）。
+        using var restoring = startup ? new Mutex(true, RestoreInstanceName, out isNew) : null;
+        if (startup ? !isNew : IsRestoreRunning())
+        {
+            ExecutionLogger.Info($"Main: 画面の再現を実行中 → 終了 startup={startup}");
+            ApplicationConfiguration.Initialize();
+            if (!startup)
+                ShowRestoreRunning();
             return;
         }
 
@@ -151,8 +217,6 @@ static class Program
             }
         }
 
-        MessageBox.Show(
-            "画面の再現を実行中です。\n終わってから、もう一度開いてください。",
-            DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        ShowRestoreRunning();
     }
 }

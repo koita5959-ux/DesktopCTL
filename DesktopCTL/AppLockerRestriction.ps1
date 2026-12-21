@@ -11,7 +11,8 @@ docs/許可範囲リスト仕様_v0.1.md 6章・6-2 に従う。
 ・既存のルール（名前の目印がなく、前回の識別子にもないもの）には触れない
 
 入力（JSON）: action(apply/remove), mode(audit/enforce), userSid, windowsExceptions[], otherAccounts[{name,sid}], previousIds, rows[{key,name,kind,path,pfn,unsignedRule,companionFolder,companionExceptions[]}],
-              appIdServiceOriginalStart, workDir, resetService（インストーラーの初期化のときだけ true）
+              appIdServiceOriginalStart, workDir, resetService（インストーラーの初期化のときだけ true）,
+              reflectTimeoutSec（Windows の反映を待つ秒数。0 なら待たない）
 出力（JSON）: 下の $out
 #>
 param(
@@ -37,6 +38,8 @@ $out = [ordered]@{
     appIdServiceOriginalStart = $in.appIdServiceOriginalStart
     appIdServiceStartNow     = ''
     verified                 = $false
+    reflected                = $null
+    reflectMs                = 0
 }
 
 function Esc([string]$s) { [System.Security.SecurityElement]::Escape($s) }
@@ -212,6 +215,7 @@ try {
     # --- 5. 書き込み、読み戻して確かめる ---
     $policyPath = Join-Path $in.workDir 'applocker-policy.xml'
     $doc.Save($policyPath)
+    $writtenAt = Get-Date
     Set-AppLockerPolicy -XmlPolicy $policyPath
     [xml]$check = Get-AppLockerPolicy -Local -Xml
     $present = @($check.SelectNodes('//*[@Id]') | ForEach-Object { $_.GetAttribute('Id') })
@@ -254,6 +258,33 @@ try {
     }
     $svc = Get-Service -Name AppIDSvc
     $out.appIdServiceStartNow = "$($svc.StartType) / $($svc.Status)"
+
+    # --- 7. Windows が実際に反映するまで待つ ---
+    # 書き込みと読み戻しが済んでも、Windows が読み直すまでは前のルールで止まり続ける。ふだんは一瞬だが、
+    # PCの起動から2分あまりの間は、起動後の最初の読み直しまで待たされた（2026-12-22 実機：解除から24秒、
+    # 標準_A の設定とコマンドが止まった）。すぐ反映されなければ、Windows 自身の読み直しの作業を促す。
+    $timeout = [int]$in.reflectTimeoutSec
+    $changed = ($in.action -eq 'apply') -or ($out.removedIds.Count -gt 0)
+    if ($timeout -gt 0 -and $changed) {
+        $logName = 'Microsoft-Windows-AppLocker/EXE and DLL'
+        $compiled = Join-Path $env:windir 'System32\AppLocker\Exe.AppLocker'
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $nudgeAt = 3
+        $out.reflected = $false
+        while ($true) {
+            $file = Get-Item -LiteralPath $compiled -Force -ErrorAction SilentlyContinue
+            $applied = Get-WinEvent -FilterHashtable @{ LogName = $logName; Id = 8001; StartTime = $writtenAt } -MaxEvents 1 -ErrorAction SilentlyContinue
+            if ($applied -and $file -and $file.LastWriteTime -ge $writtenAt) { $out.reflected = $true; break }
+            if ($watch.Elapsed.TotalSeconds -ge $timeout) { break }
+            if ($watch.Elapsed.TotalSeconds -ge $nudgeAt) {
+                try { Start-ScheduledTask -TaskPath '\Microsoft\Windows\AppID\' -TaskName 'PolicyConverter' }
+                catch { $out.warnings += "Windows に反映を促せない: $($_.Exception.Message)"; $nudgeAt = [double]::MaxValue; continue }
+                $nudgeAt += 30
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        $out.reflectMs = [int]$watch.ElapsedMilliseconds
+    }
 } catch {
     $out.status = 'failed'
     $out.message = $_.Exception.Message

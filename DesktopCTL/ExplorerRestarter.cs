@@ -28,6 +28,20 @@ internal static class ExplorerRestarter
         }
     }
 
+    /// <summary>
+    /// 解除のとき、権限の解放が済んでから起動しなおす。サインアウトやタスクバーの変更を止めていた設定を、
+    /// エクスプローラーに読み直させるため。並びには触れない。待つ間も画面を使えるよう、終わらせるのは保存の後にする。
+    /// </summary>
+    public static Task RestartAsync()
+    {
+        int session = Process.GetCurrentProcess().SessionId;
+        return Task.Run(() =>
+        {
+            Exit(session);
+            Start(session);
+        });
+    }
+
     private static void Exit(int session)
     {
         try

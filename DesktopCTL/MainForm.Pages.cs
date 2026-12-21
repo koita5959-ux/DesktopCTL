@@ -110,6 +110,7 @@ public partial class MainForm
             _lblAccount.Text = $"利用者のアカウント（{account}）　閲覧のみ";
         }
 
+        ShowInvestigationMark();
         _btnUnlock.Visible = !CanManage;
         _nav.Visible = CanManage;
         _nav.Items.Clear();
@@ -121,6 +122,16 @@ public partial class MainForm
         else
             ShowPage(0);
         ExecutionLogger.Info($"MainForm: 画面を表示 account={account} adminAccount={_isAdminAccount} unlocked={_adminUnlocked}");
+    }
+
+    /// <summary>調査用の許可がオンの間、画面の上部に目立つ色で出す（どのアカウントで開いても出る）。</summary>
+    private void ShowInvestigationMark()
+    {
+        const string mark = "　【調査用の許可：オン】";
+        var policy = AdminPolicy.Load();
+        bool on = policy?.StartupFixed == true && policy.InvestigationMode;
+        _lblAccount.Text = _lblAccount.Text.Replace(mark, string.Empty) + (on ? mark : string.Empty);
+        _lblAccount.BackColor = on ? Color.FromArgb(0xB0, 0x40, 0x00) : HeaderColor;
     }
 
     private void ShowPage(int index)
@@ -392,7 +403,7 @@ public partial class MainForm
             "ユーザーの切り替え：" + (policy?.BootSignIn?.UserSwitchApplied == true ? "隠している" : "Windowsの標準"),
             "タスクバー：" + (policy?.TaskbarLayout?.Applied == true
                 ? $"{policy.TaskbarLayout.Account} は記録したアプリと DesktopCTL・「{TaskbarLayoutFixer.RestoreShortcutName}」だけ（{policy.TaskbarLayout.Pins.Count} 個）"
-                : "Windowsの標準"),
+                : "固定なし（見た目は変えていません）"),
             "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy),
             "共有フォルダー：" + (policy?.SharedFolder?.Folders.FirstOrDefault(f => f.Ready &&
                     string.Equals(f.Account, isFixed ? policy.ManagedAccount : currentAccount, StringComparison.OrdinalIgnoreCase)) is { } shared
@@ -406,7 +417,7 @@ public partial class MainForm
                           "許可範囲はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
                           "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
                           "解除するときは、タスクバーの DesktopCTL を開き「管理者指定起動」から解除してください。" +
-                          "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更とタスクバーの固定を外し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のまま、高速スタートアップはオフのまま、タスクバーの並びは固定したときのままです）。" +
+                          "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更とタスクバーの固定を外し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のまま、高速スタートアップはオフのまま、タスクバーの見た目は固定したときのままです）。" +
                           "元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」から行えます）。" +
                           "また、固定すると C ドライブ直下に「{アカウント名}_共有」のフォルダーを作って共有し、同じネットワークの範囲から共有用のアカウント（はじめは PC／0000）でつなげるようにします" +
                           "（中の「設定（閲覧用）」には、管理者の設定と画面の記録の写しを置きます。解除しても共有は残ります）。"));
@@ -417,6 +428,21 @@ public partial class MainForm
         lblBusy.ForeColor = Color.FromArgb(0xC0, 0x40, 0x00);
         lblBusy.Visible = false;
         Action<string?> setBusy = _ => { };
+
+        // 調査用の許可。固定する前は固定と一緒に当て、固定中は押したときに切り替える。
+        var chkInvestigate = new CheckBox
+        {
+            Text = "調査用の許可（テストの間だけ使います。制限が緩みます）",
+            AutoSize = true,
+            Checked = isFixed && policy!.InvestigationMode,
+            AutoCheck = !isFixed,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        chkInvestigate.Click += async (s, e) =>
+        {
+            if (isFixed)
+                await SetInvestigationAsync(!policy!.InvestigationMode, setBusy);
+        };
 
         var btnFix = PageButton("固定する", 150);
         btnFix.Enabled = !isFixed;
@@ -457,21 +483,28 @@ public partial class MainForm
             if (MessageBox.Show(this,
                     "固定すると、起動アカウントでは記録したアプリとWindowsの中だけが動き、" +
                     "それ以外のアプリと、コマンドプロンプト・設定・タスクマネージャーなどは止まります。\n\n" +
-                    "解除するときは、タスクバーの DesktopCTL を開き、「管理者指定起動」から解除してください。\n\n続けますか？",
+                    "解除するときは、タスクバーの DesktopCTL を開き、「管理者指定起動」から解除してください。\n\n" +
+                    (chkInvestigate.Checked ? InvestigationWarning + "\n\n" : string.Empty) + "続けますか？",
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
                 != DialogResult.Yes)
                 return;
-            await SetStartupFixedAsync(true, setBusy);
+            await SetStartupFixedAsync(true, setBusy, chkInvestigate.Checked);
         };
         var btnRelease = PageButton("解除する", 150);
         btnRelease.Enabled = isFixed;
         btnRelease.Click += async (s, e) => await SetStartupFixedAsync(false, setBusy);
-        AddRow(page, ButtonRow(btnFix, btnRelease));
+        // 固定の仕上がりを、開いているアプリを丁寧に閉じてから再起動して確かめる（MainForm.Restart.cs）。
+        var btnRestart = PageButton("再起動(確認)", 150);
+        btnRestart.Click += async (s, e) => await RestartWithConfirmationAsync(setBusy);
+        AddRow(page, chkInvestigate);
+        AddRow(page, ButtonRow(btnFix, btnRestart, btnRelease));
         AddRow(page, lblBusy);
         setBusy = message =>
         {
             bool busy = message != null;
             btnFix.Enabled = !busy && !isFixed;
+            btnRestart.Enabled = !busy;
+            chkInvestigate.Enabled = !busy;
             btnRelease.Enabled = !busy && isFixed;
             _nav.Enabled = !busy;
             UseWaitCursor = busy;
@@ -482,27 +515,69 @@ public partial class MainForm
         return page;
     }
 
-    private async Task SetStartupFixedAsync(bool startupFixed, Action<string?> setBusy)
+    private const string InvestigationWarning =
+        "※調査用の許可をオンにすると、起動アカウントの制限が大きく緩みます（許可したアプリの置き場所にあるプログラムと、コマンドの画面・Git がすべて動きます）。" +
+        "テストの間だけ使ってください。固定を解除するとオフに戻ります。";
+
+    /// <summary>固定中に、調査用の許可だけを切り替える。タスクバーには触れない（AdminPolicy.Save）。</summary>
+    private async Task SetInvestigationAsync(bool on, Action<string?> setBusy)
     {
-        setBusy(startupFixed
-            ? "固定しています。しばらくお待ちください（1分ほどかかることがあります。画面が一瞬ちらつきます）。"
-            : "解除しています。しばらくお待ちください（画面が一瞬ちらつきます）。");
-        string? result;
+        if (_isBusy || StopWhileRestoring()) return;
+        if (MessageBox.Show(this,
+                on ? "調査用の許可をオンにします。\n\n" + InvestigationWarning + "\n\n続けますか？"
+                   : "調査用の許可をオフにし、いつもの制限に戻します。\n\n続けますか？",
+                Program.DisplayName, MessageBoxButtons.YesNo, on ? MessageBoxIcon.Warning : MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        var policy = AdminPolicy.Load();
+        if (policy?.StartupFixed != true)
+            return;
+        _isBusy = true;
+        setBusy("調査用の許可を切り替えています。しばらくお待ちください。");
+        bool ok;
         try
         {
-            result = await SetStartupFixedCoreAsync(startupFixed);
+            policy.InvestigationMode = on;
+            ok = await SavePolicyCoreAsync(policy, "調査用の許可");
         }
         finally
         {
+            _isBusy = false;
             setBusy(null);
         }
+        ExecutionLogger.Info($"MainForm: 調査用の許可 on={on} saved={ok}");
+        ShowInvestigationMark();
+        if (ok)
+            MessageBox.Show(this, $"調査用の許可を{(on ? "オン" : "オフ")}にしました。\n\n" + AppLockerRestriction.Describe(AdminPolicy.Load()),
+                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        RefreshPage();
+    }
+
+    private async Task SetStartupFixedAsync(bool startupFixed, Action<string?> setBusy, bool investigation = false)
+    {
+        if (_isBusy || StopWhileRestoring()) return;
+        _isBusy = true;
+        setBusy(startupFixed
+            ? "固定しています。しばらくお待ちください（1分ほどかかることがあります。画面が一瞬ちらつきます）。"
+            : "解除しています。Windowsの制限が外れるまでお待ちください（PCを起動した直後は2分ほどかかることがあります。画面が一瞬ちらつきます）。");
+        string? result;
+        try
+        {
+            result = await SetStartupFixedCoreAsync(startupFixed, investigation);
+        }
+        finally
+        {
+            _isBusy = false;
+            setBusy(null);
+        }
+        ShowInvestigationMark();
         if (result != null)
             MessageBox.Show(this, result, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
         RefreshPage();
     }
 
     /// <summary>保存できたら結果のお知らせの文を、できなければ null を返す。</summary>
-    private async Task<string?> SetStartupFixedCoreAsync(bool startupFixed)
+    private async Task<string?> SetStartupFixedCoreAsync(bool startupFixed, bool investigation)
     {
         var current = AdminPolicy.Load() ?? new AdminPolicy();
         if (startupFixed)
@@ -510,17 +585,22 @@ public partial class MainForm
         current.StartupFixed = startupFixed;
         // Windowsの制限は固定と一緒に実際に止め、解除で取り除く（2026-12-17利用者合意）。
         current.RestrictionEnforced = startupFixed;
+        current.InvestigationMode = startupFixed && investigation;
         current.PasswordClearApprovedFor = startupFixed ? current.ManagedAccount : null;
         if (await SavePolicyAsync(current, startupFixed ? "起動の固定" : "起動の固定の解除"))
         {
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
             var saved = AdminPolicy.Load();
-            string text = ((startupFixed ? "固定しました。" : "解除しました。") + "\n\n" +
+            // Windows の制限が外れたことまで確かめられたときだけ「解除しました」と出す（2026-12-22）。
+            string head = startupFixed ? "固定しました。"
+                : AppLockerRestriction.IsReleased(saved) ? "解除しました。"
+                : "解除しきれていません。Windowsの制限がまだ残っています。";
+            string text = (head + "\n\n" +
                 BootSignInFixer.Describe(saved) + "\n\n" + TaskbarLayoutFixer.Describe(saved) + "\n\n" +
                 AppLockerRestriction.Describe(saved) + "\n\n" + SharedFolderFixer.Describe(saved)).TrimEnd();
-            // 解除では、タスクバーなどを元の並びへ戻さない。元の状態で使うときはプロファイルの初期化を案内する（2026-12-18利用者合意）。
+            // 解除では、タスクバーの見た目に触れない。元の状態で使うときはプロファイルの初期化を案内する（2026-12-18利用者合意）。
             if (!startupFixed)
-                text += "\n\nタスクバーなどの並びは、固定したときのまま残っています。" +
+                text += "\n\nタスクバーの見た目は、固定したときのまま残っています。" +
                         "このアカウントを元の状態で使うときは、プロファイルの初期化をおすすめします。" +
                         "プロファイルの初期化は、管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」の画面から行ってください（インストーラーからも行えます）。";
             return text;

@@ -19,7 +19,33 @@ public partial class MainForm : Form
 {
     private bool _startupRestoreScheduled;
     // 記録・復元を実行中。画面からの二重実行を防ぐ。
-    private bool _isBusy;
+    // 実行中は、別に動く「元の画面に戻す」からも分かるよう名前を出しておく（アプリが終われば自動で消える）。
+    private EventWaitHandle? _busyMark;
+    private bool _isBusy
+    {
+        get => _busyMark != null;
+        set
+        {
+            if (value)
+            {
+                _busyMark ??= new EventWaitHandle(false, EventResetMode.ManualReset, Program.BusyName);
+                return;
+            }
+            _busyMark?.Dispose();
+            _busyMark = null;
+        }
+    }
+
+    /// <summary>「元の画面に戻す」が動いている途中なら、知らせて true を返す（記録・固定・再起動を始めない）。</summary>
+    private bool StopWhileRestoring()
+    {
+        if (!Program.IsRestoreRunning())
+            return false;
+        ExecutionLogger.Info("MainForm: 画面の再現を実行中のため始めない");
+        MessageBox.Show(this, "画面の再現を実行中です。\n終わってから、もう一度行ってください。",
+            Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        return true;
+    }
     // PC起動時の自動起動（画面を出さずに再現だけ行う）。
     private readonly bool _startupMode;
     // タスクバーの「元の画面に戻す」（画面を出さずに再現だけ行う。段階A）。
@@ -149,12 +175,23 @@ public partial class MainForm : Form
     /// </summary>
     private async Task<bool> SavePolicyAsync(AdminPolicy policy, string purpose)
     {
-        // 起動アカウント自身の画面で、固定・固定中の保存・解除をするときは、エクスプローラーを終わらせてから保存し、
+        // 起動アカウント自身の画面で、固定・固定中の保存をするときは、エクスプローラーを終わらせてから保存し、
         // 起動しなおしてタスクバーをその場で作り直す（docs/回答_段階Aの報告へ_v1.md 2章）。
+        // 解除では、保存（権限の解放）が済んでから起動しなおす。タスクバーは作り直さない（2026-12-22利用者決定）。
         bool wasFixed = AdminPolicy.Load()?.StartupFixed == true;
         bool restartExplorer = !AccountRole.IsElevated() &&
                                (policy.StartupFixed || wasFixed) &&
                                string.Equals(policy.ManagedAccount, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
+        if (restartExplorer && !policy.StartupFixed)
+        {
+            bool released = await SavePolicyCoreAsync(policy, purpose);
+            if (released)
+            {
+                ExecutionLogger.Info($"{purpose}: 権限の解放が済んだため、エクスプローラーを起動しなおす");
+                await ExplorerRestarter.RestartAsync();
+            }
+            return released;
+        }
         if (restartExplorer)
         {
             ExecutionLogger.Info($"{purpose}: エクスプローラーを終わらせて保存し、起動しなおす");
@@ -246,7 +283,10 @@ public partial class MainForm : Form
         var profile = RestoreStateStore.Load(AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName);
         if (profile == null || profile.Entries.Count == 0)
         {
-            ExecutionLogger.Info("RestoreOnDemand: 記録なし → 何もしない");
+            ExecutionLogger.Info("RestoreOnDemand: 記録なし → 知らせて終わる");
+            ActivateSelfForUserAction("no record");
+            MessageBox.Show("記録した画面がないため、元の画面に戻せません。\n先に、DesktopCTL の「管理者指定起動」から画面を記録してください。",
+                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -310,7 +350,7 @@ public partial class MainForm : Form
     /// </summary>
     private async Task RecordScreenAsync()
     {
-        if (_isBusy) return;
+        if (_isBusy || StopWhileRestoring()) return;
         _isBusy = true;
         try
         {

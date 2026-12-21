@@ -30,6 +30,13 @@ internal static class WindowsExceptions
         @"System32\mshta.exe",
     };
 
+    /// <summary>調査用の許可のときだけ通すもの（コマンドの画面）。</summary>
+    private static readonly string[] InvestigationTools =
+    {
+        @"System32\cmd.exe",
+        @"System32\WindowsPowerShell\v1.0\powershell.exe",
+    };
+
     /// <summary>指示書に挙がった、利用者が書ける場所の例。あれば、アクセス権の結果に関係なく止める。</summary>
     private static readonly string[] KnownWritable =
     {
@@ -43,13 +50,15 @@ internal static class WindowsExceptions
               FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership) |
         0x40000000 /* GENERIC_WRITE */ | 0x10000000 /* GENERIC_ALL */;
 
-    public static List<string> Build(string userSid)
+    public static List<string> Build(string userSid, bool investigation = false)
     {
         string windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         var result = new List<string>();
 
         foreach (var tool in Tools)
         {
+            if (investigation && InvestigationTools.Contains(tool))
+                continue;
             result.Add(ToRulePath(windir, Path.Combine(windir, tool)));
             if (tool.StartsWith(@"System32\", StringComparison.OrdinalIgnoreCase))
             {

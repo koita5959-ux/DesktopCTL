@@ -1522,7 +1522,11 @@ namespace DesktopCTL
                         ProcessPath = AppPaths.NormalizeUserPath(processPath),
                         ProcessName = process.ProcessName,
                         LaunchKind = isWindowsApp ? LaunchKinds.WindowsApp : LaunchKinds.Executable,
-                        AppUserModelId = isWindowsApp ? appUserModelId : null,
+                        // 新しいメモ帳は実行ファイル起動のまま、開き直すための識別名だけを残す
+                        // （WindowsApplicationSupport.IsPackagedNotepad）。
+                        AppUserModelId = isWindowsApp || WindowsApplicationSupport.IsPackagedNotepadId(appUserModelId)
+                            ? appUserModelId
+                            : null,
                         PackageFamilyName = isWindowsApp
                             ? WindowsApplicationSupport.GetPackageFamilyName(appUserModelId)
                             : null,

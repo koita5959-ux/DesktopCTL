@@ -14,13 +14,16 @@ namespace DesktopCTL;
 ///   起動アカウントだけのポリシー（HKU\&lt;SID&gt;\Software\Policies\Microsoft\Windows\Explorer の
 ///   StartLayoutFile・LockedStartLayout）で当てる。起動アカウントがサインインしていなければ、
 ///   そのアカウントのレジストリ（NTUSER.DAT）を一時的に読み込んで書く。
-/// ・解除：書いた値を固定する前の値へ戻し（なければ消し）、admin\taskbar を消す。ピン留めの並びは元へ戻さない（2026-12-18）。
+/// ・解除：書いた値を固定する前の値へ戻し（なければ消し）、admin\taskbar を絵だけ残して消す。ピン留めの並びは元へ戻さない（2026-12-18）。
 /// 固定する前の値は policy.json（TaskbarLayout）に残す。
 /// </summary>
 internal static class TaskbarLayoutFixer
 {
     public const string RestoreShortcutName = "元の画面に戻す";
     private const string RestoreAppUserModelId = "DesktopCTL.RestoreScreen";
+    // 絵を変えたら名前も変える。同じ名前のままだと、Windows が覚えている前の絵が出ることがある
+    // （v1.24 までは Restore.ico）。
+    private const string RestoreIconFileName = "RestoreScreen.ico";
 
     private const string PolicySubKey = @"Software\Policies\Microsoft\Windows\Explorer";
     private const string SearchSubKey = @"Software\Microsoft\Windows\CurrentVersion\Search";
@@ -125,7 +128,8 @@ internal static class TaskbarLayoutFixer
         foreach (var entry in profile.Entries)
         {
             string name = !string.IsNullOrWhiteSpace(entry.ApplicationName) ? entry.ApplicationName : entry.ProcessName;
-            if (LaunchKinds.IsWindowsApp(entry))
+            // 新しいメモ帳も、ストアアプリとして並べる（実行ファイルを並べると古いメモ帳が開く）。
+            if (LaunchKinds.IsWindowsApp(entry) || WindowsApplicationSupport.IsPackagedNotepad(entry))
             {
                 if (!seen.Add("aumid:" + entry.AppUserModelId))
                     continue;
@@ -201,7 +205,7 @@ internal static class TaskbarLayoutFixer
         string restoreLink = RestoreShortcutPath(profilePath);
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(restoreLink)!);
         // 絵は DesktopCTL 本体と見分けられるよう、別の絵（restore.ico）にする。置けなければ本体と同じ絵。
-        string? restoreIconPath = WriteIcon("restore.ico", "Restore.ico") ?? iconPath;
+        string? restoreIconPath = WriteIcon("restore.ico", RestoreIconFileName) ?? iconPath;
         CreateShortcut(restoreLink, selfPath, StartupRegistration.RestoreArgument, RestoreShortcutName, restoreIconPath);
         try { ShortcutAppId.Set(restoreLink, RestoreAppUserModelId); }
         catch (Exception ex) { ExecutionLogger.Warn($"TaskbarLayout: 「{RestoreShortcutName}」に印を付けられない error={ex.Message}"); }
@@ -304,11 +308,22 @@ internal static class TaskbarLayoutFixer
 
     private static void DeleteFiles()
     {
-        if (System.IO.Directory.Exists(Directory))
+        if (!System.IO.Directory.Exists(Directory))
+            return;
+
+        // 絵（.ico）だけは残す。解除してもピン留めの「元の画面に戻す」は残って使えるため、
+        // 絵まで消すと白い書類の絵になる（2026-12-20 標準_A 実機、v1.23）。
+        foreach (var folder in System.IO.Directory.GetDirectories(Directory))
+            System.IO.Directory.Delete(folder, recursive: true);
+        int kept = 0;
+        foreach (var file in System.IO.Directory.GetFiles(Directory))
         {
-            System.IO.Directory.Delete(Directory, recursive: true);
-            ExecutionLogger.Info($"TaskbarLayout: 並びの指定を消した dir={Directory}");
+            if (string.Equals(Path.GetExtension(file), ".ico", StringComparison.OrdinalIgnoreCase))
+                kept++;
+            else
+                File.Delete(file);
         }
+        ExecutionLogger.Info($"TaskbarLayout: 並びの指定を消した dir={Directory} 残した絵={kept}");
     }
 
     /// <summary>同梱の絵を admin\taskbar に置く。置けなければnull（呼び出し側で代わりの絵を使う）。</summary>

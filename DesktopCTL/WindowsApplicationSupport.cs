@@ -405,6 +405,50 @@ namespace DesktopCTL
             }
         }
 
+        private const string PackagedNotepadFamilyPrefix = "Microsoft.WindowsNotepad_";
+
+        public static bool IsPackagedNotepadId(string? appUserModelId) =>
+            IsPackagedWindowsAppId(appUserModelId) &&
+            appUserModelId!.StartsWith(PackagedNotepadFamilyPrefix, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// 記録したのが新しいメモ帳（ストアアプリ）か。
+        /// アカウントに notepad.exe の起動口（App Execution Alias）がないと、記録の場所は
+        /// System32 の notepad.exe になり、そのまま起動すると古いメモ帳が開いて
+        /// 「新しいバージョンのメモ帳が利用可能です」と出る（2026-12-21 標準_A 実機、v1.24）。
+        /// </summary>
+        public static bool IsPackagedNotepad(ProfileEntry entry) =>
+            WindowClassifier.IsNotepadProcess(entry.ProcessName) && IsPackagedNotepadId(entry.AppUserModelId);
+
+        /// <summary>
+        /// 新しいメモ帳を識別名で起動する。ActivateForFile は最初の起動で不安定なため使わず、
+        /// 対象は起動の引数で渡す（2026-12-21確認：メモ帳 11.2609.11.0。空の窓を作ってから
+        /// 対象を渡すとその窓に入り、いきなり対象を渡しても1つの窓で開く）。
+        /// </summary>
+        public static uint ActivatePackagedNotepad(string appUserModelId, string? filePath)
+        {
+            var managerType = Type.GetTypeFromCLSID(
+                new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"),
+                throwOnError: true)!;
+            object managerObject = Activator.CreateInstance(managerType)
+                ?? throw new InvalidOperationException("Windowsアプリ起動マネージャーを作成できませんでした。");
+            try
+            {
+                int result = ((IApplicationActivationManager)managerObject).ActivateApplication(
+                    appUserModelId,
+                    string.IsNullOrWhiteSpace(filePath) ? string.Empty : $"\"{filePath}\"",
+                    ActivateOptions.None,
+                    out uint processId);
+                Marshal.ThrowExceptionForHR(result);
+                return processId;
+            }
+            finally
+            {
+                if (Marshal.IsComObject(managerObject))
+                    Marshal.FinalReleaseComObject(managerObject);
+            }
+        }
+
         private static int ActivateForFile(
             IApplicationActivationManager manager,
             string appUserModelId,

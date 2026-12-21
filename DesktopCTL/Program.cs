@@ -9,7 +9,7 @@ static class Program
     private static string BuildDisplayName()
     {
         var version = typeof(Program).Assembly.GetName().Version;
-        return version == null ? "DesktopCTL" : $"DesktopCTL v{version.Major}.{version.Minor:D2}";
+        return version == null ? "DesktopCTL" : $"DesktopCTL v{version.Major}.{version.Minor:D2}.{version.Build:D2}";
     }
 
     [STAThread]

@@ -4011,11 +4011,29 @@ namespace DesktopCTL
 
             try
             {
-                using var launched = Process.Start(new ProcessStartInfo
+                bool activated = false;
+                if (WindowsApplicationSupport.IsPackagedNotepad(entry))
                 {
-                    FileName = AppPaths.ExpandUserPath(entry.ProcessPath),
-                    UseShellExecute = false
-                });
+                    try
+                    {
+                        WindowsApplicationSupport.ActivatePackagedNotepad(entry.AppUserModelId!, null);
+                        activated = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        ExecutionLogger.Warn(
+                            $"Packaged Notepad activation failed; falling back to executable {DescribeEntry(entry)}: {ex.Message}");
+                    }
+                }
+
+                if (!activated)
+                {
+                    using var launched = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = AppPaths.ExpandUserPath(entry.ProcessPath),
+                        UseShellExecute = false
+                    });
+                }
             }
             catch (Exception ex)
             {
@@ -6170,6 +6188,34 @@ namespace DesktopCTL
                     }
                     return;
                 }
+                // 新しいメモ帳は識別名で開く。開けなければ、これまでどおり実行ファイルで開く。
+                if (WindowsApplicationSupport.IsPackagedNotepad(entry))
+                {
+                    try
+                    {
+                        uint notepadProcessId = WindowsApplicationSupport.ActivatePackagedNotepad(
+                            entry.AppUserModelId!, entry.FilePath);
+                        lock (launchStateLock)
+                        {
+                            launchBaselines[entry] = baselineBeforeLaunch;
+                            launchBaselineTitles[entry] = baselineTitlesBeforeLaunch;
+                            entryHandles[entry] = (null, IntPtr.Zero);
+                            if (!processRunningBeforeLaunch)
+                                reproductionProgress.RecordLaunchedWithoutRunningProcess(entry);
+                            ExecutionLogger.Info(
+                                $"Step 1 packaged Notepad activation sent {DescribeEntry(entry)} pid={notepadProcessId}");
+                            reproductionProgress.RecordCommandSent(
+                                entry, $"windows-app:{entry.AppUserModelId}", entry.FilePath ?? string.Empty);
+                        }
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        ExecutionLogger.Warn(
+                            $"Packaged Notepad activation failed; falling back to executable {DescribeEntry(entry)}: {ex.Message}");
+                    }
+                }
+
                 // 起動引数の組み立て
                 var startInfo = new ProcessStartInfo
                 {

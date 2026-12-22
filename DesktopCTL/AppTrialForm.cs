@@ -197,24 +197,8 @@ internal sealed class AppTrialForm : Form
         Close();
     }
 
-    /// <summary>今の許可範囲（チェックと構成、Windows の中、ストアアプリの中身）で動くか。</summary>
-    private bool IsCovered(string path)
-    {
-        if (_apps.Any(a => a.Allowed && AppComposition.Covers(a, path)))
-            return true;
-        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (AppCatalog.IsUnder(path, windows))
-            return !WindowsExceptions.Stops(path, _policy?.Restriction?.WindowsExceptions);
-        // ストアアプリの中身（%PROGRAMFILES%\WindowsApps\<名前>_<版>_…）
-        string apps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
-        if (AppCatalog.IsUnder(path, apps))
-        {
-            string folder = path.Substring(apps.Length + 1).Split('\\')[0];
-            return _apps.Any(a => a.Allowed && AppCatalog.FamilyOf(a.Key) is { } family &&
-                                  folder.StartsWith(family[..family.LastIndexOf('_')] + "_", StringComparison.OrdinalIgnoreCase));
-        }
-        return false;
-    }
+    /// <summary>今の許可範囲で動くか。実際に書くルールと同じ判定（PermissionJudge）。</summary>
+    private bool IsCovered(string path) => PermissionJudge.Passes(path, _apps, _policy);
 
     private string JudgeText(string path) =>
         AppComposition.RefuseReason(path, _policy) is { } reason ? "加えられない：" + reason : "許可範囲の外";

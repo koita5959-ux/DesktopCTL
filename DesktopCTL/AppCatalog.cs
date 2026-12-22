@@ -223,9 +223,7 @@ internal static class AppCatalog
         var app = policy.Apps.FirstOrDefault(a => a.Key.Equals(path, StringComparison.OrdinalIgnoreCase));
         if (app != null)
             return Judge(policy, app).Usable;
-        return WindowsPasses(policy, path) ||
-               policy.Apps.Any(a => a.Allowed && AppComposition.Covers(a, path) &&
-                                    AppComposition.RefuseReason(path, policy) == null);
+        return PermissionJudge.Passes(path, policy.Apps, policy);
     }
 
     /// <summary>止まった記録にあるストアアプリ（パッケージ名）が、いまの設定なら使えるか。</summary>

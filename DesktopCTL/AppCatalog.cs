@@ -129,25 +129,32 @@ internal static class AppCatalog
         family.EndsWith("_cw5n1h2txyewy", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 補助部品も通すフォルダー。PC全体のインストール先（Program Files）の中だけで、それ以外は null。
+    /// 許可したアプリのフォルダー（補助部品も含めてまとめて通す）。置き場所は問わない（2026-12-22利用者合意：
+    /// Program Files かどうかで分けない）。アプリのフォルダーと言えない場所（Windows の中・ユーザーのフォルダー・
+    /// ドライブや共有の直下・Program Files や Common Files そのもの）は null。
     /// Office は部品がほかのフォルダーにもあるため、root 以下をまとめて扱う。
     /// </summary>
     public static string? CompanionFolder(string fullPath)
     {
+        if (IsUnder(fullPath, Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ||
+            AppLockerRestriction.UserLocationReason(fullPath) != null)
+            return null;
         foreach (var root in ProgramFolders())
         {
-            if (!IsUnder(fullPath, root) || IsUnder(fullPath, Path.Combine(root, "WindowsApps")))
-                continue;
+            if (IsUnder(fullPath, Path.Combine(root, "WindowsApps")))
+                return null;
             string office = Path.Combine(root, "Microsoft Office", "root");
             if (IsUnder(fullPath, office))
                 return office;
-            string? folder = Path.GetDirectoryName(fullPath);
-            return folder != null && IsUnder(folder, root) &&
-                   !folder.Equals(Path.Combine(root, "Common Files"), StringComparison.OrdinalIgnoreCase)
-                ? folder
-                : null;
         }
-        return null;
+        string? folder = Path.GetDirectoryName(fullPath);
+        if (folder == null || Path.GetDirectoryName(folder) == null)
+            return null;
+        foreach (var root in ProgramFolders())
+            if (folder.Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ||
+                folder.Equals(Path.Combine(root, "Common Files"), StringComparison.OrdinalIgnoreCase))
+                return null;
+        return folder;
     }
 
     /// <summary>補助部品のフォルダーの中にあっても通さないもの＝一覧にあって許可していないアプリ。</summary>
@@ -217,7 +224,8 @@ internal static class AppCatalog
         if (app != null)
             return Judge(policy, app).Usable;
         return WindowsPasses(policy, path) ||
-               policy.Apps.Any(a => a.Allowed && CompanionFolder(a.Key) is { } folder && IsUnder(path, folder));
+               policy.Apps.Any(a => a.Allowed && AppComposition.Covers(a, path) &&
+                                    AppComposition.RefuseReason(path, policy) == null);
     }
 
     /// <summary>止まった記録にあるストアアプリ（パッケージ名）が、いまの設定なら使えるか。</summary>

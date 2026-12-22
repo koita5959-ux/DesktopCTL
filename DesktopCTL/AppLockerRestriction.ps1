@@ -150,6 +150,16 @@ try {
                     Skip $row $row.unsignedRule
                     continue
                 }
+                if ($row.kind -eq 'folder') {
+                    # アプリの構成のフォルダー（2026-12-22利用者合意。案）：中をまとめて通す。一覧にあって許可していないアプリは例外
+                    if (-not (Test-Path -LiteralPath $row.path -PathType Container)) { Skip $row 'フォルダーが見つからない'; continue }
+                    $path = $row.path.TrimEnd('\') + '\*'
+                    $denied = @($row.companionExceptions | Where-Object { $_ })
+                    $exceptions = ($denied | ForEach-Object { "<FilePathCondition Path=""$(Esc $_)"" />" }) -join ''
+                    $id = Add-Rule $exe 'FilePathRule' "$prefix $($row.name)" $sid "<FilePathCondition Path=""$(Esc $path)"" />" $exceptions
+                    $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Exe'; kind = 'path'; condition = "$path 例外 $($denied.Count) 件" }
+                    continue
+                }
                 if ($row.kind -eq 'appx') {
                     if ($null -eq $packages) { $packages = @(Get-AppxPackage -AllUsers) }
                     $pkg = $packages | Where-Object { $_.PackageFamilyName -eq $row.pfn } | Select-Object -First 1
@@ -180,7 +190,7 @@ try {
                     $id = Add-Rule $exe 'FilePublisherRule' "$prefix $($row.name)" $sid $cond
                     $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Exe'; kind = 'publisher'; condition = "$($pub.PublisherName) / $($pub.ProductName) / $($pub.BinaryName)" }
                 } elseif ($row.unsignedRule -eq 'folder' -or $row.unsignedRule -eq 'file') {
-                    # 署名なし：PC全体のインストール先はフォルダー、Windows の中はそのファイルだけ
+                    # 署名なし：そのファイルを場所で通す（アプリのフォルダーは下の補助部品のルールで通す）
                     $path = if ($row.unsignedRule -eq 'folder') { (Split-Path -Parent $row.path) + '\*' } else { $row.path }
                     $id = Add-Rule $exe 'FilePathRule' "$prefix $($row.name)" $sid "<FilePathCondition Path=""$(Esc $path)"" />"
                     $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Exe'; kind = 'path'; condition = $path }

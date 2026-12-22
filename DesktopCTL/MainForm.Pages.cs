@@ -516,7 +516,7 @@ public partial class MainForm
     }
 
     private const string InvestigationWarning =
-        "※調査用の許可をオンにすると、起動アカウントの制限が大きく緩みます（許可したアプリの置き場所にあるプログラムと、コマンドの画面・Git がすべて動きます）。" +
+        "※調査用の許可をオンにすると、起動アカウントの制限が大きく緩みます（コマンドの画面・PowerShell・Git が動きます）。" +
         "テストの間だけ使ってください。固定を解除するとオフに戻ります。";
 
     /// <summary>固定中に、調査用の許可だけを切り替える。タスクバーには触れない（AdminPolicy.Save）。</summary>

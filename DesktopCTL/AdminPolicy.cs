@@ -33,8 +33,8 @@ internal sealed class AdminPolicy
     /// </summary>
     public bool RestrictionEnforced { get; set; }
     /// <summary>
-    /// 調査用の許可（2026-12-22利用者合意。テストの間だけ）。許可したのに場所と署名の理由で使えないアプリ（VSCodium など）と、
-    /// 調べるためのコマンドの画面・Git を通す。制限が大きく緩むため最初はオフで、固定を解除すると必ずオフに戻る。
+    /// 調査用の許可（2026-12-22利用者合意。テストの間だけ）。調べるためのコマンドの画面・PowerShell・Git を通す
+    /// （許可したアプリのフォルダーは、2026-12-22 からオフでも通す）。制限が大きく緩むため最初はオフで、固定を解除すると必ずオフに戻る。
     /// </summary>
     public bool InvestigationMode { get; set; }
     /// <summary>許可範囲を Windows の実行判定（AppLocker）へ書いた結果。保存のたびに補助役が書く。</summary>
@@ -66,7 +66,27 @@ internal sealed class AdminPolicy
         public bool Allowed { get; set; }
         /// <summary>remembered（記録した画面にある）／system（Windows標準）／startMenu（スタートメニューにある）</summary>
         public string Source { get; set; } = string.Empty;
+        /// <summary>
+        /// アプリの構成（2026-12-22利用者合意：アプリ＝入口の実行ファイル＋そこから動く関連のもの）。
+        /// 入口のフォルダーは数えず、それ以外の場所にあるものだけを持つ。許可したとき、これも一緒に通す。
+        /// </summary>
+        public List<AppComponent> Components { get; set; } = new();
+        /// <summary>構成を最後に集めた日時（置かれ方から集めた日時。動かして加えたものは各要素の日時）。</summary>
+        public DateTime? ScannedAt { get; set; }
     }
+
+    /// <summary>アプリの構成の1つ。Kind は file（その実行ファイル）／folder（フォルダーの中すべて）。</summary>
+    public sealed class AppComponent
+    {
+        public string Path { get; set; } = string.Empty;
+        public string Kind { get; set; } = "file";
+        /// <summary>install（アンインストールの情報）／observed（動かして見つけた）／blocked（止められた記録から加えた）</summary>
+        public string Source { get; set; } = string.Empty;
+        public DateTime AddedAt { get; set; }
+    }
+
+    /// <summary>許可範囲を、起動して確かめた日時（2026-12-22利用者合意：保存の前に確かめる）。</summary>
+    public DateTime? AppsTriedAt { get; set; }
 
     /// <summary>
     /// AppLocker へ書いた結果（docs/許可範囲リスト仕様_v0.1.md 6章の4）。1行ごとに作ったルールの識別子を持ち、

@@ -79,7 +79,8 @@ internal static class AppLockerRestriction
                 userSid = new NTAccount(Environment.MachineName, account!)
                     .Translate(typeof(SecurityIdentifier)).Value;
                 rows.Add(SelfRow());
-                rows.AddRange(policy.Apps.Where(a => a.Allowed).Select(a => BuildRow(a, policy.Apps, userSid, policy.InvestigationMode)));
+                rows.AddRange(policy.Apps.Where(a => a.Allowed).Select(a => BuildRow(a, policy.Apps)));
+                rows.AddRange(policy.Apps.Where(a => a.Allowed).SelectMany(a => ComponentRows(a, policy)));
                 if (policy.InvestigationMode && GitRow() is { } git)
                     rows.Add(git);
                 ExecutionLogger.Info($"AppLocker: 調査用の許可={(policy.InvestigationMode ? "オン" : "オフ")}");
@@ -246,30 +247,12 @@ internal static class AppLockerRestriction
     {
         if (!key.Contains('\\'))
             return null;
-        if (UserLocationReason(key) is { } reason)
-            return reason;
-        if (IsUnder(key, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
-            IsUnder(key, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)) ||
-            IsUnder(key, Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ||
-            !File.Exists(key))
-            return null;
-        try
-        {
-            // 署名欄の有無で見る（CreateFromSignedFile は、VSCodium のように中に認証局の証明書を抱えたアプリを署名ありと取り違える）
-            using var stream = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var image = new System.Reflection.PortableExecutable.PEReader(stream);
-            return image.PEHeaders.PEHeader is { CertificateTableDirectory.Size: 0 }
-                ? "署名がなく、利用者が書ける場所にあるため許可できない"
-                : null;
-        }
-        catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
+        // 置き場所と署名では分けない（2026-12-22利用者合意）。使えないのはユーザーのフォルダーにあるものだけ。
+        return UserLocationReason(key);
     }
 
     /// <summary>一覧の1行を、ルールの作り方へ置き換える（5章。場所で決める）。</summary>
-    private static object BuildRow(AdminPolicy.AllowedApp app, List<AdminPolicy.AllowedApp> apps, string userSid, bool investigation)
+    private static object BuildRow(AdminPolicy.AllowedApp app, List<AdminPolicy.AllowedApp> apps)
     {
         string key = app.Key;
         // ストアアプリ（AppUserModelId = パッケージファミリー名!アプリID）
@@ -283,30 +266,60 @@ internal static class AppLockerRestriction
         try { full = Path.GetFullPath(key); }
         catch { return new { key, name = app.Name, kind = "skip", path = (string?)null, pfn = (string?)null, unsignedRule = "実行ファイルの場所を読めない" }; }
 
-        // 署名がないときの扱い。ProgramData などの利用者が書ける場所は場所では許可しない（仕様への補足）
-        string unsignedRule = "none";
-        if (IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
-            IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)))
-            unsignedRule = "folder";
-        else if (IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.Windows)))
-            unsignedRule = "file";
-        else if (investigation)
-            // 調査用の許可：管理者が許可したアプリに限り、置き場所のフォルダーごと通す（ドライブの直下なら、そのファイルだけ）。
-            unsignedRule = Path.GetDirectoryName(Path.GetDirectoryName(full)) != null ? "folder" : "file";
+        // 署名がないときは、そのファイルを場所で通す（フォルダーは下の補助部品のルールで通す）。
+        string unsignedRule = "file";
 
         // 補助部品：同じインストール先のプログラムも通す。一覧にあって許可していないアプリは例外で止める
         // （2026-12-21利用者合意。許可したアプリの部品が止まっていたため）。
-        // 利用者がファイルを置けるフォルダーなら、まとめては通さない。
+        // 置き場所を問わず、許可したアプリのフォルダーごと通す（2026-12-22利用者合意）。
+        // 利用者が書き換えられるフォルダーでの置き換えの危険は、フォルダーの制限の段階で扱う。
         string? companionFolder = AppCatalog.CompanionFolder(full);
-        if (companionFolder != null && WindowsExceptions.IsUserWritable(companionFolder, userSid))
-            companionFolder = null;
-        if (companionFolder != null && unsignedRule == "folder")
-            unsignedRule = "file";
         return new
         {
             key, name = app.Name, kind = "file", path = full, pfn = (string?)null, unsignedRule, companionFolder,
             companionExceptions = companionFolder == null ? new List<string>() : AppCatalog.CompanionExceptions(companionFolder, apps)
         };
+    }
+
+    /// <summary>
+    /// アプリの構成を通す行（2026-12-22利用者合意。案）。入口のフォルダーの中のものはそちらで通るため作らない。
+    /// 制限を外せる道具・ユーザーの場所・Windows の中で止めている場所は、構成にあっても通さない。
+    /// </summary>
+    private static IEnumerable<object> ComponentRows(AdminPolicy.AllowedApp app, AdminPolicy policy)
+    {
+        string? entryFolder = AppComposition.SafeFolder(app.Key);
+        foreach (var c in app.Components)
+        {
+            if (entryFolder != null && (AppCatalog.IsUnder(c.Path, entryFolder) || AppComposition.SamePath(c.Path, entryFolder)))
+                continue;
+            if (AppComposition.RefuseReason(c.Path, policy) is { } reason)
+            {
+                yield return new { key = c.Path, name = $"{app.Name} の構成", kind = "skip", path = (string?)null, pfn = (string?)null, unsignedRule = reason };
+                continue;
+            }
+            if (c.Kind == AppComposition.KindFolder)
+            {
+                if (!AppComposition.IsAppFolder(c.Path))
+                {
+                    yield return new { key = c.Path, name = $"{app.Name} の構成", kind = "skip", path = (string?)null, pfn = (string?)null, unsignedRule = "アプリのフォルダーと言えない場所のため、フォルダーごとは通さない" };
+                    continue;
+                }
+                yield return new
+                {
+                    key = c.Path, name = $"{app.Name} の構成", kind = "folder", path = c.Path, pfn = (string?)null, unsignedRule = "folder",
+                    companionFolder = (string?)null,
+                    companionExceptions = AppCatalog.CompanionExceptions(c.Path, policy.Apps)
+                };
+            }
+            else
+            {
+                yield return new
+                {
+                    key = c.Path, name = $"{app.Name} の構成", kind = "file", path = c.Path, pfn = (string?)null, unsignedRule = "file",
+                    companionFolder = (string?)null, companionExceptions = new List<string>()
+                };
+            }
+        }
     }
 
     /// <summary>利用者の場所（ユーザーのフォルダー）にあって許可できないときの理由。許可できる場所なら null。</summary>

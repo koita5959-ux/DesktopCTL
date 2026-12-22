@@ -25,9 +25,23 @@ internal sealed class AppPermissionPanel : UserControl
     private readonly bool _currentIsAdmin;
     private readonly ListView _list;
     private readonly Label _lblCount;
-    private readonly CheckBox _chkGroups;
+    private readonly ComboBox _view;
+    private readonly ListView _detail;
+    private readonly Label _lblDetail;
     private int _sortColumn;
     private bool _sortDescending;
+
+    // 見せ方（2026-12-22利用者合意。案）。チェックはどの見せ方でも共通。カテゴリーは見せ方にとどめ、許可の単位にはしない。
+    private const string ViewCategory = "機能別（カテゴリー）";
+    private const string ViewApp = "アプリ別（名前の順）";
+    private const string ViewLocation = "置き場所別";
+    private const int ColumnScope = 4;
+
+    /// <summary>アプリごとの構成（保存済みのものと、この画面で集めた・加えたもの）。保存のときに一緒に書く。</summary>
+    private readonly Dictionary<string, AdminPolicy.AllowedApp> _composition = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>起動して確かめたあと、チェックや構成を変えていないか。</summary>
+    private bool _triedSinceChange;
+    private DateTime? _triedAt;
 
     private sealed record Candidate(string Key, string Name, string Source, string DisplayPath, string Category);
 
@@ -67,21 +81,22 @@ internal sealed class AppPermissionPanel : UserControl
 
         var guide = new Label
         {
-            Text = "このアカウントが使ってよいアプリをチェックして保存します。業務アプリを許可すると、その補助部品も一緒に使えます。\n" +
-                   "※起動を固定している間は、許可していないアプリは止まります。Windowsの中の部品は、チェックがなくても動きます。",
+            Text = "このアカウントが使ってよいアプリをチェックし、「起動して確かめる」で動くことを確かめてから保存します。\n" +
+                   "アプリを許可すると、そのアプリのフォルダーと構成（関連して動くもの）も一緒に使えます。" +
+                   "Windowsの中の部品は、チェックがなくても動きます。\n" +
+                   "※起動を固定している間は、許可していないアプリは止まります。",
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
             Margin = new Padding(0, 0, 0, 8)
         };
 
-        _chkGroups = new CheckBox
-        {
-            Text = "カテゴリー別に表示する",
-            AutoSize = true,
-            Checked = true,
-            Margin = new Padding(0, 0, 0, 6)
-        };
-        _chkGroups.CheckedChanged += (s, e) => _list!.ShowGroups = _chkGroups.Checked;
+        var viewRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 6) };
+        viewRow.Controls.Add(new Label { Text = "見せ方", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
+        _view = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+        _view.Items.AddRange(new object[] { ViewCategory, ViewApp, ViewLocation });
+        _view.SelectedIndex = 0;
+        _view.SelectedIndexChanged += (s, e) => ApplyView();
+        viewRow.Controls.Add(_view);
 
         _list = new ListView
         {
@@ -96,10 +111,42 @@ internal sealed class AppPermissionPanel : UserControl
         _list.Columns.Add("カテゴリー", 150);
         _list.Columns.Add("見つけた場所", 110);
         _list.Columns.Add("実行ファイル", 380);
+        _list.Columns.Add("許可の範囲", 160);
         _list.ColumnClick += (s, e) => SortBy(e.Column);
-        _list.ItemChecked += (s, e) => UpdateCount();
+        _list.ItemChecked += (s, e) => { UpdateCount(); _triedSinceChange = false; };
+        _list.SelectedIndexChanged += (s, e) => ShowDetail();
+
+        // 選んだアプリの構成（入口のフォルダーと、関連して動くもの）。
+        _lblDetail = new Label { AutoSize = true, Margin = new Padding(0, 2, 0, 2), ForeColor = SystemColors.GrayText };
+        _detail = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            HeaderStyle = ColumnHeaderStyle.Nonclickable,
+            Height = 110,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        _detail.Columns.Add("構成", 440);
+        _detail.Columns.Add("通し方", 130);
+        _detail.Columns.Add("見つけ方", 160);
+        var btnRescan = new Button { Text = "このアプリを再スキャン", AutoSize = true };
+        btnRescan.Click += (s, e) => RescanSelected();
+        var btnRemove = new Button { Text = "選んだ構成を外す", AutoSize = true };
+        btnRemove.Click += (s, e) => RemoveSelectedComponent();
+        var detailButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        detailButtons.Controls.Add(btnRescan);
+        detailButtons.Controls.Add(btnRemove);
 
         _lblCount = new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 4) };
+
+        var btnTry = new Button
+        {
+            Text = "起動して確かめる",
+            Size = new Size(150, 32),
+            Anchor = AnchorStyles.Right
+        };
+        btnTry.Click += (s, e) => TryApps();
 
         var btnSave = new Button
         {
@@ -114,25 +161,231 @@ internal sealed class AppPermissionPanel : UserControl
             finally { btnSave.Enabled = true; }
         };
 
-        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true, Margin = new Padding(0) };
+        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true, Margin = new Padding(0) };
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.Controls.Add(_lblCount, 0, 0);
-        bottom.Controls.Add(btnSave, 1, 0);
+        bottom.Controls.Add(btnTry, 1, 0);
+        bottom.Controls.Add(btnSave, 2, 0);
 
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 110));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.Controls.Add(accountRow, 0, 0);
         layout.Controls.Add(guide, 0, 1);
-        layout.Controls.Add(_chkGroups, 0, 2);
+        layout.Controls.Add(viewRow, 0, 2);
         layout.Controls.Add(_list, 0, 3);
-        layout.Controls.Add(bottom, 0, 4);
+        layout.Controls.Add(_lblDetail, 0, 4);
+        layout.Controls.Add(_detail, 0, 5);
+        layout.Controls.Add(detailButtons, 0, 6);
+        layout.Controls.Add(bottom, 0, 7);
         Controls.Add(layout);
 
         LoadApps();
+    }
+
+    // ===== 見せ方 =====
+
+    /// <summary>置き場所の分け方（見せ方だけに使う）。</summary>
+    private static string LocationOf(string key)
+    {
+        if (!key.Contains('\\')) return "ストアアプリ";
+        if (AppLockerRestriction.UserLocationReason(key) != null) return "ユーザーのフォルダー（許可できない）";
+        string full = Environment.ExpandEnvironmentVariables(key);
+        if (AppCatalog.IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.Windows))) return "Windows の中";
+        if (AppCatalog.IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) ||
+            AppCatalog.IsUnder(full, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)))
+            return "Program Files（PC全体のインストール先）";
+        if (full.StartsWith(@"\\")) return "ネットワーク上";
+        return "そのほかのドライブ・フォルダー";
+    }
+
+    private void ApplyView()
+    {
+        string view = _view.SelectedItem as string ?? ViewCategory;
+        _list.BeginUpdate();
+        _list.Groups.Clear();
+        if (view == ViewApp)
+        {
+            _list.ShowGroups = false;
+            _sortColumn = 0;
+            _sortDescending = false;
+        }
+        else
+        {
+            var groups = new Dictionary<string, ListViewGroup>();
+            var order = view == ViewCategory
+                ? AppCatalog.CategoryOrder.ToList()
+                : new List<string>
+                {
+                    "Program Files（PC全体のインストール先）", "そのほかのドライブ・フォルダー", "ネットワーク上",
+                    "ストアアプリ", "Windows の中", "ユーザーのフォルダー（許可できない）"
+                };
+            foreach (var name in order)
+                _list.Groups.Add(groups[name] = new ListViewGroup(name, name));
+            foreach (ListViewItem item in _list.Items)
+            {
+                var c = (Candidate)item.Tag!;
+                string name = view == ViewCategory ? c.Category : LocationOf(c.Key);
+                if (!groups.TryGetValue(name, out var g))
+                    _list.Groups.Add(groups[name] = g = new ListViewGroup(name, name));
+                item.Group = g;
+            }
+            _list.ShowGroups = true;
+        }
+        _list.EndUpdate();
+        SortBy(_sortColumn, keepDirection: true);
+    }
+
+    // ===== 構成 =====
+
+    private AdminPolicy.AllowedApp CompositionOf(Candidate c)
+    {
+        if (!_composition.TryGetValue(c.Key, out var app))
+            _composition[c.Key] = app = new AdminPolicy.AllowedApp { Key = c.Key, Name = c.Name, Source = c.Source };
+        return app;
+    }
+
+    private Candidate? SelectedCandidate =>
+        _list.SelectedItems.Count == 1 ? (Candidate)_list.SelectedItems[0].Tag! : null;
+
+    private void ShowDetail()
+    {
+        _detail.Items.Clear();
+        var c = SelectedCandidate;
+        if (c == null)
+        {
+            _lblDetail.Text = "アプリを選ぶと、その構成（一緒に通すもの）をここに出します。";
+            return;
+        }
+        var app = CompositionOf(c);
+        _lblDetail.Text = $"{c.Name} の構成" +
+                          (app.ScannedAt is { } at ? $"（集めた日時 {at:yyyy/MM/dd HH:mm}）" : "（まだ集めていません。再スキャンで集めます）");
+        if (AppLockerRestriction.CannotAllowReason(c.Key) is { } reason)
+        {
+            _detail.Items.Add(new ListViewItem(new[] { c.Key, "通せない", reason }));
+            return;
+        }
+        if (AppComposition.SafeFolder(c.Key) is { } folder)
+            _detail.Items.Add(new ListViewItem(new[] { folder, "フォルダーごと", "入口のフォルダー" }));
+        else
+            _detail.Items.Add(new ListViewItem(new[] { c.Key, c.Key.Contains('\\') ? "このファイルだけ" : "パッケージごと", "入口" }));
+        foreach (var comp in app.Components)
+        {
+            _detail.Items.Add(new ListViewItem(new[]
+            {
+                comp.Path,
+                comp.Kind == AppComposition.KindFolder ? "フォルダーごと" : "このファイルだけ",
+                comp.Source switch
+                {
+                    AppComposition.SourceInstall => "インストールの情報",
+                    AppComposition.SourceObserved => $"動かして見つけた（{comp.AddedAt:MM/dd HH:mm}）",
+                    AppComposition.SourceBlocked => $"止められた記録（{comp.AddedAt:MM/dd HH:mm}）",
+                    _ => comp.Source
+                }
+            }) { Tag = comp });
+        }
+    }
+
+    private void RescanSelected()
+    {
+        var c = SelectedCandidate;
+        if (c == null) return;
+        AppComposition.Rescan(CompositionOf(c));
+        _triedSinceChange = false;
+        RefreshScope(c.Key);
+        ShowDetail();
+    }
+
+    private void RemoveSelectedComponent()
+    {
+        var c = SelectedCandidate;
+        if (c == null || _detail.SelectedItems.Count == 0 || _detail.SelectedItems[0].Tag is not AdminPolicy.AppComponent comp)
+            return;
+        CompositionOf(c).Components.Remove(comp);
+        ExecutionLogger.Info($"AppPermission: 構成から外す app={c.Name} path={comp.Path}");
+        _triedSinceChange = false;
+        RefreshScope(c.Key);
+        ShowDetail();
+    }
+
+    private void RefreshScope(string key)
+    {
+        foreach (ListViewItem item in _list.Items)
+        {
+            var c = (Candidate)item.Tag!;
+            if (key.Length == 0 || c.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+                item.SubItems[ColumnScope].Text = AppComposition.Describe(_composition.GetValueOrDefault(c.Key), c.Key);
+        }
+    }
+
+    /// <summary>いまのチェックと構成を、アプリの一覧にする（保存と確かめに使う）。</summary>
+    private List<AdminPolicy.AllowedApp> CurrentApps() =>
+        _list.Items.Cast<ListViewItem>()
+            .Select(i => (Item: i, C: (Candidate)i.Tag!))
+            .Select(x =>
+            {
+                var comp = CompositionOf(x.C);
+                return new AdminPolicy.AllowedApp
+                {
+                    Key = x.C.Key,
+                    Name = x.C.Name,
+                    Source = x.C.Source,
+                    Allowed = x.Item.Checked,
+                    Components = comp.Components.ToList(),
+                    ScannedAt = comp.ScannedAt
+                };
+            })
+            .ToList();
+
+    /// <summary>許可したアプリのうち、まだ構成を集めていないものを集める。</summary>
+    private void ScanUnscanned()
+    {
+        foreach (ListViewItem item in _list.CheckedItems)
+        {
+            var c = (Candidate)item.Tag!;
+            var app = CompositionOf(c);
+            if (app.ScannedAt == null && c.Key.Contains('\\'))
+            {
+                AppComposition.Rescan(app);
+                RefreshScope(c.Key);
+            }
+        }
+    }
+
+    private void TryApps()
+    {
+        ScanUnscanned();
+        using var form = new AppTrialForm(CurrentApps(), AdminPolicy.Load(), _currentAccount);
+        var result = form.ShowDialog(FindForm());
+        if (!form.Finished)
+            return;
+        int added = 0;
+        foreach (var (appKey, path, source) in form.Accepted)
+        {
+            if (!_composition.TryGetValue(appKey, out var app)) continue;
+            if (app.Components.Any(c => AppComposition.SamePath(c.Path, path))) continue;
+            app.Components.Add(new AdminPolicy.AppComponent
+            {
+                Path = path,
+                Kind = AppComposition.KindFile,
+                Source = source,
+                AddedAt = DateTime.Now
+            });
+            added++;
+        }
+        // 確かめたあとで構成を加えた場合も、確かめた結果を受けたものとして扱う（加えたものは次の確かめで動く）。
+        _triedSinceChange = true;
+        _triedAt = DateTime.Now;
+        RefreshScope(string.Empty);
+        ShowDetail();
+        ExecutionLogger.Info($"AppPermission: 起動して確かめた result={result} added={added}");
     }
 
     private void LoadApps()
@@ -214,17 +467,21 @@ internal sealed class AppPermissionPanel : UserControl
             ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
             : policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
         var remembered = candidates.Values.Where(c => c.Source == SourceRemembered).ToList();
-        var groups = AppCatalog.CategoryOrder.ToDictionary(c => c, c => new ListViewGroup(c, c));
+        // 保存済みの構成（記録しなおして標準の状態に戻すときも、構成は残す。構成はアプリの性質のため）。
+        foreach (var app in policy.Apps)
+            _composition[app.Key] = new AdminPolicy.AllowedApp
+            {
+                Key = app.Key, Name = app.Name, Source = app.Source,
+                Components = app.Components.ToList(), ScannedAt = app.ScannedAt
+            };
 
         _list.BeginUpdate();
-        foreach (var group in groups.Values)
-            _list.Groups.Add(group);
         foreach (var c in candidates.Values)
         {
             var item = new ListViewItem(c.Name)
             {
                 Tag = c,
-                Group = groups[c.Category],
+                ForeColor = AppLockerRestriction.CannotAllowReason(c.Key) != null ? SystemColors.GrayText : SystemColors.WindowText,
                 // 保存済みならその値、なければ基本の道具と記録にあるものを許可し、止めるものは記録にあっても許可しない
                 // （2026-12-21利用者合意）。以前の保存になかった基本の道具にも、最初からチェックが入る。
                 Checked = saved.TryGetValue(c.Key, out bool allowed)
@@ -236,11 +493,15 @@ internal sealed class AppPermissionPanel : UserControl
             item.SubItems.Add(c.Category);
             item.SubItems.Add(DescribeSource(c.Source));
             item.SubItems.Add(c.DisplayPath);
+            item.SubItems.Add(AppComposition.Describe(_composition.GetValueOrDefault(c.Key), c.Key));
             _list.Items.Add(item);
         }
         _list.EndUpdate();
-        SortBy(0, keepDirection: true);
+        ApplyView();
         UpdateCount();
+        ShowDetail();
+        _triedAt = policy.AppsTriedAt;
+        _triedSinceChange = !resetToStandard && policy.AppsTriedAt != null;
 
         ExecutionLogger.Info(
             $"AppPermission: アプリ一覧 remembered={rememberedCount} total={candidates.Count} savedPolicy={policy.Apps.Count} " +
@@ -467,18 +728,40 @@ internal sealed class AppPermissionPanel : UserControl
         }
 
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
+        ScanUnscanned();
+        var apps = CurrentApps();
+
+        // 保存の前に、変わることと、起動して確かめたかを見せて確認する（2026-12-22利用者合意：保存は利用者の確認必須）。
+        var before = policy.Apps.Where(a => a.Allowed).Select(a => a.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var after = apps.Where(a => a.Allowed).ToList();
+        var plus = after.Where(a => !before.Contains(a.Key)).Select(a => a.Name).ToList();
+        var minus = policy.Apps.Where(a => a.Allowed && !after.Any(x => x.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase)))
+            .Select(a => a.Name).ToList();
+        var changedComposition = after.Where(a =>
+                policy.Apps.FirstOrDefault(p => p.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase)) is not { } old ||
+                old.Components.Count != a.Components.Count)
+            .Where(a => a.Components.Count > 0)
+            .Select(a => a.Name).ToList();
+        string confirm = $"{_currentAccount} の許可範囲を保存します。\n\n" +
+                         (plus.Count > 0 ? "＋ 使えるようになる：" + string.Join("、", plus) + "\n" : "") +
+                         (minus.Count > 0 ? "－ 使えなくなる：" + string.Join("、", minus) + "\n" : "") +
+                         (changedComposition.Count > 0 ? "※ 構成が変わる：" + string.Join("、", changedComposition) + "\n" : "") +
+                         (plus.Count + minus.Count + changedComposition.Count == 0 ? "許可するアプリは変わりません。\n" : "") +
+                         "\n" + (_triedSinceChange
+                             ? $"起動して確かめました（{_triedAt:yyyy/MM/dd HH:mm}）。"
+                             : "⚠ この内容では、まだ「起動して確かめる」をしていません。固定したあとに開けないアプリが出るおそれがあります。") +
+                         "\n\n保存しますか？";
+        if (MessageBox.Show(FindForm(), confirm, Program.DisplayName, MessageBoxButtons.OKCancel,
+                _triedSinceChange ? MessageBoxIcon.Question : MessageBoxIcon.Warning) != DialogResult.OK)
+        {
+            ExecutionLogger.Info($"AppPermission: 保存を取りやめ tried={_triedSinceChange}");
+            return;
+        }
+
         policy.ManagedAccount = _currentAccount;
-        policy.Apps = _list.Items.Cast<ListViewItem>()
-            .Select(i => (Item: i, App: (Candidate)i.Tag!))
-            .Select(x => new AdminPolicy.AllowedApp
-            {
-                Key = x.App.Key,
-                Name = x.App.Name,
-                Source = x.App.Source,
-                Allowed = x.Item.Checked
-            })
-            .ToList();
+        policy.Apps = apps;
         policy.AppsSavedAt = DateTime.Now;
+        policy.AppsTriedAt = _triedSinceChange ? _triedAt : null;
 
         if (await _savePolicy(policy))
         {
@@ -494,8 +777,7 @@ internal sealed class AppPermissionPanel : UserControl
             {
                 ExecutionLogger.Info($"AppPermission: 許可しても使えない [{string.Join(", ", refused.Select(x => x.Name + "=" + x.Reason))}]");
                 text = text.TrimEnd() + "\n\n次のアプリは、許可しても固定中は使えません。\n" +
-                       string.Join("\n", refused.Select(x => $"・{x.Name}（{x.Reason}）")) +
-                       "\n\n署名がないためのものは、テストの間だけなら「起動の固定」の「調査用の許可」で使えます。";
+                       string.Join("\n", refused.Select(x => $"・{x.Name}（{x.Reason}）"));
             }
             MessageBox.Show(FindForm(), text.TrimEnd(), Program.DisplayName, MessageBoxButtons.OK,
                 refused.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);

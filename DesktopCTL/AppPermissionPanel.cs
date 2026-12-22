@@ -39,9 +39,28 @@ internal sealed class AppPermissionPanel : UserControl
 
     /// <summary>アプリごとの構成（保存済みのものと、この画面で集めた・加えたもの）。保存のときに一緒に書く。</summary>
     private readonly Dictionary<string, AdminPolicy.AllowedApp> _composition = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>起動して確かめたあと、チェックや構成を変えていないか。</summary>
-    private bool _triedSinceChange;
+    // 手順（2026-12-23利用者合意）：①チェック → ②止まるものを確かめる（起動テストの結果を使う） → ③保存。②が済むまで保存は押せない。
+    // 確かめた・保存したときの内容を覚えておき、今の内容と同じかで判断する（変えて元に戻せば、済んだ状態に戻る）。
+    private string? _triedContent;
+    private string? _savedContent;
     private DateTime? _triedAt;
+    private List<string> _unconfirmed = new();
+    /// <summary>今の記録で行った起動テストの結果（なければ null）。</summary>
+    private LaunchTestRecord? _test;
+    private DateTime? _recordedAt;
+    private bool _loading = true;
+    private bool _saving;
+    private bool _updateQueued;
+    private HashSet<string>? _lastAllowed;
+    private int _lastStep = -2;
+    private readonly Label[] _steps;
+    private readonly Label _lblNext;
+    private readonly Font _stepFont;
+    private readonly Font _currentStepFont;
+    private readonly Button _btnTry;
+    private readonly Button _btnSave;
+    private readonly Button _btnRescan;
+    private readonly Button _btnRemove;
 
     private sealed record Candidate(string Key, string Name, string Source, string DisplayPath, string Category);
 
@@ -79,15 +98,26 @@ internal sealed class AppPermissionPanel : UserControl
             Margin = new Padding(0, 6, 0, 0)
         });
 
+        // 手順の説明。今の段階を太字にし、次にすることを下の行に出す。
+        _stepFont = new Font("Meiryo UI", 9.75F);
+        _currentStepFont = new Font(_stepFont, FontStyle.Bold);
+        var stepRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 0, 0, 2) };
+        _steps = new[] { "① 使ってよいアプリにチェックを入れる", "② 「止まるものを確かめる」で確認する", "③ 「保存」する" }
+            .Select(text => new Label { Text = text, AutoSize = true, Font = _stepFont, Margin = new Padding(0, 0, 4, 2) })
+            .ToArray();
+        for (int i = 0; i < _steps.Length; i++)
+        {
+            if (i > 0)
+                stepRow.Controls.Add(new Label { Text = "→", AutoSize = true, Font = _stepFont, ForeColor = SystemColors.GrayText, Margin = new Padding(0, 0, 4, 2) });
+            stepRow.Controls.Add(_steps[i]);
+        }
+        _lblNext = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
         var guide = new Label
         {
-            Text = "このアカウントが使ってよいアプリをチェックし、「起動して確かめる」で動くことを確かめてから保存します。\n" +
-                   "アプリを許可すると、そのアプリのフォルダーと構成（関連して動くもの）も一緒に使えます。" +
-                   "Windowsの中の部品は、チェックがなくても動きます。\n" +
-                   "※起動を固定している間は、許可していないアプリは止まります。",
+            Text = "許可していないアプリは、起動を固定している間は止まります。",
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
-            Margin = new Padding(0, 0, 0, 8)
+            Margin = new Padding(16, 6, 0, 0)
         };
 
         var viewRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 6) };
@@ -97,6 +127,7 @@ internal sealed class AppPermissionPanel : UserControl
         _view.SelectedIndex = 0;
         _view.SelectedIndexChanged += (s, e) => ApplyView();
         viewRow.Controls.Add(_view);
+        viewRow.Controls.Add(guide);
 
         _list = new ListView
         {
@@ -113,52 +144,71 @@ internal sealed class AppPermissionPanel : UserControl
         _list.Columns.Add("実行ファイル", 380);
         _list.Columns.Add("許可の範囲", 160);
         _list.ColumnClick += (s, e) => SortBy(e.Column);
-        _list.ItemChecked += (s, e) => { UpdateCount(); _triedSinceChange = false; };
+        _list.ItemChecked += (s, e) => { UpdateCount(); QueueUpdateSteps(); };
         _list.SelectedIndexChanged += (s, e) => ShowDetail();
+
+        // 付帯機能（2026-12-23利用者合意：手順とは分けて、下部に説明を置く）。
+        var extraTitle = new Label
+        {
+            Text = "補助機能（ふだんは使いません）",
+            AutoSize = true,
+            Font = new Font(Font, FontStyle.Bold),
+            Margin = new Padding(0, 2, 8, 2)
+        };
+        var extraRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        extraRow.Controls.Add(extraTitle);
 
         // 選んだアプリの構成（入口のフォルダーと、関連して動くもの）。
         _lblDetail = new Label { AutoSize = true, Margin = new Padding(0, 2, 0, 2), ForeColor = SystemColors.GrayText };
+        extraRow.Controls.Add(_lblDetail);
         _detail = new ListView
         {
             Dock = DockStyle.Fill,
             View = View.Details,
             FullRowSelect = true,
             HeaderStyle = ColumnHeaderStyle.Nonclickable,
-            Height = 110,
             Margin = new Padding(0, 0, 0, 4)
         };
         _detail.Columns.Add("構成", 440);
         _detail.Columns.Add("通し方", 130);
         _detail.Columns.Add("見つけ方", 160);
-        var btnRescan = new Button { Text = "このアプリを再スキャン", AutoSize = true };
-        btnRescan.Click += (s, e) => RescanSelected();
-        var btnRemove = new Button { Text = "選んだ構成を外す", AutoSize = true };
-        btnRemove.Click += (s, e) => RemoveSelectedComponent();
-        var detailButtons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
-        detailButtons.Controls.Add(btnRescan);
-        detailButtons.Controls.Add(btnRemove);
+        _detail.SelectedIndexChanged += (s, e) => UpdateExtraButtons();
+        _btnRescan = new Button { Text = "このアプリを再スキャン", AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+        _btnRescan.Click += (s, e) => RescanSelected();
+        _btnRemove = new Button { Text = "選んだ構成を外す", AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+        _btnRemove.Click += (s, e) => RemoveSelectedComponent();
+        var extras = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = new Padding(0) };
+        extras.Controls.Add(_btnRescan, 0, 0);
+        extras.Controls.Add(ExtraNote("アプリを入れなおしたり更新したりしたとき、一緒に通すものを集めなおします。"), 1, 0);
+        extras.Controls.Add(_btnRemove, 0, 1);
+        extras.Controls.Add(ExtraNote("一緒に通すもののうち、不要なものを選んで外します（アプリ本体は外せません）。"), 1, 1);
 
         _lblCount = new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 4) };
 
-        var btnTry = new Button
+        _btnTry = new Button
         {
-            Text = "起動して確かめる",
+            Text = "止まるものを確かめる",
             Size = new Size(150, 32),
             Anchor = AnchorStyles.Right
         };
-        btnTry.Click += (s, e) => TryApps();
+        _btnTry.Click += (s, e) => TryApps();
 
-        var btnSave = new Button
+        _btnSave = new Button
         {
             Text = "保存",
             Size = new Size(120, 32),
             Anchor = AnchorStyles.Right
         };
-        btnSave.Click += async (s, e) =>
+        _btnSave.Click += async (s, e) =>
         {
-            btnSave.Enabled = false;
+            _saving = true;
+            UpdateSteps();
             try { await SaveAsync(); }
-            finally { btnSave.Enabled = true; }
+            finally
+            {
+                _saving = false;
+                if (!IsDisposed) UpdateSteps();
+            }
         };
 
         var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true, Margin = new Padding(0) };
@@ -166,29 +216,124 @@ internal sealed class AppPermissionPanel : UserControl
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.Controls.Add(_lblCount, 0, 0);
-        bottom.Controls.Add(btnTry, 1, 0);
-        bottom.Controls.Add(btnSave, 2, 0);
+        bottom.Controls.Add(_btnTry, 1, 0);
+        bottom.Controls.Add(_btnSave, 2, 0);
 
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 110));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.Controls.Add(accountRow, 0, 0);
-        layout.Controls.Add(guide, 0, 1);
-        layout.Controls.Add(viewRow, 0, 2);
-        layout.Controls.Add(_list, 0, 3);
-        layout.Controls.Add(_lblDetail, 0, 4);
-        layout.Controls.Add(_detail, 0, 5);
-        layout.Controls.Add(detailButtons, 0, 6);
-        layout.Controls.Add(bottom, 0, 7);
+        layout.Controls.Add(stepRow, 0, 1);
+        layout.Controls.Add(_lblNext, 0, 2);
+        layout.Controls.Add(viewRow, 0, 3);
+        layout.Controls.Add(_list, 0, 4);
+        layout.Controls.Add(bottom, 0, 5);
+        layout.Controls.Add(extraRow, 0, 6);
+        layout.Controls.Add(_detail, 0, 7);
+        layout.Controls.Add(extras, 0, 8);
         Controls.Add(layout);
 
         LoadApps();
+        _loading = false;
+        UpdateSteps();
     }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            _currentStepFont.Dispose();
+            _stepFont.Dispose();
+        }
+    }
+
+    private static Label ExtraNote(string text) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Anchor = AnchorStyles.Left,
+        ForeColor = SystemColors.GrayText
+    };
+
+    // ===== 手順 =====
+
+    /// <summary>許可するアプリとその構成を、比べられる形にする（許可していないものは固定に影響しないため入れない）。</summary>
+    private static string ContentOf(IEnumerable<AdminPolicy.AllowedApp> apps) =>
+        string.Join("\n", apps.Where(a => a.Allowed)
+            .Select(a => (a.Key + "|" + string.Join("|", a.Components.Select(c => c.Kind + ":" + c.Path)
+                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase))).ToUpperInvariant())
+            .OrderBy(x => x, StringComparer.Ordinal));
+
+    /// <summary>
+    /// チェックが変わったあとに段階を合わせる。一覧を画面に出すときは、行を入れている途中でもチェックの知らせが来る
+    /// （その時点では行をまだ読めない）ため、入れ終わってから1回だけ行う。
+    /// </summary>
+    private void QueueUpdateSteps()
+    {
+        if (_loading || _updateQueued || !IsHandleCreated) return;
+        _updateQueued = true;
+        BeginInvoke(() =>
+        {
+            _updateQueued = false;
+            if (!IsDisposed) UpdateSteps();
+        });
+    }
+
+    /// <summary>今の段階を太字にし、次にすることと押せるボタンを合わせる。</summary>
+    private void UpdateSteps()
+    {
+        if (_loading) return;
+        string content = ContentOf(CurrentApps());
+        bool any = _list.CheckedItems.Count > 0;
+        bool tried = any && content == _triedContent;
+        bool saved = tried && content == _savedContent;
+        int current = !any ? 0 : !tried ? 1 : saved ? -1 : 2;
+        // 開発中の記録：利用者がチェックをどう変え、どの段階へ移ったか。
+        var allowed = _list.CheckedItems.Cast<ListViewItem>().Select(i => $"{i.Text}<{((Candidate)i.Tag!).Key}>").ToHashSet();
+        if (_lastAllowed == null || !allowed.SetEquals(_lastAllowed) || current != _lastStep)
+        {
+            var before = _lastAllowed;
+            ExecutionLogger.Detail(() => $"AppPermission: 段階={(current < 0 ? "保存済み" : (current + 1).ToString())} 許可={allowed.Count} " +
+                (before == null ? $"最初の許可=[{string.Join(", ", allowed)}]"
+                    : $"加えた=[{string.Join(", ", allowed.Except(before))}] 外した=[{string.Join(", ", before.Except(allowed))}]"));
+            _lastAllowed = allowed;
+            _lastStep = current;
+        }
+        for (int i = 0; i < _steps.Length; i++)
+        {
+            _steps[i].Font = i == current ? _currentStepFont : _stepFont;
+            _steps[i].ForeColor = i == current ? SystemColors.WindowText : SystemColors.GrayText;
+        }
+        _lblNext.Text = current switch
+        {
+            0 => "次にすること：使ってよいアプリにチェックを入れてください。",
+            1 when _test is not { Entries.Count: > 0 } => "次にすること：先に、左の「画面の記録」で「起動テスト」をしてください（記録したアプリをまとめて確かめられます）。",
+            1 => "次にすること：チェックを見直したら、「止まるものを確かめる」を押してください。",
+            2 => "次にすること：確かめました。「保存」を押してください。",
+            _ => "保存してあります。次は左の「起動の固定」へ進んでください。"
+        };
+        _btnTry.Enabled = any && !_saving;
+        _btnSave.Enabled = tried && !saved && !_saving;
+    }
+
+    /// <summary>付帯機能のボタンは、対象を選んだときだけ押せる。</summary>
+    private void UpdateExtraButtons()
+    {
+        _btnRescan.Enabled = SelectedCandidate is { } c && CanScan(c);
+        _btnRemove.Enabled = SelectedCandidate != null && _detail.SelectedItems.Count > 0 &&
+                             _detail.SelectedItems[0].Tag is AdminPolicy.AppComponent;
+    }
+
+    /// <summary>再スキャンで集められるアプリか（ストアアプリはまとめて通り、通せないアプリは集めても使えない）。</summary>
+    private static bool CanScan(Candidate c) =>
+        c.Key.Contains('\\') && AppLockerRestriction.CannotAllowReason(c.Key) == null;
 
     // ===== 見せ方 =====
 
@@ -257,16 +402,22 @@ internal sealed class AppPermissionPanel : UserControl
 
     private void ShowDetail()
     {
+        FillDetail();
+        UpdateExtraButtons();
+    }
+
+    private void FillDetail()
+    {
         _detail.Items.Clear();
         var c = SelectedCandidate;
         if (c == null)
         {
-            _lblDetail.Text = "アプリを選ぶと、その構成（一緒に通すもの）をここに出します。";
+            _lblDetail.Text = "上の一覧でアプリを選ぶと、一緒に使えるようになるもの（構成）が出ます。";
             return;
         }
         var app = CompositionOf(c);
         _lblDetail.Text = $"{c.Name} の構成" +
-                          (app.ScannedAt is { } at ? $"（集めた日時 {at:yyyy/MM/dd HH:mm}）" : "（まだ集めていません。再スキャンで集めます）");
+                          (app.ScannedAt is { } at ? $"（集めた日時 {at:yyyy/MM/dd HH:mm}）" : CanScan(c) ? "（まだ集めていません。再スキャンで集めます）" : string.Empty);
         if (AppLockerRestriction.CannotAllowReason(c.Key) is { } reason)
         {
             _detail.Items.Add(new ListViewItem(new[] { c.Key, "通せない", reason }));
@@ -298,9 +449,9 @@ internal sealed class AppPermissionPanel : UserControl
         var c = SelectedCandidate;
         if (c == null) return;
         AppComposition.Rescan(CompositionOf(c));
-        _triedSinceChange = false;
         RefreshScope(c.Key);
         ShowDetail();
+        UpdateSteps();
     }
 
     private void RemoveSelectedComponent()
@@ -310,9 +461,9 @@ internal sealed class AppPermissionPanel : UserControl
             return;
         CompositionOf(c).Components.Remove(comp);
         ExecutionLogger.Info($"AppPermission: 構成から外す app={c.Name} path={comp.Path}");
-        _triedSinceChange = false;
         RefreshScope(c.Key);
         ShowDetail();
+        UpdateSteps();
     }
 
     private void RefreshScope(string key)
@@ -362,8 +513,11 @@ internal sealed class AppPermissionPanel : UserControl
     private void TryApps()
     {
         ScanUnscanned();
-        using var form = new AppTrialForm(CurrentApps(), AdminPolicy.Load(), _currentAccount);
+        UpdateSteps();
+        var apps = CurrentApps();
+        using var form = new AppTrialForm(apps, AdminPolicy.Load(), _currentAccount, _test, _recordedAt);
         var result = form.ShowDialog(FindForm());
+        _test = form.Test;
         if (!form.Finished)
             return;
         int added = 0;
@@ -381,11 +535,13 @@ internal sealed class AppPermissionPanel : UserControl
             added++;
         }
         // 確かめたあとで構成を加えた場合も、確かめた結果を受けたものとして扱う（加えたものは次の確かめで動く）。
-        _triedSinceChange = true;
+        _triedContent = ContentOf(CurrentApps());
         _triedAt = DateTime.Now;
+        _unconfirmed = form.Unconfirmed;
         RefreshScope(string.Empty);
         ShowDetail();
-        ExecutionLogger.Info($"AppPermission: 起動して確かめた result={result} added={added}");
+        UpdateSteps();
+        ExecutionLogger.Info($"AppPermission: 止まるものを確かめた result={result} added={added}");
     }
 
     private void LoadApps()
@@ -405,6 +561,8 @@ internal sealed class AppPermissionPanel : UserControl
             var profile = RestoreStateStore.Load(path, name);
             if (profile == null) continue;
             recordedAt = profile.UpdatedAt;
+            _test = LaunchTestRecord.LoadFor(profile);
+            _recordedAt = profile.UpdatedAt;
             foreach (var entry in profile.Entries)
             {
                 string key = KeyOf(entry);
@@ -501,7 +659,12 @@ internal sealed class AppPermissionPanel : UserControl
         UpdateCount();
         ShowDetail();
         _triedAt = policy.AppsTriedAt;
-        _triedSinceChange = !resetToStandard && policy.AppsTriedAt != null;
+        // 保存してある内容。以前に確かめた印があれば、同じ内容の間は確かめ済みとする（記録しなおしたあとは確かめなおす）。
+        if (!resetToStandard && policy.Apps.Count > 0)
+        {
+            _savedContent = ContentOf(policy.Apps);
+            if (policy.AppsTriedAt != null) _triedContent = _savedContent;
+        }
 
         ExecutionLogger.Info(
             $"AppPermission: アプリ一覧 remembered={rememberedCount} total={candidates.Count} savedPolicy={policy.Apps.Count} " +
@@ -730,6 +893,8 @@ internal sealed class AppPermissionPanel : UserControl
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
         ScanUnscanned();
         var apps = CurrentApps();
+        if (ContentOf(apps) != _triedContent)
+            return; // 確かめた内容と違う（ボタンは押せない状態のため、念のための確認）。
 
         // 保存の前に、変わることと、起動して確かめたかを見せて確認する（2026-12-22利用者合意：保存は利用者の確認必須）。
         var before = policy.Apps.Where(a => a.Allowed).Select(a => a.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -747,24 +912,27 @@ internal sealed class AppPermissionPanel : UserControl
                          (minus.Count > 0 ? "－ 使えなくなる：" + string.Join("、", minus) + "\n" : "") +
                          (changedComposition.Count > 0 ? "※ 構成が変わる：" + string.Join("、", changedComposition) + "\n" : "") +
                          (plus.Count + minus.Count + changedComposition.Count == 0 ? "許可するアプリは変わりません。\n" : "") +
-                         "\n" + (_triedSinceChange
-                             ? $"起動して確かめました（{_triedAt:yyyy/MM/dd HH:mm}）。"
-                             : "⚠ この内容では、まだ「起動して確かめる」をしていません。固定したあとに開けないアプリが出るおそれがあります。") +
+                         $"\n止まるものを確かめました（{_triedAt:yyyy/MM/dd HH:mm}）。" +
+                         (_unconfirmed.Count > 0 ? "\n⚠ 確かめきれていないアプリ：" + string.Join("、", _unconfirmed) : "") +
                          "\n\n保存しますか？";
         if (MessageBox.Show(FindForm(), confirm, Program.DisplayName, MessageBoxButtons.OKCancel,
-                _triedSinceChange ? MessageBoxIcon.Question : MessageBoxIcon.Warning) != DialogResult.OK)
+                MessageBoxIcon.Question) != DialogResult.OK)
         {
-            ExecutionLogger.Info($"AppPermission: 保存を取りやめ tried={_triedSinceChange}");
+            ExecutionLogger.Info($"AppPermission: 保存を取りやめ");
             return;
         }
 
         policy.ManagedAccount = _currentAccount;
         policy.Apps = apps;
         policy.AppsSavedAt = DateTime.Now;
-        policy.AppsTriedAt = _triedSinceChange ? _triedAt : null;
+        policy.AppsTriedAt = _triedAt;
 
         if (await _savePolicy(policy))
         {
+            _savedContent = ContentOf(apps);
+            foreach (var a in apps.Where(a => a.Allowed))
+                ExecutionLogger.Detail(() => $"AppPermission: 保存した許可 app={a.Name} key={a.Key} 範囲={AppComposition.Describe(a, a.Key)} 構成=[{string.Join(", ", a.Components.Select(c => $"{c.Kind}:{c.Path}({c.Source})"))}]");
+            ExecutionLogger.Detail(() => $"AppPermission: 確かめていないまま許可 [{string.Join(", ", _unconfirmed)}]");
             ExecutionLogger.Info($"AppPermission: 保存 managed={policy.ManagedAccount} allowed={policy.Apps.Count(a => a.Allowed)}/{policy.Apps.Count}");
             // 許可しても固定中は使えないアプリは、この時点で理由を知らせる（2026-12-22利用者合意）。
             var saved = AdminPolicy.Load();

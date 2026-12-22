@@ -139,6 +139,7 @@ public partial class MainForm
         if (index < 0 || index >= _pages.Count || index == _currentPage)
             return;
         _currentPage = index;
+        ExecutionLogger.Detail(() => $"MainForm: ページを開く {_pages[index].Title}");
 
         var old = _content.Controls.Cast<Control>().ToList();
         _content.Controls.Clear();
@@ -320,7 +321,8 @@ public partial class MainForm
     {
         var page = NewPage("画面の記録");
         AddRow(page, Note("今の画面を記録します。記録は1つだけで、記録しなおすと置き換わります。" +
-                          "起動を固定すると、起動アカウントでPCを起動するたびにこの画面を再現します。", gray: false));
+                          "起動を固定すると、起動アカウントでPCを起動するたびにこの画面を再現します。\n" +
+                          "記録したら「起動テスト」を押してください。開いているウィンドウを閉じて記録した画面を開きなおし、元どおりに戻るかを確かめます。", gray: false));
         var summary = AddRow(page, Note(string.Empty, gray: false));
         var list = AddRow(page, EntryList(), fill: true);
 
@@ -343,7 +345,9 @@ public partial class MainForm
             try { await RecordScreenAsync(); }
             finally { RefreshPage(); }
         };
-        AddRow(page, ButtonRow(btnRecord));
+        var btnTest = PageButton(LaunchTestPurpose, 150);
+        btnTest.Click += async (s, e) => await RunLaunchTestAsync();
+        AddRow(page, ButtonRow(btnRecord, btnTest));
 
         // 記録があれば記録を表示する。画面の読み取りは「今の画面を記録する」を押したときだけ行い、
         // 事前には行わない（2026-12-16利用者指示）。
@@ -352,12 +356,32 @@ public partial class MainForm
         {
             summary.Text = $"記録日時 {record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件";
             FillEntryList(list, record.Entries);
+            // 結果が1件もないもの（許可範囲で確かめただけ）は、起動テストは未実施として出す。
+            var test = LaunchTestRecord.LoadFor(record);
+            ShowTestResults(list, summary, test?.Entries.Count > 0 ? test : null);
         }
         else
         {
+            btnTest.Enabled = false;
             summary.Text = "記録はまだありません。";
         }
         return page;
+    }
+
+    /// <summary>起動テストの結果を、記録の一覧に並べて出す。</summary>
+    private static void ShowTestResults(ListView list, Label summary, LaunchTestRecord? test)
+    {
+        list.Columns.Insert(1, "起動テスト", 110);
+        list.Columns.Add("起動テストで分かったこと", 320);
+        foreach (ListViewItem item in list.Items)
+        {
+            var result = test?.Entries.FirstOrDefault(e => e.Index == item.Index);
+            item.SubItems.Insert(1, new ListViewItem.ListViewSubItem(item, test == null ? "未実施" : DescribeTestResult(result?.Result)));
+            item.SubItems.Add(result?.Summary ?? string.Empty);
+        }
+        summary.Text += test == null
+            ? "　起動テスト 未実施"
+            : $"　起動テスト {test.TestedAt:yyyy/MM/dd HH:mm}（{list.Items.Count} 件中 {test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal)} 件が記録どおり）";
     }
 
     // ===== 2. 許可範囲は AppPermissionPanel（起動アカウントの選択を含む） =====

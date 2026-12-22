@@ -19,14 +19,19 @@ internal sealed class AppObserver : IDisposable
     private readonly List<Seen> _started = new();
     private readonly object _lock = new();
     private readonly System.Threading.Timer _timer;
+    private readonly List<Seen> _initial;
+    private HashSet<int> _alive;
     private bool _disposed;
 
     public AppObserver()
     {
         _session = System.Diagnostics.Process.GetCurrentProcess().SessionId;
         // 始めた時点で動いていたものは、親をたどるためだけに覚える（新しく動いたものには数えない）。
-        foreach (var p in Snapshot())
+        _initial = Snapshot();
+        foreach (var p in _initial)
             _known[p.Pid] = p;
+        _alive = _initial.Select(p => p.Pid).ToHashSet();
+        ExecutionLogger.Detail(() => $"AppObserver: 始めた時点で動いていたもの [{string.Join(", ", _initial.Select(p => p.Path).Distinct(StringComparer.OrdinalIgnoreCase))}]");
         _timer = new System.Threading.Timer(_ => Poll(), null, 500, 500);
         ExecutionLogger.Info($"AppObserver: 開始 session={_session} running={_known.Count}");
     }
@@ -36,6 +41,9 @@ internal sealed class AppObserver : IDisposable
     {
         get { lock (_lock) return _started.ToList(); }
     }
+
+    /// <summary>始めた時点で、すでに動いていたもの。</summary>
+    public IReadOnlyList<Seen> AlreadyRunning => _initial;
 
     /// <summary>親を順にたどる（自分は含まない。始めた時点で動いていたものも含む）。</summary>
     public List<Seen> Ancestors(Seen seen)
@@ -62,6 +70,8 @@ internal sealed class AppObserver : IDisposable
         try
         {
             var now = Snapshot();
+            var added = new List<Seen>();
+            var ended = new List<Seen>();
             lock (_lock)
             {
                 foreach (var p in now)
@@ -70,8 +80,17 @@ internal sealed class AppObserver : IDisposable
                         continue;
                     _known[p.Pid] = p;
                     _started.Add(p);
+                    added.Add(p);
                 }
+                var alive = now.Select(p => p.Pid).ToHashSet();
+                ended.AddRange(_alive.Where(id => !alive.Contains(id) && _known.ContainsKey(id)).Select(id => _known[id]));
+                _alive = alive;
             }
+            // 0.5秒より短く終わったものは、ここには出ない（固定中なら Windows の記録で追える）。
+            foreach (var p in added)
+                ExecutionLogger.Detail(() => $"AppObserver: 動いた pid={p.Pid} path={p.Path} 呼び出し元=[{string.Join(" < ", Ancestors(p).Select(a => $"{Path.GetFileName(a.Path)}({a.Pid})"))}] parentPid={p.ParentPid}");
+            foreach (var p in ended)
+                ExecutionLogger.Detail(() => $"AppObserver: 終わった pid={p.Pid} path={p.Path}");
         }
         catch (Exception ex)
         {
@@ -107,6 +126,9 @@ internal sealed class AppObserver : IDisposable
         }
         return list;
     }
+
+    /// <summary>動いているプログラムの場所（読めなければ null）。</summary>
+    public static string? PathOf(int pid) => ImagePath(pid);
 
     private static string? ImagePath(int pid)
     {

@@ -20,6 +20,12 @@ internal static class ExecutionLogger
     private static readonly TimeSpan MaxLogAge = TimeSpan.FromDays(14);
     private static string? _logFilePath;
 
+    /// <summary>
+    /// 開発中の詳しい記録（Detail）を残すか（2026-12-23利用者指示：開発の間は詳しく残し、リリース版では要らない）。
+    /// リリース版を作るときは false にする。Info・Warn・Error はこの設定に関係なく残る。
+    /// </summary>
+    internal static readonly bool DetailEnabled = true;
+
     private static string LogDirectory => AppPaths.LogsDirectory;
 
     public static string LogFilePath => EnsureInitialized();
@@ -44,6 +50,16 @@ internal static class ExecutionLogger
     public static void Info(string message, string? category = null, string? step = null, string? targetApp = null)
     {
         Write("INFO", message, category, step, targetApp);
+    }
+
+    /// <summary>開発中だけ残す詳しい記録。文の組み立てに手間がかかるため、呼ぶ側は関数で渡す。</summary>
+    public static void Detail(Func<string> message)
+    {
+        if (!DetailEnabled) return;
+        string text;
+        try { text = message(); }
+        catch (Exception ex) { text = "詳しい記録を作れなかった " + ex.Message; }
+        Write("DETAIL", text);
     }
 
     public static void Warn(string message, string? category = null, string? step = null, string? targetApp = null)
@@ -81,10 +97,7 @@ internal static class ExecutionLogger
 
             _logFilePath = Path.Combine(LogDirectory, "current.log");
 
-            File.AppendAllText(
-                _logFilePath,
-                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [INFO] Log started pid={Environment.ProcessId}{Environment.NewLine}",
-                Encoding.UTF8);
+            Append(_logFilePath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [INFO][P{Environment.ProcessId}] Log started pid={Environment.ProcessId}{Environment.NewLine}");
 
             return _logFilePath;
         }
@@ -171,11 +184,39 @@ internal static class ExecutionLogger
     {
         var path = EnsureInitialized();
         var tags = BuildTags(category, step, targetApp);
-        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{level}]{tags} {message}{Environment.NewLine}";
+        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{level}][P{Environment.ProcessId}]{tags} {message}{Environment.NewLine}";
 
         lock (Sync)
         {
-            File.AppendAllText(path, line, Encoding.UTF8);
+            Append(path, line);
+        }
+    }
+
+    /// <summary>
+    /// 1行を書き足す。本体・再現・補助役が同じファイルへ書くため、ほかが書いている間は少し待って書きなおす。
+    /// 書けなくても（最長約1秒）、記録のために本来の処理を止めない。
+    /// </summary>
+    private static void Append(string path, string line)
+    {
+        byte[] body = Encoding.UTF8.GetBytes(line);
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+                if (stream.Position == 0)
+                    stream.Write(Encoding.UTF8.Preamble);
+                stream.Write(body);
+                return;
+            }
+            catch (IOException)
+            {
+                Thread.Sleep(10);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
         }
     }
 

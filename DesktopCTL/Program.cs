@@ -134,7 +134,9 @@ static class Program
         }
 
         AppPaths.Initialize();
-        ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] ===");
+        ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] version={typeof(Program).Assembly.GetName().Version} ===");
+        ExecutionLogger.Detail(() => $"環境 account={AccountRole.CurrentAccountName} elevated={AccountRole.IsElevated()} os={Environment.OSVersion.Version} " +
+                                     $"PCの起動={DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64):yyyy-MM-dd HH:mm:ss} exe={Environment.ProcessPath}");
         foreach (var warning in AppPaths.MigrationWarnings)
             ExecutionLogger.Warn(warning);
 

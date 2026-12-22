@@ -269,8 +269,16 @@ public partial class MainForm : Form
         }
 
         ExecutionLogger.Info($"RestoreOnStartup: 記録から{profile.Entries.Count}件を確認なしで復元");
+        // 開発中の記録：再起動後の再現で動いたものと、PCを起動してから止められたもの。
+        using var observer = ExecutionLogger.DetailEnabled ? new AppObserver() : null;
         if (await RestoreProfileAsync(profile, "起動時の復元") && _isAdminAccount)
             await RestoreElevatedAppsAsync(profile, "起動時の復元");
+        if (observer != null)
+        {
+            await Task.Delay(5000);
+            var bootedAt = DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
+            await Task.Run(() => LogBlockedSince(bootedAt, "起動時の復元"));
+        }
     }
 
     /// <summary>
@@ -365,7 +373,7 @@ public partial class MainForm : Form
 
             RestoreStateStore.Save(AppPaths.SnapshotPath, profile);
             ExecutionLogger.Info($"画面の記録を保存 path={AppPaths.SnapshotPath} entries={profile.Entries.Count}");
-            MessageBox.Show(this, $"今の画面を記録しました。\n（{profile.Entries.Count}件）", Program.DisplayName,
+            MessageBox.Show(this, $"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。", Program.DisplayName,
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
 
             // 固定中なら、タスクバーの並びも新しい記録から作り直す（段階A。次の起動から反映）。

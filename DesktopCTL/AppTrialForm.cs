@@ -1,13 +1,11 @@
-using System.Diagnostics;
-
 namespace DesktopCTL;
 
 /// <summary>
-/// 許可範囲を、保存の前に起動して確かめる画面（2026-12-22利用者合意。案）。
-/// 確かめている間は Windows の制限を書き換えない（止めない）。新しく動いたプログラムを親子のつながりで追い、
-/// 今の許可範囲（チェックとアプリの構成）なら止まるはずのものを、どのアプリから動いたかとあわせて出す。
+/// 今のチェックで止まるものを確かめる画面（2026-12-23利用者合意。もとの「起動して確かめる」を置き換えた）。
+/// 「起動テスト」（画面の記録）で集めたプログラムを、今の許可範囲（チェックとアプリの構成）で判定し、
+/// 止まるはずのものを、どのアプリから動いたかとあわせて出す。Windows の制限は書き換えない（止めない）。
+/// 記録した画面にないアプリは「未確認」と出し、ボタン1つで1つずつ自動で開いて履歴を集める（AppProbe）。固定中は、実際に止められたものも Windows の記録から加える。
 /// 利用者が選んだものを、そのアプリの構成に加える（保存は許可範囲の「保存」で行う）。
-/// 固定中に確かめると、実際に止められたものも Windows の記録から加えて出す。
 /// </summary>
 internal sealed class AppTrialForm : Form
 {
@@ -15,43 +13,42 @@ internal sealed class AppTrialForm : Form
     public List<(string AppKey, string Path, string Source)> Accepted { get; } = new();
     /// <summary>「確認を終える」まで進んだか。</summary>
     public bool Finished { get; private set; }
+    /// <summary>許可しているが、動くところを確かめていないアプリの名前。</summary>
+    public List<string> Unconfirmed { get; private set; } = new();
 
     private const string NoApp = "（加えない）";
+    private const string FromBlocked = "止められた記録";
 
     private readonly List<AdminPolicy.AllowedApp> _apps;
     private readonly AdminPolicy? _policy;
     private readonly string _account;
+    private readonly DateTime? _recordedAt;
     private readonly DateTime _startedAt = DateTime.Now;
-    private readonly AppObserver _observer = new();
+    private CancellationTokenSource? _probing;
+    /// <summary>集めた履歴（自動で確かめた分を含む。まだ何もなければ null）。</summary>
+    public LaunchTestRecord? Test { get; private set; }
     private readonly Label _lblStatus;
     private readonly Label _lblGuide;
     private readonly DataGridView _grid;
-    private readonly Button _btnRestore;
+    private readonly Button _btnProbe;
     private readonly Button _btnFinish;
-    private readonly Button _btnAccept;
-    private readonly System.Windows.Forms.Timer _tick = new() { Interval = 1000 };
+    private readonly Button _btnCancel;
 
-    public AppTrialForm(List<AdminPolicy.AllowedApp> apps, AdminPolicy? policy, string account)
+    public AppTrialForm(List<AdminPolicy.AllowedApp> apps, AdminPolicy? policy, string account, LaunchTestRecord? test, DateTime? recordedAt)
     {
         _apps = apps;
         _policy = policy;
         _account = account;
-        Text = Program.DisplayName + " - 起動して確かめる";
+        Test = test;
+        _recordedAt = recordedAt;
+        Text = Program.DisplayName + " - 止まるものを確かめる";
         Size = new Size(980, 620);
+        MinimumSize = new Size(760, 420);
         StartPosition = FormStartPosition.CenterParent;
         Font = new Font("Meiryo UI", 9F);
 
-        _lblGuide = new Label
-        {
-            Dock = DockStyle.Top,
-            AutoSize = false,
-            Height = 70,
-            Padding = new Padding(8),
-            Text = "いま許可範囲でチェックしているアプリを、ふだんどおりに開いて使ってください（閉じて開きなおす、使う機能を操作する）。\n" +
-                   "確かめている間は止めません。許可範囲のままなら止まるはずのものを集め、どのアプリから動いたかとあわせて出します。\n" +
-                   "終わったら「確認を終える」を押してください。"
-        };
-        _lblStatus = new Label { Dock = DockStyle.Top, Height = 24, Padding = new Padding(8, 4, 8, 0) };
+        _lblGuide = new Label { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(8, 8, 8, 4) };
+        _lblStatus = new Label { AutoSize = true, Dock = DockStyle.Fill, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 0, 8, 6) };
 
         _grid = new DataGridView
         {
@@ -59,146 +56,221 @@ internal sealed class AppTrialForm : Form
             AllowUserToAddRows = false,
             AllowUserToDeleteRows = false,
             RowHeadersVisible = false,
+            BackgroundColor = SystemColors.Window,
             SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            Visible = false
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
         };
         var appColumn = new DataGridViewComboBoxColumn { HeaderText = "加えるアプリ", FillWeight = 22, FlatStyle = FlatStyle.Flat };
         appColumn.Items.Add(NoApp);
-        foreach (var a in _apps.Where(a => a.Allowed && a.Key.Contains('\\')))
-            appColumn.Items.Add(Label(a));
+        foreach (var label in _apps.Where(a => a.Allowed && a.Key.Contains('\\')).Select(Label).Distinct())
+            appColumn.Items.Add(label);
         _grid.Columns.Add(appColumn);
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "プログラム", FillWeight = 44, ReadOnly = true });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "止まるプログラム", FillWeight = 44, ReadOnly = true });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "どこから", FillWeight = 16, ReadOnly = true });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "判定", FillWeight = 18, ReadOnly = true });
 
-        _btnRestore = new Button { Text = "記録した画面を開く", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
-        _btnRestore.Click += (s, e) => OpenRecordedScreen();
+        _btnProbe = new Button { Text = "未確認のアプリを自動で確かめる", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
+        _btnProbe.Click += async (s, e) => await ProbeAsync();
         _btnFinish = new Button { Text = "確認を終える", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
         _btnFinish.Click += (s, e) => Finish();
-        _btnAccept = new Button { Text = "選んだものを構成に加える", AutoSize = true, Padding = new Padding(8, 2, 8, 2), Visible = false };
-        _btnAccept.Click += (s, e) => AcceptSelected();
-        var btnClose = new Button { Text = "閉じる", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
-        btnClose.Click += (s, e) => Close();
-
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(6) };
-        buttons.Controls.Add(btnClose);
-        buttons.Controls.Add(_btnAccept);
+        _btnCancel = new Button { Text = "やめる", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
+        _btnCancel.Click += (s, e) =>
+        {
+            if (_probing != null) _probing.Cancel();
+            else Close();
+        };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(6) };
+        buttons.Controls.Add(_btnCancel);
         buttons.Controls.Add(_btnFinish);
-        buttons.Controls.Add(_btnRestore);
+        buttons.Controls.Add(_btnProbe);
 
-        Controls.Add(_grid);
-        Controls.Add(_lblStatus);
-        Controls.Add(_lblGuide);
-        Controls.Add(buttons);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.Controls.Add(_lblGuide, 0, 0);
+        layout.Controls.Add(_lblStatus, 0, 1);
+        layout.Controls.Add(_grid, 0, 2);
+        layout.Controls.Add(buttons, 0, 3);
+        Controls.Add(layout);
 
-        _tick.Tick += (s, e) =>
-            _lblStatus.Text = $"確かめています（{(int)(DateTime.Now - _startedAt).TotalSeconds} 秒）。新しく動いたもの {_observer.Started.Count} 件";
-        _tick.Start();
-        FormClosed += (s, e) => { _tick.Dispose(); _observer.Dispose(); };
-        ExecutionLogger.Info($"AppTrial: 開始 account={_account} allowed={_apps.Count(a => a.Allowed)}");
+        // 確かめている途中で閉じようとしたら、まず中止する（開いたアプリを片づけてから閉じられるように）。
+        FormClosing += (s, e) =>
+        {
+            if (_probing == null) return;
+            _probing.Cancel();
+            e.Cancel = true;
+        };
+        FormClosed += (s, e) => ExecutionLogger.Info($"AppTrial: 閉じた finished={Finished}");
+        ExecutionLogger.Info($"AppTrial: 開始 account={_account} allowed={_apps.Count(a => a.Allowed)} testedAt={Test?.TestedAt:yyyy-MM-dd HH:mm:ss}");
+        Judge();
     }
 
     private static string Label(AdminPolicy.AllowedApp a) => $"{a.Name}（{Path.GetFileName(a.Key)}）";
 
-    /// <summary>「元の画面に戻す」と同じく、記録した画面を開く（開いているものはそのまま）。</summary>
-    private void OpenRecordedScreen()
+    /// <summary>未確認のアプリを1つずつ自動で開き、動いたものを集めて判定しなおす。</summary>
+    private async Task ProbeAsync()
     {
+        if (_probing != null) return;
+        _probing = new CancellationTokenSource();
+        _btnProbe.Enabled = _btnFinish.Enabled = _grid.Enabled = false;
+        _btnCancel.Text = "中止";
+        var test = Test ??= new LaunchTestRecord { RecordedAt = _recordedAt ?? default };
+        if (test.StartedAt == default) test.StartedAt = _startedAt;
+        // もう一度押したときは、確かめきれなかったものをやりなおす。
+        test.Probes.RemoveAll(p => !p.Ok);
         try
         {
-            string self = Environment.ProcessPath ?? Application.ExecutablePath;
-            Process.Start(new ProcessStartInfo(self, StartupRegistration.RestoreArgument) { UseShellExecute = false });
-            ExecutionLogger.Info("AppTrial: 記録した画面を開く");
+            // 実行ファイルが .exe のものから。同じアプリの別の入口は、先に確かめた分で済む。
+            var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var targets = FindUnconfirmed().OrderBy(a => a.Key.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
+            for (int i = 0; i < targets.Count && !_probing.IsCancellationRequested; i++)
+            {
+                if (!FindUnconfirmed().Contains(targets[i]) || !tried.Add(targets[i].Key)) continue;
+                _lblStatus.Text = $"自動で確かめています（{i + 1}／{targets.Count}）：{targets[i].Name}　※終わるまで、マウスやキーボードの操作は控えてください。";
+                test.Probes.Add(await AppProbe.RunAsync(targets[i], test.Programs, _probing.Token));
+            }
+            if (_recordedAt != null) test.Save();
         }
         catch (Exception ex)
         {
-            ExecutionLogger.Error("AppTrial: 記録した画面を開けなかった", ex);
-            MessageBox.Show(this, "記録した画面を開けませんでした。\n" + ex.Message, Program.DisplayName,
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ExecutionLogger.Error("AppTrial: 自動の確かめに失敗", ex);
+            MessageBox.Show(this, "自動で確かめる処理を続けられませんでした。\n" + ex.Message, Program.DisplayName,
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _probing.Dispose();
+            _probing = null;
+            _btnCancel.Text = "やめる";
+            _btnFinish.Enabled = _grid.Enabled = true;
+            Activate();
+            Judge();
         }
     }
 
-    private void Finish()
+    /// <summary>集めたものを今の許可範囲で判定し、止まるはずのものを一覧にする。選びかけの内容は残す。</summary>
+    private void Judge()
     {
-        _tick.Stop();
-        Finished = true;
-        _btnFinish.Enabled = false;
-        _btnRestore.Enabled = false;
+        var chosen = _grid.Rows.Cast<DataGridViewRow>()
+            .ToDictionary(r => (string)r.Tag!, r => r.Cells[0].Value as string, StringComparer.OrdinalIgnoreCase);
 
+        var programs = Test?.Programs ?? new();
         var rows = new List<(string Path, AdminPolicy.AllowedApp? App, string From, string Judge)>();
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        int covered = 0;
-        string self = Environment.ProcessPath ?? Application.ExecutablePath;
-
-        foreach (var s in _observer.Started)
+        int passes = 0;
+        foreach (var p in programs)
         {
-            if (!seenPaths.Add(s.Path))
+            if (seenPaths.Contains(p.Path))
                 continue;
-            if (AppComposition.SamePath(s.Path, self) || IsCovered(s.Path))
+            // そのプログラム自身と呼び出し元を近い順に見て、最初に見つかった「許可したアプリ」を、加える先の候補にする。
+            var owner = p.Parents.Prepend(p.Path)
+                .Select(path => _apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, path)))
+                .FirstOrDefault(a => a != null);
+            // 裏で動いていたものは、許可したアプリに関わるものだけを見る（ほかの常駐アプリまで並べない）。
+            if (p.AlreadyRunning && owner == null)
+                continue;
+            seenPaths.Add(p.Path);
+            bool pass = PermissionJudge.Passes(p.Path, _apps, _policy);
+            ExecutionLogger.Detail(() => $"AppTrial: 判定 {(pass ? "動く" : "止まる")} path={p.Path} app={owner?.Name ?? "-"} 裏で={p.AlreadyRunning} 呼び出し元=[{string.Join(" < ", p.Parents)}]");
+            if (pass)
             {
-                covered++;
+                passes++;
                 continue;
             }
-            // 親を順にたどり、最初に見つかった「許可したアプリ」を、加える先の候補にする。
-            var owner = _observer.Ancestors(s)
-                .Select(p => _apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, p.Path)))
-                .FirstOrDefault(a => a != null);
-            var parent = _observer.Ancestors(s).FirstOrDefault();
-            rows.Add((s.Path, owner, parent == null ? "（不明）" : Path.GetFileName(parent.Path), JudgeText(s.Path)));
+            string from = p.AlreadyRunning ? "裏で動いていた"
+                : owner == null && p.DuringApp != null ? $"{p.DuringApp} を開いている間"
+                : p.Parents.Count > 0 ? Path.GetFileName(p.Parents[0]) : "（不明）";
+            rows.Add((p.Path, owner, from, JudgeText(p.Path)));
         }
 
         // 実際に止められたもの（固定中に確かめたとき）。親は分からない。
+        var since = Test?.StartedAt ?? _startedAt;
         var blocked = BlockedAppLog.Read(_account, _policy);
-        foreach (var item in blocked.Items.Where(i => i.Stopped && !i.IsPackage && i.Last >= _startedAt))
+        foreach (var item in blocked.Items.Where(i => i.Stopped && !i.IsPackage && i.Last >= since))
         {
             string path = Environment.ExpandEnvironmentVariables(item.Target);
-            if (!seenPaths.Add(path))
+            // 今の許可範囲なら動くもの（止められたあとに許可したもの）は出さない。
+            if (!seenPaths.Add(path) || PermissionJudge.Passes(path, _apps, _policy))
                 continue;
-            rows.Add((path, null, "止められた記録", "止められた：" + JudgeText(path)));
+            var owner = _apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, path));
+            rows.Add((path, owner, FromBlocked, "止められた：" + JudgeText(path)));
         }
 
         _grid.Rows.Clear();
         foreach (var r in rows)
         {
-            int i = _grid.Rows.Add(r.App != null && AppComposition.RefuseReason(r.Path, _policy) == null ? Label(r.App) : NoApp,
-                r.Path, r.From, r.Judge);
+            bool refused = AppComposition.RefuseReason(r.Path, _policy) != null;
+            string value = refused ? NoApp
+                : chosen.TryGetValue(r.Path, out var kept) && kept != null ? kept
+                : r.App != null && r.App.Key.Contains('\\') ? Label(r.App) : NoApp;
+            int i = _grid.Rows.Add(value, r.Path, r.From, r.Judge);
             _grid.Rows[i].Tag = r.Path;
-            if (AppComposition.RefuseReason(r.Path, _policy) != null)
-                _grid.Rows[i].Cells[0].ReadOnly = true;
+            _grid.Rows[i].Cells[0].ReadOnly = refused;
         }
-        _grid.Visible = true;
-        _btnAccept.Visible = rows.Count > 0;
-        _lblGuide.Text = rows.Count == 0
-            ? $"新しく動いた {covered} 件は、どれも今の許可範囲で動きます。止まるはずのものはありませんでした。\n「閉じる」で許可範囲に戻り、保存してください。"
-            : $"新しく動いた {covered + rows.Count} 件のうち、{rows.Count} 件は今の許可範囲では止まるはずです。\n" +
-              "アプリの一部として通すものは「加えるアプリ」を選び、「選んだものを構成に加える」を押してください。加えないものは止まります。";
-        _lblStatus.Text = blocked.Error ?? string.Empty;
-        ExecutionLogger.Info($"AppTrial: 終了 covered={covered} notCovered={rows.Count} " +
+
+        var failed = (Test?.Probes ?? new()).Where(p => !p.Ok && _apps.Any(a => a.Allowed && a.Key == p.Key)).ToList();
+        var unconfirmed = FindUnconfirmed();
+        var notYet = unconfirmed.Where(a => failed.All(p => p.Key != a.Key)).Select(a => a.Name).Distinct().ToList();
+        Unconfirmed = unconfirmed.Select(a => a.Name).Distinct().ToList();
+        bool launched = Test?.Entries.Count > 0;
+        string head = rows.Count > 0 ? $"今のチェックでは、次の {rows.Count} 件が止まります。" +
+                "\nアプリの一部として使えるようにするものは「加えるアプリ」を選んでください。「（加えない）」のものは止まります。"
+            : programs.Count > 0 ? "これまでに集めた履歴では、止まるものはありません。"
+            : "まだ履歴がありません。";
+        if (!launched)
+            head += "\n※この記録では、まだ「起動テスト」をしていません。先に「画面の記録」で行うと、記録した画面をまとめて確かめられます。";
+        if (notYet.Count > 0)
+            head += $"\n\n未確認のアプリ：{string.Join("、", notYet)}" +
+                    "\n「未確認のアプリを自動で確かめる」を押すと、1つずつ開いて履歴を集め、閉じます。";
+        if (failed.Count > 0)
+            head += "\n\n確かめきれなかったアプリ：" + string.Join("、", failed.Select(p => $"{p.Name}（{p.Note}）"));
+        _btnProbe.Enabled = unconfirmed.Count > 0;
+        _lblGuide.Text = head;
+        _lblStatus.Text = blocked.Error ?? "よければ「確認を終える」を押してください。";
+        ExecutionLogger.Info($"AppTrial: 判定 passes={passes} stops={rows.Count} probes={Test?.Probes.Count ?? 0} unconfirmed=[{string.Join(", ", Unconfirmed)}] " +
                              $"[{string.Join(", ", rows.Select(r => (r.App?.Name ?? "-") + "=" + r.Path))}]");
     }
 
-    private void AcceptSelected()
+    /// <summary>許可したアプリのうち、動くところを確かめきれていないもの。基本の道具・Windows の中・ストアアプリは数えない。</summary>
+    private List<AdminPolicy.AllowedApp> FindUnconfirmed()
     {
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var probes = Test?.Probes ?? new();
+        var opened = (Test?.Programs ?? new()).Where(p => !p.AlreadyRunning).Select(p => p.Path).ToList();
+        return _apps.Where(a => a.Allowed && a.Key.Contains('\\') &&
+                                !AppCatalog.IsBasicTool(a.Key) && !AppCatalog.IsUnder(a.Key, windows) &&
+                                AppLockerRestriction.CannotAllowReason(a.Key) == null)
+            .Where(a => probes.FirstOrDefault(p => p.Key == a.Key) is { } probe
+                ? !probe.Ok
+                : !opened.Any(path => AppComposition.Covers(a, path)))
+            .ToList();
+    }
+
+    private void Finish()
+    {
+        _grid.EndEdit();
         Accepted.Clear();
         foreach (DataGridViewRow row in _grid.Rows)
         {
             string? label = row.Cells[0].Value as string;
+            ExecutionLogger.Detail(() => $"AppTrial: 利用者の選択 加えるアプリ={label} path={row.Tag} 判定={row.Cells[3].Value}");
             if (label == null || label == NoApp || row.Tag is not string path)
                 continue;
-            var app = _apps.FirstOrDefault(a => Label(a) == label);
+            var app = _apps.FirstOrDefault(a => a.Allowed && Label(a) == label);
             if (app == null) continue;
-            string source = (row.Cells[2].Value as string) == "止められた記録"
+            string source = (row.Cells[2].Value as string) == FromBlocked
                 ? AppComposition.SourceBlocked
                 : AppComposition.SourceObserved;
             Accepted.Add((app.Key, path, source));
         }
-        ExecutionLogger.Info($"AppTrial: 構成に加える [{string.Join(", ", Accepted.Select(a => a.AppKey + "<=" + a.Path))}]");
+        Finished = true;
+        ExecutionLogger.Info($"AppTrial: 確認を終えた 構成に加える [{string.Join(", ", Accepted.Select(a => a.AppKey + "<=" + a.Path))}]");
         DialogResult = DialogResult.OK;
         Close();
     }
-
-    /// <summary>今の許可範囲で動くか。実際に書くルールと同じ判定（PermissionJudge）。</summary>
-    private bool IsCovered(string path) => PermissionJudge.Passes(path, _apps, _policy);
 
     private string JudgeText(string path) =>
         AppComposition.RefuseReason(path, _policy) is { } reason ? "加えられない：" + reason : "許可範囲の外";

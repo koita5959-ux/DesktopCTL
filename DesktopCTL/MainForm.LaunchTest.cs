@@ -100,7 +100,8 @@ public partial class MainForm
             message = all
                 ? $"{record.Entries.Count} 件すべて、記録したとおりに開きました。\n\n次は「許可範囲」へ進んでください。"
                 : $"{record.Entries.Count} 件のうち {normal} 件が、記録したとおりに開きました。\n\n" +
-                  "残りは、一覧の「起動テスト」の欄で確かめてください。";
+                  "残りは、一覧の「起動テスト」の欄で確かめてください。\n" +
+                  "画面を整えて「今の画面を記録する」からやりなおし、思いどおりに開くまで繰り返してください。";
             if (!all) icon = MessageBoxIcon.Warning;
         }
         catch (Exception ex)

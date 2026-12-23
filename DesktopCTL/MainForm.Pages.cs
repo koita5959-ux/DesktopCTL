@@ -322,7 +322,8 @@ public partial class MainForm
         var page = NewPage("画面の記録");
         AddRow(page, Note("今の画面を記録します。記録は1つだけで、記録しなおすと置き換わります。" +
                           "起動を固定すると、起動アカウントでPCを起動するたびにこの画面を再現します。\n" +
-                          "記録したら「起動テスト」を押してください。開いているウィンドウを閉じて記録した画面を開きなおし、元どおりに戻るかを確かめます。", gray: false));
+                          "「起動テスト」は、開いているウィンドウを閉じて記録した画面を開きなおし、元どおりに戻るかを確かめます。\n" +
+                          "画面を整える → 記録する → 起動テスト を、思いどおりに開くまで繰り返してください。", gray: false));
         var summary = AddRow(page, Note(string.Empty, gray: false));
         var list = AddRow(page, EntryList(), fill: true);
 
@@ -347,7 +348,19 @@ public partial class MainForm
         };
         var btnTest = PageButton(LaunchTestPurpose, 150);
         btnTest.Click += async (s, e) => await RunLaunchTestAsync();
-        AddRow(page, ButtonRow(btnRecord, btnTest));
+        // 次にすることは、押したあとに目に入るボタンの右に出す（2026-12-23利用者の指示）。
+        var next = new Label { Dock = DockStyle.Fill, Height = 54, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(8, 0, 0, 0) };
+        next.Font = new Font(Font, FontStyle.Bold);
+        var buttons = ButtonRow(btnRecord, btnTest);
+        buttons.Anchor = AnchorStyles.Left;
+        buttons.Margin = new Padding(0);
+        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, Height = 54, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        bottom.Controls.Add(buttons, 0, 0);
+        bottom.Controls.Add(next, 1, 0);
+        AddRow(page, bottom);
 
         // 記録があれば記録を表示する。画面の読み取りは「今の画面を記録する」を押したときだけ行い、
         // 事前には行わない（2026-12-16利用者指示）。
@@ -359,11 +372,17 @@ public partial class MainForm
             // 結果が1件もないもの（許可範囲で確かめただけ）は、起動テストは未実施として出す。
             var test = LaunchTestRecord.LoadFor(record);
             ShowTestResults(list, summary, test?.Entries.Count > 0 ? test : null);
+            next.Text = test is not { Entries.Count: > 0 }
+                ? "次は「起動テスト」を押して、元どおりに開くかを確かめてください。"
+                : test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal) == record.Entries.Count
+                    ? "記録と起動テストが完了しました。左の「許可範囲」へ進んでください。"
+                    : "記録どおりに開かないものがあります。画面を整えて記録しなおすか、問題なければ「許可範囲」へ進んでください。";
         }
         else
         {
             btnTest.Enabled = false;
             summary.Text = "記録はまだありません。";
+            next.Text = "起動時に出したい画面を整えて、「今の画面を記録する」を押してください。";
         }
         return page;
     }

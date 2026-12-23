@@ -469,6 +469,24 @@ namespace DesktopCTL
             return false;
         }
 
+        /// <summary>
+        /// ウインドウのタイトルが「拡張子を除いたファイル名 - アプリ名」か。
+        /// Windows の「登録されている拡張子は表示しない」（初めの状態）では、ペイントのタイトルに
+        /// 拡張子が出ない（2026-12-23 標準_A 実機、v1.24.07。pic.png が「pic - Paint」）。
+        /// 拡張子の違う同名のファイルとは見分けられないため、起動時の指定など別の根拠と合わせて使う。
+        /// </summary>
+        public static bool TitleIsFileNameWithoutExtension(string title, string? fileName)
+        {
+            string name = Path.GetFileNameWithoutExtension(fileName ?? string.Empty);
+            if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(name))
+                return false;
+
+            const string separator = " - ";
+            string shown = title.TrimStart('*', ' ');
+            return shown.StartsWith(name + separator, StringComparison.OrdinalIgnoreCase) &&
+                   !shown[(name.Length + separator.Length)..].Contains(separator, StringComparison.Ordinal);
+        }
+
         public static bool IsTeamsAuxiliaryWindowTitle(string title)
         {
             return title.Equals("Default IME", StringComparison.OrdinalIgnoreCase) ||

@@ -39,7 +39,8 @@ internal sealed class AppPermissionPanel : UserControl
 
     /// <summary>アプリごとの構成（保存済みのものと、この画面で集めた・加えたもの）。保存のときに一緒に書く。</summary>
     private readonly Dictionary<string, AdminPolicy.AllowedApp> _composition = new(StringComparer.OrdinalIgnoreCase);
-    // 手順（2026-12-23利用者合意）：①チェック → ②止まるものを確かめる（起動テストの結果を使う） → ③保存。②が済むまで保存は押せない。
+    // 手順（2026-12-23利用者合意）：①チェック → ②関連チェック（起動テストの結果を使う） → ③保存。②が済むまで保存は押せない。
+    // ②は、今の記録で起動テストを済ませるまで押せない（2026-12-23利用者の指示）。
     // 確かめた・保存したときの内容を覚えておき、今の内容と同じかで判断する（変えて元に戻せば、済んだ状態に戻る）。
     private string? _triedContent;
     private string? _savedContent;
@@ -102,7 +103,7 @@ internal sealed class AppPermissionPanel : UserControl
         _stepFont = new Font("Meiryo UI", 9.75F);
         _currentStepFont = new Font(_stepFont, FontStyle.Bold);
         var stepRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 0, 0, 2) };
-        _steps = new[] { "① 使ってよいアプリにチェックを入れる", "② 「止まるものを確かめる」で確認する", "③ 「保存」する" }
+        _steps = new[] { "① 使ってよいアプリにチェックを入れる", "② 「関連チェック」で確認する", "③ 「保存」する" }
             .Select(text => new Label { Text = text, AutoSize = true, Font = _stepFont, Margin = new Padding(0, 0, 4, 2) })
             .ToArray();
         for (int i = 0; i < _steps.Length; i++)
@@ -187,7 +188,7 @@ internal sealed class AppPermissionPanel : UserControl
 
         _btnTry = new Button
         {
-            Text = "止まるものを確かめる",
+            Text = "関連チェック",
             Size = new Size(150, 32),
             Anchor = AnchorStyles.Right
         };
@@ -295,6 +296,7 @@ internal sealed class AppPermissionPanel : UserControl
         bool tried = any && content == _triedContent;
         bool saved = tried && content == _savedContent;
         int current = !any ? 0 : !tried ? 1 : saved ? -1 : 2;
+        bool tested = _test is { Entries.Count: > 0 };
         // 開発中の記録：利用者がチェックをどう変え、どの段階へ移ったか。
         var allowed = _list.CheckedItems.Cast<ListViewItem>().Select(i => $"{i.Text}<{((Candidate)i.Tag!).Key}>").ToHashSet();
         if (_lastAllowed == null || !allowed.SetEquals(_lastAllowed) || current != _lastStep)
@@ -314,12 +316,12 @@ internal sealed class AppPermissionPanel : UserControl
         _lblNext.Text = current switch
         {
             0 => "次にすること：使ってよいアプリにチェックを入れてください。",
-            1 when _test is not { Entries.Count: > 0 } => "次にすること：先に、左の「画面の記録」で「起動テスト」をしてください（記録したアプリをまとめて確かめられます）。",
-            1 => "次にすること：チェックを見直したら、「止まるものを確かめる」を押してください。",
+            1 when !tested => "次にすること：先に、左の「画面の記録」で「起動テスト」を済ませてください。済むと「関連チェック」を押せるようになります。",
+            1 => "次にすること：チェックを見直したら、「関連チェック」を押してください。",
             2 => "次にすること：確かめました。「保存」を押してください。",
             _ => "保存してあります。次は左の「起動の固定」へ進んでください。"
         };
-        _btnTry.Enabled = any && !_saving;
+        _btnTry.Enabled = any && tested && !_saving;
         _btnSave.Enabled = tried && !saved && !_saving;
     }
 
@@ -541,7 +543,7 @@ internal sealed class AppPermissionPanel : UserControl
         RefreshScope(string.Empty);
         ShowDetail();
         UpdateSteps();
-        ExecutionLogger.Info($"AppPermission: 止まるものを確かめた result={result} added={added}");
+        ExecutionLogger.Info($"AppPermission: 関連チェック result={result} added={added}");
     }
 
     private void LoadApps()
@@ -912,7 +914,7 @@ internal sealed class AppPermissionPanel : UserControl
                          (minus.Count > 0 ? "－ 使えなくなる：" + string.Join("、", minus) + "\n" : "") +
                          (changedComposition.Count > 0 ? "※ 構成が変わる：" + string.Join("、", changedComposition) + "\n" : "") +
                          (plus.Count + minus.Count + changedComposition.Count == 0 ? "許可するアプリは変わりません。\n" : "") +
-                         $"\n止まるものを確かめました（{_triedAt:yyyy/MM/dd HH:mm}）。" +
+                         $"\n関連チェック済み（{_triedAt:yyyy/MM/dd HH:mm}）。" +
                          (_unconfirmed.Count > 0 ? "\n⚠ 確かめきれていないアプリ：" + string.Join("、", _unconfirmed) : "") +
                          "\n\n保存しますか？";
         if (MessageBox.Show(FindForm(), confirm, Program.DisplayName, MessageBoxButtons.OKCancel,

@@ -1427,6 +1427,14 @@ namespace DesktopCTL
                             // メモ帳は1つのプロセスを開いたウィンドウ全体で使い回し、
                             // 起動後にタブを開き直しても起動時の指定は変わらない。
                             // ウィンドウが1つだけでも、見出しと一致しない指定は採らない。
+                            // ペイントは、拡張子を隠す設定だとタイトルに拡張子を出さない。窓が1つだけなら、
+                            // 起動時の指定と名前が同じことを確かめて採る。
+                            if (!titleMatchesCommandLine && !processHasMultipleWindows &&
+                                WindowClassifier.IsPaintProcess(process.ProcessName))
+                            {
+                                titleMatchesCommandLine =
+                                    WindowClassifier.TitleIsFileNameWithoutExtension(windowTitle, commandLineFileName);
+                            }
                             bool commandLineAccepted = titleMatchesCommandLine ||
                                 (!isWindowsApp && !processHasMultipleWindows && !isNotepad);
 

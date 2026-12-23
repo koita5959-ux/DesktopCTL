@@ -1,7 +1,7 @@
 namespace DesktopCTL;
 
 /// <summary>
-/// 今のチェックで止まるものを確かめる画面（2026-12-23利用者合意。もとの「起動して確かめる」を置き換えた）。
+/// 「関連チェック」の画面。今のチェックで止まるものを確かめる（2026-12-23利用者合意。もとの「起動して確かめる」を置き換えた）。
 /// 「起動テスト」（画面の記録）で集めたプログラムを、今の許可範囲（チェックとアプリの構成）で判定し、
 /// 止まるはずのものを、どのアプリから動いたかとあわせて出す。Windows の制限は書き換えない（止めない）。
 /// 記録した画面にないアプリは「未確認」と出し、ボタン1つで1つずつ自動で開いて履歴を集める（AppProbe）。固定中は、実際に止められたものも Windows の記録から加える。
@@ -41,7 +41,7 @@ internal sealed class AppTrialForm : Form
         _account = account;
         Test = test;
         _recordedAt = recordedAt;
-        Text = Program.DisplayName + " - 止まるものを確かめる";
+        Text = Program.DisplayName + " - 関連チェック";
         Size = new Size(980, 620);
         MinimumSize = new Size(760, 420);
         StartPosition = FormStartPosition.CenterParent;

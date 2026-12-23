@@ -32,25 +32,33 @@ public partial class MainForm
         var icon = MessageBoxIcon.Information;
         try
         {
-            var processIds = OpenWindows().Select(w => w.ProcessId).Distinct().ToList();
-            if (!await CloseEverythingAsync(LaunchTestPurpose, "開きなおしていません"))
+            var before = OpenWindows();
+            var processIds = before.Select(w => w.ProcessId).Distinct().ToList();
+            if (!await CloseEverythingAsync(LaunchTestPurpose, "開きなおしていません",
+                    "\n\n「キャンセル」でやめると、閉じたウィンドウを記録した画面から開きなおします。"))
+            {
+                // 途中でやめても、画面の準備をやりなおさなくて済むように戻す（2026-12-23利用者の要望）。
+                var open = OpenWindows().Select(w => w.Handle).ToHashSet();
+                int closed = before.Count(w => !open.Contains(w.Handle));
+                ExecutionLogger.Info($"{LaunchTestPurpose}: 途中でやめた closed={closed}");
+                if (closed == 0) return;
+                var reopenedAt = DateTime.Now;
+                WindowState = FormWindowState.Minimized;
+                await RunRestoreAsync(reopenedAt);
+                bool reopened = HasNewReproductionResult(reopenedAt);
+                message = reopened
+                    ? "起動テストは途中でやめました。\n閉じたウィンドウは、記録した画面から開きなおしました。\n\n" +
+                      "続けるときは、もう一度「起動テスト」を押してください。"
+                    : "起動テストは途中でやめました。\n閉じたウィンドウを開きなおす処理が、最後まで終わりませんでした。画面を確かめてください。";
+                if (!reopened) icon = MessageBoxIcon.Warning;
                 return;
+            }
             await WaitForExitAsync(processIds, LaunchTestPurpose);
 
             var startedAt = DateTime.Now;
             using var observer = new AppObserver();
             WindowState = FormWindowState.Minimized;
-            // 再現は別に動かす（「元の画面に戻す」と同じ入口）。処理中の印が立っていると始まらないため、その間だけ下ろす。
-            // 画面は押せないようにしてあり、ほかの処理は再現中の印（StopWhileRestoring）でも止まる。
-            _isBusy = false;
-            string self = Environment.ProcessPath ?? Application.ExecutablePath;
-            using (var restore = Process.Start(new ProcessStartInfo(self, StartupRegistration.RestoreArgument) { UseShellExecute = false })
-                                 ?? throw new InvalidOperationException("記録した画面を開く処理を始められませんでした。"))
-            {
-                await restore.WaitForExitAsync();
-                ExecutionLogger.Info($"{LaunchTestPurpose}: 再現が終わった pid={restore.Id} exit={restore.ExitCode} ms={(int)(DateTime.Now - startedAt).TotalMilliseconds}");
-            }
-            _isBusy = true;
+            await RunRestoreAsync(startedAt);
             // 窓が出たあとに遅れて動く部品も集める。
             await Task.Delay(5000);
 
@@ -114,6 +122,24 @@ public partial class MainForm
                     MessageBox.Show(this, message, Program.DisplayName, MessageBoxButtons.OK, icon);
             }
         }
+    }
+
+    /// <summary>
+    /// 記録した画面を開く処理を別に動かし、終わるまで待つ（「元の画面に戻す」と同じ入口）。
+    /// 処理中の印が立っていると始まらないため、その間だけ下ろす。
+    /// 画面は押せないようにしてあり、ほかの処理は再現中の印（StopWhileRestoring）でも止まる。
+    /// </summary>
+    private async Task RunRestoreAsync(DateTime startedAt)
+    {
+        _isBusy = false;
+        string self = Environment.ProcessPath ?? Application.ExecutablePath;
+        using (var restore = Process.Start(new ProcessStartInfo(self, StartupRegistration.RestoreArgument) { UseShellExecute = false })
+                             ?? throw new InvalidOperationException("記録した画面を開く処理を始められませんでした。"))
+        {
+            await restore.WaitForExitAsync();
+            ExecutionLogger.Info($"{LaunchTestPurpose}: 再現が終わった pid={restore.Id} exit={restore.ExitCode} ms={(int)(DateTime.Now - startedAt).TotalMilliseconds}");
+        }
+        _isBusy = true;
     }
 
     /// <summary>前回の再現の結果を、今回のものと取り違えないための確認。</summary>

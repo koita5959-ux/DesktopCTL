@@ -56,12 +56,14 @@ public partial class MainForm
     }
 
     /// <summary>全部閉じたら true。利用者がやめたら false。再起動(確認)と起動テストで使う。</summary>
-    private async Task<bool> CloseEverythingAsync(string purpose, string notDone)
+    private async Task<bool> CloseEverythingAsync(string purpose, string notDone, string? cancelNote = null)
     {
+        // 窓の中に確認が出ている間は、閉じる指示を送りなおさない（送ると、出ている確認が消える。2026-12-23実機：ペイント）。
+        bool confirming = false;
         while (true)
         {
             int unanswered = 0;
-            for (int pass = 1; pass <= MaxClosePasses; pass++)
+            for (int pass = 1; pass <= MaxClosePasses && !confirming; pass++)
             {
                 var (cancelled, requested, stillOpen, awaitingUser) = await CloseAllWithProgressAsync(purpose);
                 if (cancelled)
@@ -80,19 +82,41 @@ public partial class MainForm
             if (remaining.Count == 0 && unanswered == 0)
                 return true;
 
+            var asking = new HashSet<IntPtr>();
+            foreach (var w in remaining)
+                if (await CloseConfirmation.IsShownAsync(w.Handle))
+                    asking.Add(w.Handle);
+            // 答え終わっていれば、残りの窓へもう一度閉じる指示を送る（ここで知らせると、答えたのにまた出たように見える）。
+            if (confirming && asking.Count == 0)
+            {
+                confirming = false;
+                continue;
+            }
+            confirming = asking.Count > 0;
+
             const int maxShown = 8;
-            string list = string.Join("\n", remaining.Take(maxShown).Select(w => $"・{w.App}「{w.Title}」"));
+            string list = string.Join("\n", remaining.OrderByDescending(w => asking.Contains(w.Handle)).Take(maxShown)
+                .Select(w => $"・{w.App}「{w.Title}」" + (asking.Contains(w.Handle) ? "　← 確認が出ています" : "")));
             if (remaining.Count > maxShown)
                 list += $"\n・ほか {remaining.Count - maxShown} 件";
             ExecutionLogger.Warn(
-                $"{purpose}: 閉じていないウィンドウあり count={remaining.Count} awaitingUser={unanswered} " +
+                $"{purpose}: 閉じていないウィンドウあり count={remaining.Count} awaitingUser={unanswered} confirming={asking.Count} " +
                 $"[{string.Join(", ", remaining.Select(w => w.App + ":" + w.Title))}]");
+            // 確認が出ている窓がほかの窓に隠れないよう、前に出してから知らせる。
+            foreach (var handle in asking)
+            {
+                if (NativeMethods.IsIconic(handle))
+                    NativeMethods.ShowWindow(handle, NativeMethods.SW_RESTORE);
+                WindowHelper.TryActivateWindowForInput(handle);
+            }
             Activate();
             var answer = MessageBox.Show(this,
                 $"まだ閉じていないウィンドウがあるため、{notDone}。\n\n" + list + "\n\n" +
-                "保存の確認などが出ていれば答えてから、「再試行」を押してください。\n\n" +
+                (confirming
+                    ? "この知らせは開いたままで、確認の出ているアプリに答えてください。答えたら「再試行」を押してください。\n\n"
+                    : "保存の確認などが出ていれば答えてから、「再試行」を押してください。\n\n") +
                 "※新しい名前や別の場所に保存したファイルは、今の記録では開き直せません。" +
-                "「キャンセル」でやめて、そのファイルを開いた画面を記録しなおしてください。",
+                "「キャンセル」でやめて、そのファイルを開いた画面を記録しなおしてください。" + cancelNote,
                 Program.DisplayName, MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning);
             ExecutionLogger.Info($"{purpose}: 残ったウィンドウの知らせ answer={answer}");
             if (answer != DialogResult.Retry)
@@ -134,9 +158,9 @@ public partial class MainForm
     }
 
     /// <summary>閉じる対象になる、今開いているウィンドウ（選び方は CloseAllWindowsAsync と同じ）。</summary>
-    private static List<(string App, string Title, int ProcessId)> OpenWindows()
+    private static List<(string App, string Title, int ProcessId, IntPtr Handle)> OpenWindows()
     {
-        var result = new List<(string, string, int)>();
+        var result = new List<(string, string, int, IntPtr)>();
         NativeMethods.EnumWindows((hWnd, _) =>
         {
             if (!NativeMethods.IsWindowVisible(hWnd))
@@ -151,7 +175,7 @@ public partial class MainForm
                     return true;
                 var title = new System.Text.StringBuilder(NativeMethods.GetWindowTextLength(hWnd) + 1);
                 NativeMethods.GetWindowText(hWnd, title, title.Capacity);
-                result.Add((WindowClassifier.GetDisplayNameForProcess(process.ProcessName), title.ToString(), (int)processId));
+                result.Add((WindowClassifier.GetDisplayNameForProcess(process.ProcessName), title.ToString(), (int)processId, hWnd));
             }
             catch (ArgumentException)
             {

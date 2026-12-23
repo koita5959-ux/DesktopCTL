@@ -157,11 +157,16 @@ internal static class AppCatalog
         return folder;
     }
 
-    /// <summary>補助部品のフォルダーの中にあっても通さないもの＝一覧にあって許可していないアプリ。</summary>
+    /// <summary>
+    /// 補助部品のフォルダーの中にあっても通さないもの＝一覧にあって許可していないアプリ。
+    /// 許可したアプリの構成に加えたものは止めない（2026-12-23 標準_A 実機、v1.24.06。EmEditor に加えた
+    /// 常駐の部品が、一覧にも別のアプリとしてあるため止まっていた）。
+    /// </summary>
     public static List<string> CompanionExceptions(string folder, IEnumerable<AdminPolicy.AllowedApp> apps)
     {
         var all = apps.ToList();
-        return all.Where(a => !a.Allowed && IsUnder(a.Key, folder) && !IsPartOfAllowed(a.Key, all))
+        return all.Where(a => !a.Allowed && IsUnder(a.Key, folder) && !IsPartOfAllowed(a.Key, all) &&
+                              !IsComponentOfAllowed(a.Key, all))
             .Select(a => a.Key)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -173,6 +178,10 @@ internal static class AppCatalog
     /// </summary>
     public static bool IsPartOfAllowed(string key, IEnumerable<AdminPolicy.AllowedApp> apps) =>
         apps.Any(a => a.Allowed && IsSameProgram(a.Key, key));
+
+    private static bool IsComponentOfAllowed(string key, IEnumerable<AdminPolicy.AllowedApp> apps) =>
+        apps.Any(a => a.Allowed && a.Components.Any(c =>
+            c.Kind == AppComposition.KindFile && AppComposition.SamePath(c.Path, key)));
 
     public static bool IsSameProgram(string a, string b) =>
         a.Contains('\\') && b.Contains('\\') &&

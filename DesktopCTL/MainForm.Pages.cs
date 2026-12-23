@@ -582,7 +582,7 @@ public partial class MainForm
         if (_isBusy || StopWhileRestoring()) return;
         _isBusy = true;
         setBusy(startupFixed
-            ? "固定しています。しばらくお待ちください（1分ほどかかることがあります。画面が一瞬ちらつきます）。"
+            ? "固定しています。しばらくお待ちください（安定を確かめるため、2分ほどかかることがあります。その間、タスクバーが消えることがあります）。"
             : "解除しています。Windowsの制限が外れるまでお待ちください（PCを起動した直後は2分ほどかかることがあります。画面が一瞬ちらつきます）。");
         string? result;
         try

@@ -6122,25 +6122,45 @@ namespace DesktopCTL
                                 targetApp: entry.ProcessName) ?? entry.FileAssociationProgId;
                             entry.FileAssociationProgId = progId;
 
-                            if (string.IsNullOrWhiteSpace(progId))
+                            // ペイントの関連付けは、作りなおした直後のアカウントにはない
+                            // （2026-12-23 標準_A 実機、v1.24.06）。ないときはメモ帳と同じく、
+                            // 識別名で起動し、対象を起動の引数で渡す。
+                            if (string.IsNullOrWhiteSpace(progId) &&
+                                WindowClassifier.IsPaintProcess(entry.ProcessName))
                             {
-                                throw new InvalidOperationException(
-                                    "記録されたWindowsアプリ専用のファイル関連付けを検出できませんでした。");
+                                activatedProcessId = RunEntryLaunchWithTimeout(
+                                    "activation-arguments",
+                                    entry,
+                                    () => WindowsApplicationSupport.ActivatePackagedNotepad(
+                                        entry.AppUserModelId!,
+                                        entry.FilePath),
+                                    cancellationToken);
+                                ExecutionLogger.Info(
+                                    $"Paint file association missing; activated with file argument " +
+                                    $"{DescribeEntry(entry)} pid={activatedProcessId}");
                             }
-
-                            RunEntryLaunchWithTimeout(
-                                "file-association",
-                                entry,
-                                () =>
+                            else
+                            {
+                                if (string.IsNullOrWhiteSpace(progId))
                                 {
-                                    WindowsApplicationSupport.ActivateForFileAssociation(entry.FilePath!, progId);
-                                    return true;
-                                },
-                                cancellationToken);
-                            activatedProcessId = 0;
-                            ExecutionLogger.Info(
-                                $"Windows app file association activation requested progId={progId} " +
-                                $"{DescribeEntry(entry)}");
+                                    throw new InvalidOperationException(
+                                        "記録されたWindowsアプリ専用のファイル関連付けを検出できませんでした。");
+                                }
+
+                                RunEntryLaunchWithTimeout(
+                                    "file-association",
+                                    entry,
+                                    () =>
+                                    {
+                                        WindowsApplicationSupport.ActivateForFileAssociation(entry.FilePath!, progId);
+                                        return true;
+                                    },
+                                    cancellationToken);
+                                activatedProcessId = 0;
+                                ExecutionLogger.Info(
+                                    $"Windows app file association activation requested progId={progId} " +
+                                    $"{DescribeEntry(entry)}");
+                            }
                         }
                         else
                         {

@@ -188,16 +188,63 @@ public partial class MainForm : Form
             if (released)
             {
                 ExecutionLogger.Info($"{purpose}: 権限の解放が済んだため、エクスプローラーを起動しなおす");
-                await ExplorerRestarter.RestartAsync();
+                if (!await ExplorerRestarter.RestartAsync())
+                    ShowTaskbarNotReady("設定の保存（解除）は済んでいます。");
             }
             return released;
         }
         if (restartExplorer)
         {
             ExecutionLogger.Info($"{purpose}: エクスプローラーを終わらせて保存し、起動しなおす");
-            return await ExplorerRestarter.AroundAsync(() => SavePolicyCoreAsync(policy, purpose));
+            var (saved, result) = await ExplorerRestarter.AroundAsync(() => SavePolicyCoreAsync(policy, purpose));
+            ExecutionLogger.Info($"{purpose}: 保存={saved} エクスプローラー={result}");
+            if (result == ExplorerRestartResult.OldRemains)
+            {
+                MessageBox.Show(this,
+                    (wasFixed ? "エクスプローラーが終わりきらなかったため、保存していません。\n\nもう一度行ってください。"
+                              : "固定が安定しなかったため、固定していません。\n（エクスプローラーが終わりきりませんでした）\n\nもう一度「固定する」を押してください。") +
+                    "\nタスクバーが出ていないときや、繰り返すときは、PCを再起動してから行ってください。",
+                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            if (result == ExplorerRestartResult.TaskbarNotReady && saved && !wasFixed)
+            {
+                await UndoUnstableFixAsync(purpose);
+                return false;
+            }
+            if (result == ExplorerRestartResult.TaskbarNotReady)
+                ShowTaskbarNotReady(saved ? "設定の保存は済んでいます。" : "設定は保存していません。");
+            return saved;
         }
         return await SavePolicyCoreAsync(policy, purpose);
+    }
+
+    private void ShowTaskbarNotReady(string saved) =>
+        MessageBox.Show(this, "タスクバーが戻っていません。\n" + saved + "\n\nPCを再起動してください。",
+            Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+    /// <summary>
+    /// 固定したがタスクバーが戻らなかったとき、固定を取り消して、もう一度固定するよう知らせる
+    /// （2026-12-23利用者指示。不安定なまま「固定しました」と出したり、再起動へ進めたりしない）。
+    /// </summary>
+    private async Task UndoUnstableFixAsync(string purpose)
+    {
+        ExecutionLogger.Warn($"{purpose}: タスクバーが戻らないため、固定を取り消す");
+        var policy = AdminPolicy.Load() ?? new AdminPolicy();
+        policy.StartupFixed = false;
+        policy.RestrictionEnforced = false;
+        policy.InvestigationMode = false;
+        policy.PasswordClearApprovedFor = null;
+        bool undone = await SavePolicyCoreAsync(policy, purpose + "の取り消し") &&
+                      AppLockerRestriction.IsReleased(AdminPolicy.Load());
+        bool ready = await ExplorerRestarter.RestartAsync();
+        ExecutionLogger.Info($"{purpose}: 固定の取り消し undone={undone} タスクバー={ready}");
+        MessageBox.Show(this,
+            undone
+                ? "固定が安定しなかったため、固定を取り消しました。\n（タスクバーが戻りませんでした）\n\n" +
+                  (ready ? "もう一度「固定する」を押してください。" : "PCを再起動してから、もう一度「固定する」を押してください。")
+                : "固定が安定しなかったため取り消そうとしましたが、取り消しきれていません。\n\n「解除する」を押してください。",
+            Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private async Task<bool> SavePolicyCoreAsync(AdminPolicy policy, string purpose)
@@ -268,11 +315,15 @@ public partial class MainForm : Form
             return;
         }
 
+        // 開発用：映らなくなったモニターを、窓を開く前に戻す（DisplayRecovery）。
+        int recordedMonitors = profile.DisplayEnvironment?.Count ?? 0;
+        var monitorState = await DisplayRecovery.CheckAsync("再現の前", recordedMonitors);
         ExecutionLogger.Info($"RestoreOnStartup: 記録から{profile.Entries.Count}件を確認なしで復元");
         // 開発中の記録：再起動後の再現で動いたものと、PCを起動してから止められたもの。
         using var observer = ExecutionLogger.DetailEnabled ? new AppObserver() : null;
         if (await RestoreProfileAsync(profile, "起動時の復元") && _isAdminAccount)
             await RestoreElevatedAppsAsync(profile, "起動時の復元");
+        await DisplayRecovery.CheckAsync("再現の後", recordedMonitors, monitorState);
         if (observer != null)
         {
             await Task.Delay(5000);

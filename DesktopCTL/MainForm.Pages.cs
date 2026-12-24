@@ -605,12 +605,17 @@ public partial class MainForm
             ? "固定しています。しばらくお待ちください（安定を確かめるため、2分ほどかかることがあります。その間、タスクバーが消えることがあります）。"
             : "解除しています。Windowsの制限が外れるまでお待ちください（PCを起動した直後は2分ほどかかることがあります。画面が一瞬ちらつきます）。");
         string? result;
+        ExplorerRestarter.Stage = startupFixed ? "準備しています" : "制限を取り除いています";
+        var notice = new WorkingNotice(startupFixed ? "固定しています" : "解除しています");
+        notice.Show();
         try
         {
             result = await SetStartupFixedCoreAsync(startupFixed, investigation);
         }
         finally
         {
+            ExplorerRestarter.Stage = null;
+            notice.Dispose();
             _isBusy = false;
             setBusy(null);
         }

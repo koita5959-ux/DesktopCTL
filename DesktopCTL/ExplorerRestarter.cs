@@ -23,6 +23,11 @@ internal enum ExplorerRestartResult
 
 internal static class ExplorerRestarter
 {
+    private static volatile string? _stage;
+
+    /// <summary>今していること（WorkingNotice が画面に出す）。null なら何もしていない。</summary>
+    public static string? Stage { get => _stage; set => _stage = value; }
+
     private const uint WmExitExplorer = 0x5B4; // タスクバーの「エクスプローラーの終了」と同じ知らせ
 
     /// <summary>
@@ -34,17 +39,22 @@ internal static class ExplorerRestarter
         int session = Process.GetCurrentProcess().SessionId;
         if (!await Task.Run(() => Exit(session)))
         {
-            await Task.Run(() => StartStable(session));
+            // 残っている間は、起動しなおしを繰り返してもタスクバーが戻らない（2026-12-24 実機。約84秒待たせた）。
+            // 1回だけ起動し、PCの再起動を促す。
+            await Task.Run(() => Start(session));
+            Stage = null;
             return (false, ExplorerRestartResult.OldRemains);
         }
         bool saved = false, ready = false;
         try
         {
+            Stage = "アプリの制限と起動の設定を書き込んでいます";
             saved = await save();
         }
         finally
         {
             ready = await Task.Run(() => StartStable(session));
+            Stage = null;
         }
         return (saved, ready ? ExplorerRestartResult.Stable : ExplorerRestartResult.TaskbarNotReady);
     }
@@ -60,7 +70,9 @@ internal static class ExplorerRestarter
         return Task.Run(() =>
         {
             Exit(session);
-            return StartStable(session);
+            bool ready = StartStable(session);
+            Stage = null;
+            return ready;
         });
     }
 
@@ -77,6 +89,7 @@ internal static class ExplorerRestarter
     /// <returns>前のエクスプローラーが終わりきったか。</returns>
     private static bool Exit(int session)
     {
+        Stage = "エクスプローラーを終わらせています（タスクバーが消えます）";
         try
         {
             // 終わらせるもの。Windows が自動で起動しなおした新しいものと分けるため、先に控える。
@@ -120,6 +133,7 @@ internal static class ExplorerRestarter
     /// <returns>タスクバーが戻ったか。</returns>
     private static bool Start(int session)
     {
+        Stage = "タスクバーが戻るのを確かめています";
         try
         {
             // Windows が自動で起動しなおしていれば、二重に起動しない（フォルダーの窓が開くだけになる）。

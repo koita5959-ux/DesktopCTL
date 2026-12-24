@@ -200,11 +200,9 @@ public partial class MainForm : Form
             ExecutionLogger.Info($"{purpose}: 保存={saved} エクスプローラー={result}");
             if (result == ExplorerRestartResult.OldRemains)
             {
-                MessageBox.Show(this,
-                    (wasFixed ? "エクスプローラーが終わりきらなかったため、保存していません。\n\nもう一度行ってください。"
-                              : "固定が安定しなかったため、固定していません。\n（エクスプローラーが終わりきりませんでした）\n\nもう一度「固定する」を押してください。") +
-                    "\nタスクバーが出ていないときや、繰り返すときは、PCを再起動してから行ってください。",
-                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ShowUnstable(wasFixed
+                    ? "PCが不安定になっています。設定は保存していません。\n\nPCを再起動してから、もう一度保存してください。"
+                    : "PCが不安定になっています。固定はしていません。\n\nPCを再起動してから、もう一度「固定する」を試してください。\n（画面の記録と許可範囲は残っています）");
                 return false;
             }
             if (result == ExplorerRestartResult.TaskbarNotReady && saved && !wasFixed)
@@ -219,6 +217,20 @@ public partial class MainForm : Form
         return await SavePolicyCoreAsync(policy, purpose);
     }
 
+    /// <summary>
+    /// PCが不安定になったときの知らせ（2026-12-24利用者指示）。タスクバーが固まっていると、ほかの窓の後ろに
+    /// 出たり押しにくかったりするため、最前面に出す。Enter キーでも閉じられる。
+    /// </summary>
+    private void ShowUnstable(string text)
+    {
+        ExecutionLogger.Warn("PCが不安定になっている知らせを出す");
+        bool topMost = TopMost;
+        TopMost = true;
+        Activate();
+        MessageBox.Show(this, text, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        TopMost = topMost;
+    }
+
     private void ShowTaskbarNotReady(string saved) =>
         MessageBox.Show(this, "タスクバーが戻っていません。\n" + saved + "\n\nPCを再起動してください。",
             Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -229,6 +241,7 @@ public partial class MainForm : Form
     /// </summary>
     private async Task UndoUnstableFixAsync(string purpose)
     {
+        ExplorerRestarter.Stage = "安定しないため、固定を取り消しています";
         ExecutionLogger.Warn($"{purpose}: タスクバーが戻らないため、固定を取り消す");
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
         policy.StartupFixed = false;

@@ -78,6 +78,20 @@ internal static class AppCatalog
         {
             ExecutionLogger.Error("AppCatalog: ストアアプリの登録を読めなかった", ex);
         }
+        // プロファイルを作りなおしたアカウントでは、上の一覧にフォトなどが載らないことがある（2026-12-24 標準_A）。
+        // Windows がPC側に持つ、サインイン中のアカウントの登録も合わせて見る。
+        try
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var store = machine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\" + identity.User?.Value);
+            if (store != null) packages.AddRange(store.GetSubKeyNames());
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("AppCatalog: PC側のストアアプリの登録を読めなかった", ex);
+        }
         foreach (var (family, name) in BasicStoreApps)
         {
             int cut = family.LastIndexOf('_');

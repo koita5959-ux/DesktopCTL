@@ -218,6 +218,15 @@ internal static class AppLockerRestriction
         return sb.ToString();
     }
 
+    /// <summary>
+    /// 制限の結果に、利用者へ知らせることがないか。固定していないために書いていないとき、または固定中に問題なく反映できたとき。
+    /// </summary>
+    public static bool IsOrdinary(AdminPolicy? policy) =>
+        policy?.Restriction is { Warnings.Count: 0 } r &&
+        (policy.StartupFixed
+            ? r.Status == StatusApplied && r.Verified && r.Skipped.Count == 0
+            : r.Status is StatusNotApplied or StatusRemoved);
+
     private static string WorkDirectory => Path.Combine(AdminPolicy.Directory, "work");
 
     /// <summary>DesktopCTL 本体（🔒常に使える）。署名がなければ、このファイルだけを許可する。</summary>

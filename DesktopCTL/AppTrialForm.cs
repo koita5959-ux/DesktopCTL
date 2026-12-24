@@ -166,7 +166,11 @@ internal sealed class AppTrialForm : Form
             if (seenPaths.Contains(p.Path))
                 continue;
             // そのプログラム自身と呼び出し元を近い順に見て、最初に見つかった「許可したアプリ」を、加える先の候補にする。
-            var owner = p.Parents.Prepend(p.Path)
+            // 裏で動いていたものの呼び出し元のエクスプローラーは数えない。サインイン時の自動起動は、どのアプリも
+            // エクスプローラーが始めるため、関わりのない常駐アプリ（RustDesk など）まで加える候補になる（2026-12-24 実機）。
+            var owner = p.Parents
+                .Where(path => !p.AlreadyRunning || !Path.GetFileName(path).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase))
+                .Prepend(p.Path)
                 .Select(path => _apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, path)))
                 .FirstOrDefault(a => a != null);
             // 裏で動いていたものは、許可したアプリに関わるものだけを見る（ほかの常駐アプリまで並べない）。

@@ -942,7 +942,8 @@ internal sealed class AppPermissionPanel : UserControl
                 .Select(a => (a.Name, Reason: AppLockerRestriction.CannotAllowReason(a.Key)))
                 .Where(x => x.Reason != null)
                 .ToList();
-            string text = "保存しました。\n\n" + AppLockerRestriction.Describe(saved);
+            // ふだんは「保存しました。」だけにし、制限にいつもと違うことがあったときだけ理由を続ける（2026-12-24利用者指示）。
+            string text = "保存しました。" + (AppLockerRestriction.IsOrdinary(saved) ? string.Empty : "\n\n" + AppLockerRestriction.Describe(saved));
             if (refused.Count > 0 && saved?.StartupFixed != true)
             {
                 ExecutionLogger.Info($"AppPermission: 許可しても使えない [{string.Join(", ", refused.Select(x => x.Name + "=" + x.Reason))}]");

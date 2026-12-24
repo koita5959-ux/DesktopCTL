@@ -327,8 +327,9 @@ internal static class InstallerCleanup
             : $"対象のアカウント：{string.Join("、", accounts.Select(a => a.Name))}");
 
         // 2. Windows の制限（DesktopCTL が書いたルールだけ）
-        var (appLockerOk, appLockerMessage, removedRules) = AppLockerRestriction.RemoveAllOursForCleanup();
-        lines.Add((appLockerOk ? "○ " : "× ") + "Windows の制限：" + appLockerMessage);
+        var (appLockerOk, appLockerMessage, removedRules, appLockerLeftover) = AppLockerRestriction.RemoveAllOursForCleanup();
+        // △＝制限は外れたが、ほかに戻せなかったことがある（例：サービスの起動方法）。○ と書かない（2026-12-24）。
+        lines.Add((!appLockerOk ? "× " : appLockerLeftover ? "△ " : "○ ") + "Windows の制限：" + appLockerMessage);
         allOk &= appLockerOk;
 
         // 3. 全アカウント共通の自動起動（DesktopCTL のショートカットだけ）

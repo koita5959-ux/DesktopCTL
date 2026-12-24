@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.24.08"
+#define MyAppVersion "1.24.09"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -118,6 +118,18 @@ var
   AccountHasProfile: TArrayOfString;
   AccountSignedIn: TArrayOfString;
   AccountsLoaded: Boolean;
+  { 進行の画面（2026-12-24利用者合意） }
+  ProgressPage: TOutputMarqueeProgressWizardPage;
+  StepLabels: array of TNewStaticText;
+  StepNames: TArrayOfString;
+  CurrentStep: Integer;
+  ProblemSteps: String;
+  NeedCleanup: Boolean;
+  SignOutTarget: Boolean;
+  SignOutTraces: Boolean;
+  ProfileCleaned: Boolean;
+  ActionDone: Boolean;
+  DoneNoteShown: Boolean;
 
 function BoolText(Value: Boolean): String;
 begin
@@ -649,129 +661,126 @@ begin
   InstallLog('サインアウトの確認 OK=' + BoolText(Result));
 end;
 
-procedure ReportAndQuit(Text: String);
-begin
-  { 何も変えずに止めた状態を伝えて、インストーラーを終了する。 }
-  MsgBox(Text + Chr(13) + Chr(10) + Chr(13) + Chr(10) + '何も変えずにインストーラーを終了します。', mbInformation, MB_OK);
-  InstallLog('インストーラーを終了 reason=サインインしたまま');
-  WizardForm.Tag := 1;
-  WizardForm.Close;
-end;
-
-function CheckBeforeChanges(ExePath: String): Boolean;
-var
-  Lines: TArrayOfString;
-  Code: Integer;
-  Page: TOutputProgressWizardPage;
-begin
-  { 何かを変える前（動いている DesktopCTL を閉じる前も含む）に確かめる。キャンセルなら本当に何も変えずに終了する。 }
-  Code := RunDesktopCtl(ExePath, '--installer-check', 'cleanup', FoundPathsText, Lines);
-  if Code = 3 then
-  begin
-    if not AskSignOut(JoinLines(Lines)) then
-    begin
-      ReportAndQuit(JoinLines(Lines));
-      Result := False;
-      Exit;
-    end;
-    Page := CreateOutputProgressPage('サインアウトしています',
-      'DesktopCTL が設定したアカウントをサインアウトさせています。');
-    Page.SetText('しばらくお待ちください（1分ほどかかることがあります）。', '');
-    Page.ProgressBar.Style := npbstMarquee;
-    Page.Show;
-    try
-      Code := RunDesktopCtl(ExePath, '--signout', '', FoundPathsText, Lines);
-    finally
-      Page.Hide;
-    end;
-    if Code <> 0 then
-    begin
-      ReportAndQuit(JoinLines(Lines));
-      Result := False;
-      Exit;
-    end;
-  end
-  else if Code <> 0 then
-  begin
-    MsgBox(JoinLines(Lines), mbError, MB_OK);
-    Result := False;
-    Exit;
-  end;
-  Result := True;
-end;
-
-function CleanupWindowsSettings(ExePath: String): Boolean;
-var
-  Lines: TArrayOfString;
-  Code: Integer;
-  Page: TOutputProgressWizardPage;
-  Text: String;
-begin
-  { DesktopCTL が Windows に書いた設定を、記録に頼らず標準の状態へ揃える。時間がかかるため待たせる表示を出す。
-    DesktopCTL の跡があるアカウントがサインインしたままのときは、サインアウトさせるか終了するかを尋ねる。
-    そのほかで止まったときは、何も変えずに中止する。 }
-  Page := CreateOutputProgressPage('設定を元に戻しています',
-    'DesktopCTL が Windows に書いた設定を、標準の状態に戻しています。');
-  Page.SetText('しばらくお待ちください（1分ほどかかることがあります）。', '');
-  Page.ProgressBar.Style := npbstMarquee;
-  Page.Show;
-  try
-    Code := RunDesktopCtl(ExePath, '--cleanup', '', FoundPathsText, Lines);
-  finally
-    Page.Hide;
-  end;
-  Text := JoinLines(Lines);
-
-  if Code = 3 then
-  begin
-    if not AskSignOut(Text) then
-    begin
-      ReportAndQuit(Text);
-      Result := False;
-      Exit;
-    end;
-    Page.SetText('サインアウトさせています。しばらくお待ちください（1分ほどかかることがあります）。', '');
-    Page.Show;
-    try
-      Code := RunDesktopCtl(ExePath, '--signout', '', FoundPathsText, Lines);
-      if Code = 0 then
-      begin
-        Page.SetText('しばらくお待ちください（1分ほどかかることがあります）。', '');
-        Code := RunDesktopCtl(ExePath, '--cleanup', '', FoundPathsText, Lines);
-      end;
-    finally
-      Page.Hide;
-    end;
-    Text := JoinLines(Lines);
-    if Code = 3 then
-    begin
-      ReportAndQuit(Text);
-      Result := False;
-      Exit;
-    end;
-  end;
-  if Code = 0 then
-  begin
-    MsgBox('DesktopCTL が Windows に書いた設定を、標準の状態に戻しました。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) + Text,
-      mbInformation, MB_OK);
-    Result := True;
-  end
-  else if Code = 1 then
-    Result := MsgBox('戻せなかった項目があります。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) + Text +
-      Chr(13) + Chr(10) + Chr(13) + Chr(10) + 'このまま続けますか？', mbConfirmation, MB_OKCANCEL) = IDOK
-  else
-  begin
-    MsgBox(Text, mbError, MB_OK);
-    Result := False;
-  end;
-  InstallLog('初期化 続行=' + BoolText(Result));
-end;
-
 function BundledExePath: String;
 begin
-  { インストール済みの古い版には解除の入口がないため、このインストーラーが持つ実行ファイルを使う。 }
-  ExtractTemporaryFile('{#MyAppExeName}');
+  { インストール済みの古い版には解除の入口がないため、このインストーラーが持つ実行ファイルを使う。
+    取り出しは1回だけにする。約155MBあり、呼ぶたびに取り出すと毎回4秒ほど画面が固まった（2026-12-24 実機の記録）。 }
   Result := ExpandConstant('{tmp}\{#MyAppExeName}');
+  if not FileExists(Result) then
+    ExtractTemporaryFile('{#MyAppExeName}');
+end;
+
+{ ===== 進行の画面（2026-12-24利用者合意） =====
+  「実行」のあとは、確認を最初に1回だけ出し、進み具合を1つの画面に並べて最後まで進める。
+  途中で画面を出すのは、問題があったときだけ。細かい結果は記録（InstallLog）に残す。 }
+
+const
+  MAX_STEPS = 5;
+
+procedure ShowProgressPage(Title, Description, Text: String);
+var
+  I, Y: Integer;
+begin
+  if ProgressPage = nil then
+  begin
+    ProgressPage := CreateOutputMarqueeProgressPage(Title, Description);
+    Y := ProgressPage.ProgressBar.Top + ProgressPage.ProgressBar.Height + ScaleY(18);
+    SetArrayLength(StepLabels, MAX_STEPS);
+    for I := 0 to MAX_STEPS - 1 do
+    begin
+      StepLabels[I] := TNewStaticText.Create(WizardForm);
+      StepLabels[I].Parent := ProgressPage.Surface;
+      StepLabels[I].AutoSize := False;
+      StepLabels[I].Left := 0;
+      StepLabels[I].Top := Y;
+      StepLabels[I].Width := ProgressPage.SurfaceWidth;
+      StepLabels[I].Height := ScaleY(20);
+      Y := Y + ScaleY(24);
+    end;
+  end;
+  ProgressPage.Caption := Title;
+  ProgressPage.Description := Description;
+  SetArrayLength(StepNames, 0);
+  for I := 0 to MAX_STEPS - 1 do
+    StepLabels[I].Caption := '';
+  ProgressPage.SetText(Text, '');
+  ProgressPage.Show;
+  ProgressPage.Animate;
+end;
+
+procedure AddStep(Name: String);
+var
+  N: Integer;
+begin
+  N := GetArrayLength(StepNames);
+  SetArrayLength(StepNames, N + 1);
+  StepNames[N] := Name;
+end;
+
+procedure ShowSteps(Current: Integer);
+var
+  I: Integer;
+begin
+  { Current より前は済んだもの、Current は今していること、後ろはこれからすること。 }
+  for I := 0 to GetArrayLength(StepNames) - 1 do
+  begin
+    StepLabels[I].Font.Style := [];
+    StepLabels[I].Font.Color := clWindowText;
+    if (I < Current) and (Pos('|' + IntToStr(I) + '|', ProblemSteps) > 0) then
+    begin
+      StepLabels[I].Caption := '×  ' + StepNames[I] + '（一部できませんでした）';
+      StepLabels[I].Font.Color := COLOR_RED;
+    end
+    else if I < Current then
+    begin
+      StepLabels[I].Caption := '✓  ' + StepNames[I];
+      StepLabels[I].Font.Color := COLOR_GREEN;
+    end
+    else if I = Current then
+    begin
+      StepLabels[I].Caption := '▶  ' + StepNames[I];
+      StepLabels[I].Font.Style := [fsBold];
+    end
+    else
+    begin
+      StepLabels[I].Caption := '・  ' + StepNames[I];
+      StepLabels[I].Font.Color := COLOR_DESC;
+    end;
+  end;
+  WizardForm.Refresh;
+end;
+
+procedure MarkProblem;
+begin
+  { 今の工程に、できなかったことがある（済みの印を付けない）。 }
+  ProblemSteps := ProblemSteps + '|' + IntToStr(CurrentStep) + '|';
+end;
+
+procedure NextStep(Text: String);
+begin
+  CurrentStep := CurrentStep + 1;
+  ShowSteps(CurrentStep);
+  ProgressPage.SetText(Text, '');
+  ProgressPage.Animate;
+  if CurrentStep < GetArrayLength(StepNames) then
+    InstallLog('工程 ' + IntToStr(CurrentStep + 1) + '/' + IntToStr(GetArrayLength(StepNames)) + ' ' + StepNames[CurrentStep]);
+end;
+
+function ProblemLines(Lines: TArrayOfString): String;
+var
+  I: Integer;
+begin
+  { 結果のうち、戻せなかった項目（×）だけ。なければ全部。 }
+  Result := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do
+    if Pos('×', Lines[I]) = 1 then
+    begin
+      if Result <> '' then
+        Result := Result + Chr(13) + Chr(10);
+      Result := Result + Lines[I];
+    end;
+  if Result = '' then
+    Result := JoinLines(Lines);
 end;
 
 { ===== 固定する予定のアカウント（2026-12-18利用者合意） =====
@@ -807,7 +816,7 @@ begin
   if AccountHasProfile[I] <> '1' then
     LblAccountNote.Caption := AccountNames[I] + ' はまだ一度もサインインしていないため、プロファイルはありません（新しいアカウントと同じ状態から始まります）。'
   else if AccountSignedIn[I] = '1' then
-    LblAccountNote.Caption := AccountNames[I] + ' は今サインインしています。プロファイルを削除するときは、実行の前にサインアウトさせてよいかを尋ねます。'
+    LblAccountNote.Caption := AccountNames[I] + ' は今サインインしています。プロファイルを削除するときは、サインアウトさせてから始めます（「実行」のあとに一度だけ確認します）。'
   else
     LblAccountNote.Caption := '';
 end;
@@ -878,106 +887,6 @@ begin
     Result := False;
 end;
 
-function ConfirmAccountChoice(var Name: String; var DeleteProfile: Boolean): Boolean;
-var
-  I: Integer;
-  Lines: TArrayOfString;
-  SizeText, PathText: String;
-begin
-  Result := False;
-  I := SelectedAccountIndex;
-  if I < 0 then
-  begin
-    MsgBox(LblAccountNote.Caption, mbInformation, MB_OK);
-    Exit;
-  end;
-  Name := AccountNames[I];
-  DeleteProfile := RadioDeleteProfile.Enabled and RadioDeleteProfile.Checked;
-  InstallLog('固定する予定のアカウント name=' + Name + ' deleteProfile=' + BoolText(DeleteProfile));
-  { 保存する前に、名前が実在するアカウントと一致するかを確かめる（2026-12-18 v1.18 の読み違いを受けて）。 }
-  if RunDesktopCtlRaw(BundledExePath, '--profile-info', '"' + Name + '"', Lines) <> 0 then
-  begin
-    MsgBox(JoinLines(Lines) + Chr(13) + Chr(10) + '何も変えずに止めました。', mbError, MB_OK);
-    Exit;
-  end;
-  if not DeleteProfile then
-  begin
-    Result := True;
-    Exit;
-  end;
-  PathText := '';
-  SizeText := '?';
-  if GetArrayLength(Lines) >= 2 then
-  begin
-    PathText := Lines[0];
-    SizeText := Lines[1];
-  end;
-  Result := MsgBox(Name + ' のプロファイルを削除します。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
-    '場所：' + PathText + Chr(13) + Chr(10) +
-    '大きさ：約 ' + SizeText + ' MB' + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
-    'このアカウントのファイル（デスクトップ・ドキュメントなど）、ブラウザーのデータ、設定はすべて消え、元に戻せません。' + Chr(13) + Chr(10) +
-    '次のサインインで、新しいアカウントと同じ状態から始まります。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
-    '削除してよろしいですか？', mbConfirmation, MB_OKCANCEL or MB_DEFBUTTON2) = IDOK;
-  InstallLog('プロファイル削除の確認 OK=' + BoolText(Result));
-end;
-
-function DeleteAccountProfile(Name: String): Boolean;
-var
-  Lines: TArrayOfString;
-  Code: Integer;
-  Page: TOutputProgressWizardPage;
-begin
-  { 初期化（使えなくする設定を外す）が済んでから呼ぶ。サインインしたままなら、サインアウトさせてよいかを尋ねる。 }
-  Page := CreateOutputProgressPage('プロファイルを削除しています',
-    Name + ' のプロファイルを削除しています。');
-  Page.SetText('しばらくお待ちください（大きさによっては数分かかります）。', '');
-  Page.ProgressBar.Style := npbstMarquee;
-  Page.Show;
-  try
-    Code := RunDesktopCtlRaw(BundledExePath, '--delete-profile', '"' + Name + '"', Lines);
-  finally
-    Page.Hide;
-  end;
-  if Code = 3 then
-  begin
-    if not AskSignOut(JoinLines(Lines)) then
-    begin
-      ReportAndQuit(JoinLines(Lines));
-      Result := False;
-      Exit;
-    end;
-    Page.Show;
-    try
-      Page.SetText('サインアウトさせています。しばらくお待ちください。', '');
-      Code := RunDesktopCtlRaw(BundledExePath, '--signout', '"' + FoundPathsText + '" "' + Name + '"', Lines);
-      if Code = 0 then
-      begin
-        Page.SetText('しばらくお待ちください（大きさによっては数分かかります）。', '');
-        Code := RunDesktopCtlRaw(BundledExePath, '--delete-profile', '"' + Name + '"', Lines);
-      end;
-    finally
-      Page.Hide;
-    end;
-  end;
-  if Code = 0 then
-  begin
-    MsgBox(JoinLines(Lines), mbInformation, MB_OK);
-    Result := True;
-  end
-  else
-  begin
-    Result := MsgBox(JoinLines(Lines) + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
-      'プロファイルを削除できませんでした。インストールは続けますか？' + Chr(13) + Chr(10) +
-      '（キャンセルすると、インストーラーを終了します）', mbConfirmation, MB_OKCANCEL) = IDOK;
-    if not Result then
-    begin
-      WizardForm.Tag := 1;
-      WizardForm.Close;
-    end;
-  end;
-  InstallLog('プロファイルの削除 code=' + IntToStr(Code) + ' 続行=' + BoolText(Result));
-end;
-
 procedure SaveDesignatedAccount(Name: String);
 begin
   RegWriteStringValue(HKLM64, 'SOFTWARE\MediaHouse\DesktopCTL', 'DesignatedAccount', Name);
@@ -995,26 +904,6 @@ begin
   Result := False;
   TargetPath := 'C:\MyApps\{#MyAppName}';
   InstallLog('更新インストール開始 reset=' + BoolText(ResetData) + ' target=' + TargetPath);
-
-  { 初期状態に戻すときは、アプリを閉じる前に確かめる（キャンセルなら何も変えずに終了）。 }
-  if ResetData then
-    if not CheckBeforeChanges(BundledExePath) then
-    begin
-      InstallLog('更新インストール中止 reason=確認で中止');
-      Exit;
-    end;
-
-  KillAppBeforeWizard;
-  InstallLog('実行中のアプリを終了 stillRunning=' +
-    BoolText(IsProcessRunning('{#MyAppExeName}')));
-
-  { 初期状態に戻すときは、何かを消す前に Windows の設定を戻す（止まったら何も変えずに中止）。 }
-  if ResetData then
-    if not CleanupWindowsSettings(BundledExePath) then
-    begin
-      InstallLog('更新インストール中止 reason=初期化を中止');
-      Exit;
-    end;
 
   for I := 0 to GetArrayLength(FoundPaths) - 1 do
     if (not IsSamePath(FoundPaths[I], TargetPath)) and DirExists(FoundPaths[I]) then
@@ -1068,37 +957,302 @@ begin
   DeleteFile(ExpandConstant('{userstartup}\{#MyAppName}.lnk'));
 end;
 
-function CleanAllDetectedInstallations: Boolean;
+procedure CleanAllDetectedInstallations;
 var
   I: Integer;
 begin
   { 新規インストール・アンインストール。検出したフォルダーを保存データごと消し、
-    旧版の保存先・登録・ショートカットも消す。
+    旧版の保存先・登録・ショートカットも消す。確認と Windows の設定の初期化は、先に RunSelectedAction が済ませる。
     カスタム操作ページのNextButtonClick中はインストール先が未確定。 }
-  { アプリを閉じる前に確かめる（キャンセルなら何も変えずに終了）。 }
-  if not CheckBeforeChanges(BundledExePath) then
-  begin
-    InstallLog('全削除 中止 reason=確認で中止');
-    Result := False;
-    Exit;
-  end;
-  KillAppBeforeWizard;
-  InstallLog('実行中のアプリを終了 stillRunning=' +
-    BoolText(IsProcessRunning('{#MyAppExeName}')));
-  { 何かを消す前に Windows の設定を戻す（止まったら何も変えずに中止）。 }
-  if not CleanupWindowsSettings(BundledExePath) then
-  begin
-    InstallLog('全削除 中止 reason=初期化を中止');
-    Result := False;
-    Exit;
-  end;
   DeleteDetectedDirectories;
   for I := 0 to GetArrayLength(FoundPaths) - 1 do
     InstallLog('全削除 path=' + FoundPaths[I] + ' remaining=' + BoolText(DirExists(FoundPaths[I])));
   DeleteInstallRegistrationsAndShortcuts;
   InstallLog('全削除 登録・ショートカットを削除');
   WizardForm.DirEdit.Text := 'C:\MyApps\{#MyAppName}';
-  Result := True;
+end;
+
+function InSignedInList(Name: String; Lines: TArrayOfString): Boolean;
+var
+  I: Integer;
+begin
+  { --list-accounts の結果（1アカウント3行）から、今サインインしているかを読む。 }
+  Result := False;
+  I := 0;
+  while I + 2 < GetArrayLength(Lines) do
+  begin
+    if CompareText(Trim(Lines[I]), Name) = 0 then
+      Result := Trim(Lines[I + 2]) = '1';
+    I := I + 3;
+  end;
+end;
+
+function TraceAccountNames(Text: String): String;
+begin
+  { 確認の結果の一文から、アカウントの名前の部分だけを残す。位置を数えて切り出すと日本語で数え違えるため、
+    決まった言葉を取り除く（取り除けなくても、読める文のまま残る）。 }
+  Result := Text;
+  StringChangeEx(Result, 'DesktopCTL が設定したアカウント（', '', True);
+  StringChangeEx(Result, '）がサインインしたままです。', '', True);
+end;
+
+function InspectAndConfirm(AccountName: String; DeleteProfile: Boolean): Boolean;
+var
+  Lines: TArrayOfString;
+  Code: Integer;
+  SizeText, TraceNames, SignOutText, Gone, Kept, Text, NL: String;
+begin
+  { 何かを変える前に、必要なことをすべて調べ、確認を1回だけ出す（2026-12-24利用者合意）。
+    キャンセルなら、本当に何も変えずに前の画面へ戻る。 }
+  Result := False;
+  NL := Chr(13) + Chr(10);
+  NeedCleanup := (SelectedAction <> 'update') or ChkResetData.Checked;
+  SignOutTarget := False;
+  SignOutTraces := False;
+  SizeText := '';
+  TraceNames := '';
+  SignOutText := '';
+
+  ShowProgressPage('確かめています', 'まだ何も変えていません。', '始める前に、今の状態を確かめています…');
+  try
+    if AccountName <> '' then
+    begin
+      { 保存する前に、名前が実在するアカウントと一致するかを確かめる（2026-12-18 v1.18 の読み違いを受けて）。 }
+      if RunDesktopCtlRaw(BundledExePath, '--profile-info', '"' + AccountName + '"', Lines) <> 0 then
+      begin
+        MsgBox(JoinLines(Lines) + NL + '何も変えずに止めました。', mbError, MB_OK);
+        Exit;
+      end;
+      if GetArrayLength(Lines) >= 2 then
+        SizeText := '（約 ' + Lines[1] + ' MB）';
+    end;
+    if DeleteProfile then
+    begin
+      { 画面を開いたあとにサインイン・サインアウトしていることがあるため、ここで見なおす。 }
+      if RunDesktopCtlRaw(BundledExePath, '--list-accounts', '', Lines) <> 0 then
+      begin
+        MsgBox('アカウントの状態を確かめられないため、何も変えずに止めました。', mbError, MB_OK);
+        Exit;
+      end;
+      SignOutTarget := InSignedInList(AccountName, Lines);
+    end;
+    if NeedCleanup then
+    begin
+      Code := RunDesktopCtl(BundledExePath, '--installer-check', 'cleanup', FoundPathsText, Lines);
+      if Code = 3 then
+      begin
+        SignOutTraces := True;
+        TraceNames := TraceAccountNames(JoinLines(Lines));
+      end
+      else if Code <> 0 then
+      begin
+        MsgBox(JoinLines(Lines), mbError, MB_OK);
+        Exit;
+      end;
+    end;
+
+    Gone := '';
+    Kept := '';
+    if DeleteProfile then
+    begin
+      Gone := Gone + '・' + AccountName + ' のファイル・ブラウザーのデータ・設定' + SizeText + NL;
+      Kept := Kept + '・' + AccountName + ' のアカウントとパスワード' + NL;
+    end
+    else if AccountName <> '' then
+      Kept := Kept + '・' + AccountName + ' のファイルや設定' + NL;
+    if SelectedAction = 'update' then
+    begin
+      if ChkResetData.Checked then
+      begin
+        Gone := Gone + '・DesktopCTL の保存された画面配置・設定' + NL;
+        Kept := Kept + '・DesktopCTL のログ' + NL;
+      end
+      else
+        Kept := Kept + '・DesktopCTL の保存データ' + NL;
+    end
+    else if GetArrayLength(FoundPaths) > 0 then
+      Gone := Gone + '・今入っている DesktopCTL と、その保存データ' + NL;
+    if DeleteProfile or (SelectedAction = 'uninstall') then
+      Kept := Kept + '・ほかのアカウントのファイル' + NL;
+
+    if SignOutTarget then
+      SignOutText := '・' + AccountName + ' をサインアウトします（保存していない作業は失われます）' + NL;
+    if SignOutTraces and not (SignOutTarget and (CompareText(TraceNames, AccountName) = 0)) then
+      SignOutText := SignOutText + '・DesktopCTL で設定したアカウント（' + TraceNames + '）をサインアウトします（保存していない作業は失われます）' + NL;
+
+    { 消すものもサインアウトもなければ、確かめることはない。 }
+    if (Gone = '') and (SignOutText = '') then
+    begin
+      Result := True;
+      Exit;
+    end;
+
+    Text := '次の内容で始めます。' + NL + NL;
+    if Gone <> '' then
+      Text := Text + '消えるもの（元に戻せません）' + NL + Gone + NL;
+    if Kept <> '' then
+      Text := Text + '残るもの' + NL + Kept + NL;
+    if SignOutText <> '' then
+      Text := Text + '始める前にすること' + NL + SignOutText + NL;
+    Text := Text + 'OK を押すと、最後まで自動で進みます。ふつうは1分以内です。' + NL +
+      'キャンセルを押すと、何も変えずに前の画面へ戻ります。';
+    Result := MsgBox(Text, mbConfirmation, MB_OKCANCEL or MB_DEFBUTTON2) = IDOK;
+    InstallLog('実行の確認 OK=' + BoolText(Result) + ' signOutTarget=' + BoolText(SignOutTarget) +
+      ' signOutTraces=' + BoolText(SignOutTraces) + ' cleanup=' + BoolText(NeedCleanup));
+  finally
+    ProgressPage.Hide;
+  end;
+end;
+
+function SignOutBeforeStart(AccountName: String): Boolean;
+var
+  Lines: TArrayOfString;
+  Code: Integer;
+begin
+  { 確認で OK をもらったアカウントだけを、何かを消す前にサインアウトさせる。 }
+  Code := 0;
+  if SignOutTarget then
+    Code := RunDesktopCtlRaw(BundledExePath, '--signout', '"' + FoundPathsText + '" "' + AccountName + '"', Lines);
+  if (Code = 0) and SignOutTraces then
+    Code := RunDesktopCtl(BundledExePath, '--signout', '', FoundPathsText, Lines);
+  Result := Code = 0;
+  if not Result then
+    MsgBox(JoinLines(Lines) + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+      '何も消していません。少し待ってから、もう一度「実行」を押してください。', mbError, MB_OK);
+end;
+
+function CleanupWindowsSettings: Boolean;
+var
+  Lines: TArrayOfString;
+  Code: Integer;
+begin
+  { DesktopCTL が Windows に書いた設定を、記録に頼らず標準の状態へ揃える。項目ごとの結果は記録に残す。 }
+  Code := RunDesktopCtl(BundledExePath, '--cleanup', '', FoundPathsText, Lines);
+  if Code = 0 then
+    Result := True
+  else if Code = 1 then
+    Result := MsgBox('Windows の設定に、戻せなかった項目があります。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+      ProblemLines(Lines) + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+      'このまま続けますか？（キャンセルすると、DesktopCTL と保存データを消さずに止めます）',
+      mbConfirmation, MB_OKCANCEL) = IDOK
+  else
+  begin
+    MsgBox(JoinLines(Lines) + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+      'DesktopCTL と保存データは消していません。', mbError, MB_OK);
+    Result := False;
+  end;
+  if Code <> 0 then
+    MarkProblem;
+  InstallLog('初期化 code=' + IntToStr(Code) + ' 続行=' + BoolText(Result));
+end;
+
+function DeleteAccountProfile(Name: String): Boolean;
+var
+  Lines: TArrayOfString;
+  Code: Integer;
+  Extra: String;
+begin
+  Extra := '"' + Name + '"';
+  { サインアウトの確認をもらっていれば、その間に入りなおしていても、サインアウトさせてから消す。 }
+  if SignOutTarget then
+    Extra := Extra + ' signout';
+  Code := RunDesktopCtlRaw(BundledExePath, '--delete-profile', Extra, Lines);
+  if Code = 0 then
+    Result := True
+  else
+  begin
+    Result := MsgBox(JoinLines(Lines) + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
+      Name + ' をきれいな状態にできませんでした。DesktopCTL のインストールは続けますか？' + Chr(13) + Chr(10) +
+      '（キャンセルすると、インストーラーを終了します）', mbConfirmation, MB_OKCANCEL) = IDOK;
+    if not Result then
+    begin
+      WizardForm.Tag := 1;
+      WizardForm.Close;
+    end;
+  end;
+  ProfileCleaned := Code = 0;
+  if not ProfileCleaned then
+    MarkProblem;
+  InstallLog('プロファイルの削除 code=' + IntToStr(Code) + ' 続行=' + BoolText(Result));
+end;
+
+function RunSelectedAction(AccountName: String; DeleteProfile: Boolean): Boolean;
+var
+  Title: String;
+begin
+  { 調べる → 確認（1回）→ 工程を順に行う。止まったら、そこから先へは進まない。 }
+  Result := False;
+  if not InspectAndConfirm(AccountName, DeleteProfile) then
+    Exit;
+
+  ProfileCleaned := False;
+  if SelectedAction = 'uninstall' then
+    Title := 'DesktopCTL を削除しています'
+  else
+    Title := 'インストールの準備をしています';
+  ShowProgressPage(Title, '終わるまで、このままお待ちください。', '');
+  try
+    if SignOutTarget or SignOutTraces then
+      AddStep('サインアウトする');
+    if NeedCleanup then
+      AddStep('DesktopCTL が変えた Windows の設定を戻す');
+    if SelectedAction = 'update' then
+      AddStep('古い本体を片付ける')
+    else if GetArrayLength(FoundPaths) > 0 then
+      AddStep('今入っている DesktopCTL を片付ける')
+    else
+      AddStep('インストール先を整える');
+    if DeleteProfile then
+      AddStep(AccountName + ' をきれいな状態にする');
+    CurrentStep := -1;
+    ProblemSteps := '';
+
+    if SignOutTarget or SignOutTraces then
+    begin
+      NextStep('サインアウトしています。1分ほどかかることがあります…');
+      if not SignOutBeforeStart(AccountName) then
+        Exit;
+    end;
+
+    if NeedCleanup then
+      NextStep('Windows の設定を戻しています…')
+    else
+      NextStep('片付けています…');
+    KillAppBeforeWizard;
+    InstallLog('実行中のアプリを終了 stillRunning=' + BoolText(IsProcessRunning('{#MyAppExeName}')));
+    if NeedCleanup then
+    begin
+      { 何かを消す前に Windows の設定を戻す（止まったら、消さずに中止）。 }
+      if not CleanupWindowsSettings then
+        Exit;
+      NextStep('片付けています…');
+    end;
+
+    if SelectedAction = 'update' then
+    begin
+      if not PrepareUpdate(ChkResetData.Checked) then
+        Exit;
+    end
+    else
+      CleanAllDetectedInstallations;
+
+    if DeleteProfile then
+    begin
+      NextStep(AccountName + ' のファイルと設定を消しています。量が多いと数分かかることがあります…');
+      if not DeleteAccountProfile(AccountName) then
+        Exit;
+    end;
+    if AccountName <> '' then
+      SaveDesignatedAccount(AccountName);
+
+    { 済んだことが目に入るよう、全部に印が付いた状態を少しだけ見せる。 }
+    NextStep('終わりました。');
+    Sleep(800);
+    ActionDone := True;
+    Result := True;
+  finally
+    ProgressPage.Hide;
+  end;
 end;
 
 function CleanAllDetectedInstallationsFromUninstaller(): Boolean;
@@ -1517,60 +1671,37 @@ begin
     LoadAccounts;
     WizardForm.NextButton.Caption := '実行';
     WizardForm.BackButton.Visible := True;
-  end;
-end;
-
-function ExecuteSelectedAction: Boolean;
-begin
-  { 新規インストール・更新インストールの準備（初期化と既存の削除・置き換え）。 }
-  Result := False;
-  if SelectedAction = 'fresh' then
-  begin
-    if GetArrayLength(FoundPaths) > 0 then
-      if MsgBox(
-           '既存のDesktopCTLフォルダーと保存データを全削除してから' +
-           Chr(13) + Chr(10) + '新規インストールします。よろしいですか？',
-           mbConfirmation,
-           MB_OKCANCEL) <> IDOK then
-        Exit;
-    if not CleanAllDetectedInstallations then
-      Exit;
   end
-  else if SelectedAction = 'update' then
+  else if (CurPageID = wpSelectTasks) and ActionDone then
   begin
-    if ChkResetData.Checked then
-      if MsgBox(
-           '保存された画面配置・設定を削除して初期状態に戻します（ログは残します）。' +
-           Chr(13) + Chr(10) + 'よろしいですか？',
-           mbConfirmation,
-           MB_OKCANCEL) <> IDOK then
-        Exit;
-    if not PrepareUpdate(ChkResetData.Checked) then
-      Exit;
+    { 片付けは済んでいるため、前の画面へは戻さない。 }
+    WizardForm.BackButton.Visible := False;
+    if ProfileCleaned and (not DoneNoteShown) then
+    begin
+      DoneNoteShown := True;
+      WizardForm.SelectTasksLabel.Caption := AccountNames[SelectedAccountIndex] +
+        ' をきれいな状態にしました。次のサインインで、新しいアカウントと同じ状態から始まります。';
+      WizardForm.IncTopDecHeight(WizardForm.TasksList, WizardForm.AdjustLabelHeight(WizardForm.SelectTasksLabel));
+    end;
   end;
-  Result := True;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
-var
-  AccountName: String;
-  DeleteProfile: Boolean;
 begin
   Result := True;
 
   if CurPageID = AccountPage.ID then
   begin
-    { 固定する予定のアカウントを確かめ、初期化と準備のあと、選んだならプロファイルを削除し、指定を保存する。 }
-    Result := False;
-    if not ConfirmAccountChoice(AccountName, DeleteProfile) then
+    if SelectedAccountIndex < 0 then
+    begin
+      MsgBox(LblAccountNote.Caption, mbInformation, MB_OK);
+      Result := False;
       Exit;
-    if not ExecuteSelectedAction then
-      Exit;
-    if DeleteProfile then
-      if not DeleteAccountProfile(AccountName) then
-        Exit;
-    SaveDesignatedAccount(AccountName);
-    Result := True;
+    end;
+    InstallLog('固定する予定のアカウント name=' + AccountNames[SelectedAccountIndex] + ' deleteProfile=' +
+      BoolText(RadioDeleteProfile.Enabled and RadioDeleteProfile.Checked));
+    Result := RunSelectedAction(AccountNames[SelectedAccountIndex],
+      RadioDeleteProfile.Enabled and RadioDeleteProfile.Checked);
     Exit;
   end;
 
@@ -1593,28 +1724,15 @@ begin
 
   if SelectedAction = 'uninstall' then
   begin
-    if MsgBox(
-         '検出したDesktopCTLフォルダーを、保存データを含めて全削除します。' +
-         Chr(13) + Chr(10) + 'よろしいですか？',
-         mbConfirmation,
-         MB_OKCANCEL) <> IDOK then
-    begin
-      Result := False;
+    Result := False;
+    if not RunSelectedAction('', False) then
       Exit;
-    end;
-
-    if not CleanAllDetectedInstallations then
-    begin
-      Result := False;
-      Exit;
-    end;
     MsgBox('DesktopCTLを削除しました。' + Chr(13) + Chr(10) + Chr(13) + Chr(10) +
       'DesktopCTL で固定していたアカウントを元の状態で使うときは、プロファイルの初期化をおすすめします' +
       '（管理者のアカウントで、Windows の「システムのプロパティ」→「ユーザー プロファイル」から削除できます）。',
       mbInformation, MB_OK);
     WizardForm.Tag := 1;
     WizardForm.Close;
-    Result := False;
     Exit;
   end;
 
@@ -1622,7 +1740,7 @@ begin
   if NeedsAccountPage then
     Exit;
 
-  Result := ExecuteSelectedAction;
+  Result := RunSelectedAction('', False);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

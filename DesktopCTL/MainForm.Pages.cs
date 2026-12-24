@@ -79,6 +79,7 @@ public partial class MainForm
         Controls.Add(header);
 
         Shown += (s, e) => RebuildNavigation();
+        Shown += (s, e) => StandardAppLanguageFixer.StartIfNeeded(_isAdminAccount);
     }
 
     /// <summary>アカウントの種類に合わせて、メニューと上部の表示を作り直す。</summary>

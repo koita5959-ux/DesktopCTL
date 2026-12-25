@@ -1,6 +1,6 @@
 namespace DesktopCTL;
 
-/// <summary>「起動の固定」の画面にある、システムログ記録の開始・終了・削除（2026-12-25利用者合意）。</summary>
+/// <summary>「テストの準備」の画面にある、システムログ記録の開始・終了・削除（2026-12-25利用者合意）。</summary>
 public partial class MainForm
 {
     private void AddSystemLogRows(TableLayoutPanel page)

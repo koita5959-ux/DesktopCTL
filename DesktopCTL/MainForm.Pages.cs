@@ -3,7 +3,7 @@ namespace DesktopCTL;
 /// <summary>
 /// 本体の画面（左にカテゴリーのメニュー、右に内容）。2026-12-16利用者合意。
 /// ・管理者のアカウント：利用アカウント／設定状況（見るだけ）
-/// ・利用者のアカウントで管理者指定起動済み：画面の記録／許可範囲（起動アカウントの選択を含む）／起動の固定
+/// ・利用者のアカウントで管理者指定起動済み：テストの準備／画面の記録／許可範囲（起動アカウントの選択を含む）／起動の固定
 /// ・利用者のアカウント：「記録の状況」の閲覧だけ。上部の「管理者指定起動」で
 ///   管理者のパスワードが通れば、同じ画面のまま管理者の画面になる
 /// </summary>
@@ -97,6 +97,7 @@ public partial class MainForm
         }
         else if (CanManage)
         {
+            _pages.Add(("テストの準備", BuildTestPage));
             _pages.Add(("画面の記録", BuildRecordPage));
             _pages.Add(("許可範囲", () => new AppPermissionPanel(p => SavePolicyAsync(p, "許可範囲"))));
             _pages.Add(("起動の固定", BuildFixPage));
@@ -473,20 +474,11 @@ public partial class MainForm
         lblBusy.Visible = false;
         Action<string?> setBusy = _ => { };
 
-        // 調査用の許可。固定する前は固定と一緒に当て、固定中は押したときに切り替える。
-        var chkInvestigate = new CheckBox
-        {
-            Text = "調査用の許可（テストの間だけ使います。制限が緩みます）",
-            AutoSize = true,
-            Checked = isFixed && policy!.InvestigationMode,
-            AutoCheck = !isFixed,
-            Margin = new Padding(0, 0, 0, 8)
-        };
-        chkInvestigate.Click += async (s, e) =>
-        {
-            if (isFixed)
-                await SetInvestigationAsync(!policy!.InvestigationMode, setBusy);
-        };
+        // 調査用の許可は「テストの準備」で選ぶ（2026-12-26利用者合意）。ここでは、固定に入る内容を見せるだけ。
+        bool investigation = isFixed ? policy!.InvestigationMode : InvestigationChoice.IsOn;
+        var lblInvestigation = Note("調査用の許可：" + (investigation ? "オン（制限が緩みます）" : "オフ") + "　※「テストの準備」で変えられます", gray: false);
+        if (investigation)
+            lblInvestigation.ForeColor = Color.FromArgb(0xC0, 0x40, 0x00);
 
         var btnFix = PageButton("固定する", 150);
         btnFix.Enabled = !isFixed;
@@ -528,11 +520,11 @@ public partial class MainForm
                     "固定すると、起動アカウントでは記録したアプリとWindowsの中だけが動き、" +
                     "それ以外のアプリと、コマンドプロンプト・設定・タスクマネージャーなどは止まります。\n\n" +
                     "解除するときは、タスクバーの DesktopCTL を開き、「管理者指定起動」から解除してください。\n\n" +
-                    (chkInvestigate.Checked ? InvestigationWarning + "\n\n" : string.Empty) + "続けますか？",
+                    (investigation ? InvestigationWarning + "\n\n" : string.Empty) + "続けますか？",
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
                 != DialogResult.Yes)
                 return;
-            await SetStartupFixedAsync(true, setBusy, chkInvestigate.Checked);
+            await SetStartupFixedAsync(true, setBusy, investigation);
         };
         var btnRelease = PageButton("解除する", 150);
         btnRelease.Enabled = isFixed;
@@ -540,16 +532,14 @@ public partial class MainForm
         // 固定の仕上がりを、開いているアプリを丁寧に閉じてから再起動して確かめる（MainForm.Restart.cs）。
         var btnRestart = PageButton("再起動(確認)", 150);
         btnRestart.Click += async (s, e) => await RestartWithConfirmationAsync(setBusy);
-        AddRow(page, chkInvestigate);
+        AddRow(page, lblInvestigation);
         AddRow(page, ButtonRow(btnFix, btnRestart, btnRelease));
         AddRow(page, lblBusy);
-        AddSystemLogRows(page);
         setBusy = message =>
         {
             bool busy = message != null;
             btnFix.Enabled = !busy && !isFixed;
             btnRestart.Enabled = !busy;
-            chkInvestigate.Enabled = !busy;
             btnRelease.Enabled = !busy && isFixed;
             _nav.Enabled = !busy;
             UseWaitCursor = busy;
@@ -640,6 +630,8 @@ public partial class MainForm
         if (await SavePolicyAsync(current, startupFixed ? "起動の固定" : "起動の固定の解除"))
         {
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
+            if (startupFixed)
+                InvestigationChoice.Clear();
             var saved = AdminPolicy.Load();
             // Windows の制限が外れたことまで確かめられたときだけ「解除しました」と出す（2026-12-22）。
             string head = startupFixed ? "固定しました。"

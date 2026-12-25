@@ -110,6 +110,7 @@ internal static class ExecutionLogger
     /// </summary>
     public static void MarkNewSession()
     {
+        string? previous = null;
         lock (Sync)
         {
             try
@@ -121,6 +122,7 @@ internal static class ExecutionLogger
                 {
                     var archiveName = $"desktopctl_{DateTime.Now:yyyyMMdd_HHmmss}.log";
                     File.Move(currentPath, Path.Combine(LogDirectory, archiveName), overwrite: true);
+                    previous = archiveName;
                 }
 
                 _logFilePath = null;
@@ -132,12 +134,19 @@ internal static class ExecutionLogger
         }
 
         EnsureInitialized();
+        if (previous != null)
+            Info($"ログ: ここより前の続きは {previous}");
     }
 
     private static void CleanupOldLogs()
     {
         try
         {
+            // システムログ記録が残っている間は、突き合わせる相手のアプリのログも消さない
+            // （2026-12-25利用者合意。システムログ記録を「削除」すれば、また整理される）。
+            if (SystemLog.LogFiles().Count > 0)
+                return;
+
             var directory = new DirectoryInfo(LogDirectory);
             var files = directory.GetFiles("desktopctl_*.log")
                 .OrderByDescending(f => f.LastWriteTimeUtc)

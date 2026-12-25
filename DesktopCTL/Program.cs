@@ -188,6 +188,9 @@ static class Program
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         ApplicationConfiguration.Initialize();
+        // 解除のあとは自動起動がなく、PC起動時の再現を通らないため、画面を開いたときにも設定を比べて残す。
+        if (!startup)
+            Task.Run(() => SettingsCheck.Log("DesktopCTL を開いたとき", AdminPolicy.Load()));
         Application.Run(new MainForm());
 
         ExecutionLogger.Info("=== Main終了 ===");

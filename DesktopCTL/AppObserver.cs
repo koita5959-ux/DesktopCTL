@@ -12,7 +12,8 @@ namespace DesktopCTL;
 /// </summary>
 internal sealed class AppObserver : IDisposable
 {
-    public sealed record Seen(int Pid, int ParentPid, string Path, DateTime At);
+    /// <summary>PathKnown が false なら、場所を読めなかったもの（Path は名前だけ）。システムログ記録だけが使う。</summary>
+    public sealed record Seen(int Pid, int ParentPid, string Path, DateTime At, bool PathKnown = true);
 
     private readonly int _session;
     private readonly Dictionary<int, Seen> _known = new();
@@ -98,8 +99,12 @@ internal sealed class AppObserver : IDisposable
         }
     }
 
-    /// <summary>そのサインインの画面で、今動いているプログラムの一覧（システムログ記録でも使う）。</summary>
-    public static List<Seen> Snapshot(int targetSession)
+    /// <summary>
+    /// そのサインインの画面で、今動いているプログラムの一覧（システムログ記録でも使う）。
+    /// 場所を読めないもの（管理者として動く補助役など）は、includeUnreadable のときだけ名前で入れる。
+    /// 許可範囲の集め方では使わない（場所のないものが候補に出てしまうため）。
+    /// </summary>
+    public static List<Seen> Snapshot(int targetSession, bool includeUnreadable = false)
     {
         var list = new List<Seen>();
         var now = DateTime.Now;
@@ -117,8 +122,8 @@ internal sealed class AppObserver : IDisposable
                 if (pid <= 4 || !ProcessIdToSessionId((uint)pid, out uint session) || session != targetSession)
                     continue;
                 string? path = ImagePath(pid);
-                if (path == null) continue;
-                list.Add(new Seen(pid, (int)entry.th32ParentProcessID, path, now));
+                if (path == null && !includeUnreadable) continue;
+                list.Add(new Seen(pid, (int)entry.th32ParentProcessID, path ?? $"{entry.szExeFile}（場所は読めない）", now, path != null));
             } while (Process32NextW(snap, ref entry));
         }
         finally
@@ -130,6 +135,21 @@ internal sealed class AppObserver : IDisposable
 
     /// <summary>動いているプログラムの場所（読めなければ null）。</summary>
     public static string? PathOf(int pid) => ImagePath(pid);
+
+    /// <summary>プログラムが始まった時刻（読めなければ null）。</summary>
+    public static DateTime? StartTimeOf(int pid)
+    {
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            return GetProcessTimes(h, out long created, out _, out _, out _) ? DateTime.FromFileTime(created) : null;
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
 
     private static string? ImagePath(int pid)
     {
@@ -194,6 +214,9 @@ internal sealed class AppObserver : IDisposable
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder exeName, ref uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -38,6 +39,9 @@ internal sealed class SystemLogRecorder
     private string? _monitors;
     private string? _drives;
     private DateTime _policyTime;
+    private AdminPolicy? _policy;
+    private Dictionary<string, string>? _settings;
+    private readonly Dictionary<string, string> _accounts = new();
     private (ulong Idle, ulong Total) _cpu;
     private Dictionary<string, long> _cursors = new();
     private readonly Dictionary<string, int> _failedLogs = new();
@@ -94,6 +98,7 @@ internal sealed class SystemLogRecorder
         Write("記録", $"=== 記録役の開始 version={typeof(Program).Assembly.GetName().Version} account={_state.Account} session={_session} " +
                       $"記録の開始={_state.StartedAt:yyyy-MM-dd HH:mm:ss} os={Environment.OSVersion.Version} " +
                       $"PCの起動={DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64):yyyy-MM-dd HH:mm:ss} ===");
+        WriteSignInGap();
         LoadCursors();
 
         using var context = new ApplicationContext();
@@ -125,6 +130,14 @@ internal sealed class SystemLogRecorder
         lock (_writeLock) _file.Dispose();
     }
 
+    /// <summary>サインインから記録役が動き出すまでの、残っていない時間の長さ。</summary>
+    private void WriteSignInGap()
+    {
+        var signedIn = SignInTime(_session);
+        Write("記録", signedIn == null ? "サインインの時刻は読めない"
+            : $"サインイン={signedIn:yyyy-MM-dd HH:mm:ss.fff} 記録役が動き出すまでの秒={(DateTime.Now - signedIn.Value).TotalSeconds:F1}（この間の窓とエクスプローラーの様子は残っていない）");
+    }
+
     private void OnSessionSwitch(object? s, SessionSwitchEventArgs e) => Write("サインイン", $"切り替わり {e.Reason}");
     private void OnPowerModeChanged(object? s, PowerModeChangedEventArgs e) => Write("電源", $"{e.Mode}");
     private void OnDisplaySettingsChanged(object? s, EventArgs e) => Write("モニター", "画面の設定が変わった知らせ");
@@ -154,6 +167,9 @@ internal sealed class SystemLogRecorder
                 Guard("モニター", PollMonitors);
                 Guard("DesktopCTL", PollPolicy);
             }
+            // 固定で書いた設定が、いつ変わったか（1秒ごと。変わったときだけ書く）。
+            if (round % 2 == 0)
+                Guard("設定", PollSettings);
             if (round % 10 == 0)
                 Guard("ドライブ", PollDrives);
             if (round % 120 == 0)
@@ -334,26 +350,43 @@ internal sealed class SystemLogRecorder
 
     private void PollProcesses(bool first)
     {
-        var now = AppObserver.Snapshot(_session).ToDictionary(p => p.Pid);
+        var now = AppObserver.Snapshot(_session, includeUnreadable: true).ToDictionary(p => p.Pid);
+        // 始まりかけ・終わりかけの間だけ場所を読めないことがある。同じプログラムなら、読めていたほうを使い続ける。
+        foreach (var (pid, old) in _processes)
+            if (old.PathKnown && now.TryGetValue(pid, out var p) && !p.PathKnown && SameProgram(old, p))
+                now[pid] = old;
         if (first)
-            Write("プログラム", $"動いている {now.Count} 個 [{string.Join(", ", now.Values.OrderBy(p => p.Pid).Select(p => $"{Path.GetFileName(p.Path)}({p.Pid})"))}]");
+        {
+            // 記録役より先に動いていたものは、始まった順に、その時刻を添える（起動直後の順番を追うため）。
+            var began = now.Values.Select(p => (Program: p, At: AppObserver.StartTimeOf(p.Pid))).OrderBy(x => x.At ?? DateTime.MinValue);
+            Write("プログラム", $"動いている {now.Count} 個（始まった順） [{string.Join(", ", began.Select(x =>
+                $"{Path.GetFileName(x.Program.Path)}({x.Program.Pid}) {x.At?.ToString("MM-dd HH:mm:ss.fff") ?? "始まりは読めない"}"))}]");
+        }
         var at = DateTime.Now;
         foreach (var old in _processes.Values)
         {
-            if (now.TryGetValue(old.Pid, out var same) && same.Path == old.Path) continue;
+            if (now.TryGetValue(old.Pid, out var same) && SameProgram(old, same)) continue;
             string lived = _startedAt.Remove(old.Pid, out var began) ? $" 動いていた秒={(at - began).TotalSeconds:F1}" : string.Empty;
             Write("プログラム", $"終わった pid={old.Pid} {old.Path}{lived}");
         }
         foreach (var p in now.Values)
         {
-            if (first || (_processes.TryGetValue(p.Pid, out var old) && old.Path == p.Path)) continue;
-            _startedAt[p.Pid] = at;
+            if (first || (_processes.TryGetValue(p.Pid, out var old) && SameProgram(old, p))) continue;
+            var began = AppObserver.StartTimeOf(p.Pid);
+            _startedAt[p.Pid] = began ?? at;
             string parent = now.TryGetValue(p.ParentPid, out var q) || _processes.TryGetValue(p.ParentPid, out q)
                 ? $"{Path.GetFileName(q.Path)}({p.ParentPid})" : $"({p.ParentPid})";
-            Write("プログラム", $"動いた pid={p.Pid} {p.Path} 呼び出し元={parent}");
+            Write("プログラム", $"動いた pid={p.Pid} {p.Path} 呼び出し元={parent} 始まり={began?.ToString("HH:mm:ss.fff") ?? "読めない"}");
         }
         _processes = now;
     }
+
+    /// <summary>同じ番号のものが、同じプログラムか。場所を読めないときは名前で比べる。</summary>
+    private static bool SameProgram(AppObserver.Seen a, AppObserver.Seen b) =>
+        a.PathKnown == b.PathKnown ? a.Path == b.Path
+            : string.Equals(NameOnly(a), NameOnly(b), StringComparison.OrdinalIgnoreCase);
+
+    private static string NameOnly(AppObserver.Seen p) => Path.GetFileNameWithoutExtension(p.Path);
 
     private void PollMonitors()
     {
@@ -377,9 +410,26 @@ internal sealed class SystemLogRecorder
         var time = File.Exists(AdminPolicy.PolicyPath) ? File.GetLastWriteTime(AdminPolicy.PolicyPath) : DateTime.MinValue;
         if (time == _policyTime) return;
         _policyTime = time;
-        var policy = AdminPolicy.Load();
+        var policy = _policy = AdminPolicy.Load();
         Write("DesktopCTL", $"管理者の設定 保存={time:HH:mm:ss.fff} 固定={policy?.StartupFixed} 調査用の許可={policy?.InvestigationMode} " +
                             $"アカウント={policy?.ManagedAccount} 制限={policy?.Restriction?.Status}");
+    }
+
+    /// <summary>
+    /// 固定で書いた設定の今の値を見張る（SettingsCheck）。だれが変えたかは分からないため、変わった時刻と
+    /// 「プログラム」の行を突き合わせる。あるべき値と合っているかは、アプリのログの「照合:」で見る。
+    /// </summary>
+    private void PollSettings()
+    {
+        var now = SettingsCheck.ReadNow(_policy);
+        foreach (var (name, value) in now)
+        {
+            if (_settings == null)
+                Write("設定", $"はじめの状態 {name}={value}");
+            else if (!_settings.TryGetValue(name, out var old) || old != value)
+                Write("設定", $"変わった {name} 前={old ?? "-"} 今={value}");
+        }
+        _settings = now;
     }
 
     private void WriteResources()
@@ -413,9 +463,9 @@ internal sealed class SystemLogRecorder
         ("Microsoft-Windows-Shell-Core/Operational", string.Empty),
         ("Microsoft-Windows-Winlogon/Operational", string.Empty),
         ("Microsoft-Windows-User Profile Service/Operational", string.Empty),
-        // アプリの異常終了・応答なし（1000〜1002）と、Windows の終了・再起動（1074 ほか）。
+        // アプリの異常終了・応答なし（1000〜1002）と、Windows の終了・再起動（1074 ほか）、サービスの起動方法の変更（7040）。
         ("Application", $"{Problems} or EventID=1000 or EventID=1001 or EventID=1002"),
-        ("System", $"{Problems} or EventID=1074 or EventID=41 or EventID=12 or EventID=13 or EventID=42 or EventID=107 or EventID=6005 or EventID=6006 or EventID=6008"),
+        ("System", $"{Problems} or EventID=1074 or EventID=41 or EventID=12 or EventID=13 or EventID=42 or EventID=107 or EventID=6005 or EventID=6006 or EventID=6008 or EventID=7040"),
         ("Microsoft-Windows-AppModel-Runtime/Admin", Problems),
         ("Microsoft-Windows-AppXDeploymentServer/Operational", Problems)
     };
@@ -496,9 +546,15 @@ internal sealed class SystemLogRecorder
             var data = XDocument.Parse(record.ToXml()).Descendants().ToLookup(e => e.Name.LocalName, e => e.Value);
             string? target = data["Package"].FirstOrDefault() ?? data["FullFilePath"].FirstOrDefault(s => s.Length > 0) ?? data["FilePath"].FirstOrDefault();
             bool stopped = record.Id is 8004 or 8007 or 8022 or 8025;
+            // 記録だけのモードで、止まるはずだったもの（実際には動いている）。
+            bool wouldStop = record.Id is 8003 or 8006 or 8021 or 8024;
             if (target != null)
             {
-                Write("制限", $"{(stopped ? "止めた" : "通した")} {target} id={record.Id} pid={data["TargetProcessId"].FirstOrDefault() ?? "-"}", stopped, at);
+                // どの行で通したか・止めたか。許可と禁止を見直すときの元になる。
+                string? rule = data["RuleName"].FirstOrDefault();
+                Write("制限", $"{(stopped ? "止めた" : wouldStop ? "止まるはず（記録だけのモード）" : "通した")} {target} id={record.Id} " +
+                              $"pid={data["TargetProcessId"].FirstOrDefault() ?? "-"} だれ={AccountOf(data["TargetUser"].FirstOrDefault())} " +
+                              $"ルール={(string.IsNullOrWhiteSpace(rule) || rule == "-" ? "なし（どの許可にも当たらない）" : rule)}", stopped || wouldStop, at);
                 return;
             }
         }
@@ -509,6 +565,17 @@ internal sealed class SystemLogRecorder
             text = "値=[" + string.Join(", ", record.Properties.Select(p => p.Value?.ToString())) + "]";
         string name = log.StartsWith("Microsoft-Windows-", StringComparison.Ordinal) ? log["Microsoft-Windows-".Length..] : $"{log}/{record.ProviderName}";
         Write("Windows", $"{name} id={record.Id} {OneLine(text, 500)}", record.Level is 1 or 2 or 3, at);
+    }
+
+    /// <summary>識別子（SID）をアカウントの名前にする。分からなければ識別子のまま。</summary>
+    private string AccountOf(string? sid)
+    {
+        if (string.IsNullOrEmpty(sid)) return "-";
+        if (_accounts.TryGetValue(sid, out var known)) return known;
+        string name = sid;
+        try { name = Path.GetFileName(new SecurityIdentifier(sid).Translate(typeof(NTAccount)).Value); }
+        catch (Exception ex) when (ex is IdentityNotMappedException or ArgumentException or SystemException) { }
+        return _accounts[sid] = name;
     }
 
     private void LoadCursors()
@@ -614,6 +681,36 @@ internal sealed class SystemLogRecorder
 
         public void Dispose() => DestroyHandle();
     }
+
+    /// <summary>このサインインの時刻（読めなければ null）。</summary>
+    private static DateTime? SignInTime(int session)
+    {
+        if (!WTSQuerySessionInformation(IntPtr.Zero, session, 24 /* WTSSessionInfo */, out var buffer, out int bytes))
+            return null;
+        try
+        {
+            if (bytes < Marshal.SizeOf<WTSINFO>()) return null;
+            long at = Marshal.PtrToStructure<WTSINFO>(buffer).LogonTime;
+            return at > 0 ? DateTime.FromFileTime(at) : null;
+        }
+        finally { WTSFreeMemory(buffer); }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WTSINFO
+    {
+        public int State, SessionId, IncomingBytes, OutgoingBytes, IncomingFrames, OutgoingFrames, IncomingCompressedBytes, OutgoingCompressedBytes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string WinStationName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 17)] public string Domain;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 21)] public string UserName;
+        public long ConnectTime, DisconnectTime, LastInputTime, LogonTime, CurrentTime;
+    }
+
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int infoClass, out IntPtr buffer, out int bytes);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr memory);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MEMORYSTATUSEX

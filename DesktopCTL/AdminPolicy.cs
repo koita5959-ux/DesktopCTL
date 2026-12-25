@@ -382,6 +382,7 @@ internal sealed class AdminPolicy
         StartupRegistration.ApplyCommon(StartupFixed);
         // 閲覧用のフォルダーへ、保存した設定と画面の記録の写しを置く。
         SharedFolderFixer.WriteCopies(this, PolicyPath);
+        SettingsCheck.Log("保存の直後", this);
     }
 
     private static void EnsureProtectedDirectory()

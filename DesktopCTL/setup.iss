@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.24.12"
+#define MyAppVersion "1.24.13"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -458,11 +458,13 @@ end;
 function IsKeptDataEntry(Name: String): Boolean;
 begin
   { 更新インストールで「初期状態に戻す」ときに残す調査用の記録（2026-10-06利用者合意：
-    残すのはログのみ。実行ごとの画面状況記録と再現進行記録も、ログと並べて読む記録として残す）。 }
+    残すのはログのみ。実行ごとの画面状況記録と再現進行記録も、ログと並べて読む記録として残す）。
+    システムログ記録も残す（2026-12-25利用者合意）。記録中の印は PrepareUpdate で消す。 }
   Result :=
     (CompareText(Name, 'logs') = 0) or
     (CompareText(Name, 'window_snapshot') = 0) or
-    (CompareText(Name, 'reproduction_progress') = 0);
+    (CompareText(Name, 'reproduction_progress') = 0) or
+    (CompareText(Name, 'system_log') = 0);
 end;
 
 procedure DeleteEntriesExcept(Directory: String; KeepData: Boolean; KeepLogRecords: Boolean; Purpose: String);
@@ -923,6 +925,9 @@ begin
   if ResetData then
   begin
     DeleteEntriesExcept(AddBackslash(TargetPath) + 'data', False, True, '初期状態に戻す');
+    { システムログ記録は、残すのは記録だけ。記録中の印と読み終わりの位置は消し、前の記録が勝手に続かないようにする。 }
+    DeleteFile(AddBackslash(TargetPath) + 'data\system_log\recording.json');
+    DeleteFile(AddBackslash(TargetPath) + 'data\system_log\cursors.json');
     { 管理者の設定も保存データとして消す。起動の固定も外れるため、自動起動のショートカットも消す。 }
     if DirExists(AddBackslash(TargetPath) + 'admin') then
       InstallLog('初期状態に戻す: 削除 admin result=' +

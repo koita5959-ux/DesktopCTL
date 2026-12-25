@@ -188,6 +188,8 @@ public partial class MainForm : Form
             ExecutionLogger.Info($"{purpose}: エクスプローラーを終わらせて保存し、起動しなおす");
             var (saved, result) = await ExplorerRestarter.AroundAsync(() => SavePolicyCoreAsync(policy, purpose));
             ExecutionLogger.Info($"{purpose}: 保存={saved} エクスプローラー={result}");
+            if (saved)
+                await Task.Run(() => SettingsCheck.Log("エクスプローラーを起動しなおしたあと", AdminPolicy.Load()));
             if (result == ExplorerRestartResult.OldRemains)
             {
                 ShowUnstable(wasFixed
@@ -298,6 +300,7 @@ public partial class MainForm : Form
     private async Task RestoreOnStartupAsync()
     {
         var policy = AdminPolicy.Load();
+        await Task.Run(() => SettingsCheck.Log("再現の前", policy));
         if (policy == null || !policy.StartupFixed)
         {
             ExecutionLogger.Info("RestoreOnStartup: 起動の固定なし → 復元スキップ");
@@ -328,6 +331,7 @@ public partial class MainForm : Form
         if (await RestoreProfileAsync(profile, "起動時の復元") && _isAdminAccount)
             await RestoreElevatedAppsAsync(profile, "起動時の復元");
         await DisplayRecovery.CheckAsync("再現の後", recordedMonitors, monitorState);
+        await Task.Run(() => SettingsCheck.Log("再現の後", policy));
         if (observer != null)
         {
             await Task.Delay(5000);

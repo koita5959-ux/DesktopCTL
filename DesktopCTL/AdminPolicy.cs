@@ -37,6 +37,12 @@ internal sealed class AdminPolicy
     /// （許可したアプリのフォルダーは、2026-12-22 からオフでも通す）。制限が大きく緩むため最初はオフで、固定を解除すると必ずオフに戻る。
     /// </summary>
     public bool InvestigationMode { get; set; }
+    /// <summary>
+    /// 固定を外すとき、固定する前の状態（自動サインインと、制限を働かせるサービスの起動方法）まで戻すか。
+    /// 「解除する」では戻さず、かけたものを外すだけにする（2026-12-25利用者合意）。アンインストールの前と、
+    /// 固定が安定せず取り消すときだけ true にする。その保存の間だけの指示で、ファイルには残さない。
+    /// </summary>
+    public bool RestoreOriginals { get; set; }
     /// <summary>許可範囲を Windows の実行判定（AppLocker）へ書いた結果。保存のたびに補助役が書く。</summary>
     public RestrictionState? Restriction { get; set; }
     /// <summary>起動の固定で変えた自動サインインと起動するOSの、固定する前の値と結果（BootSignInFixer）。</summary>
@@ -260,6 +266,7 @@ internal sealed class AdminPolicy
         {
             policy.StartupFixed = false;
             policy.PasswordClearApprovedFor = null;
+            policy.RestoreOriginals = true;
             policy.Save();
             ExecutionLogger.Info(
                 "Release: 完了 " +
@@ -366,6 +373,7 @@ internal sealed class AdminPolicy
         TaskbarLayout = onlyInvestigation ? saved!.TaskbarLayout : TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
         // 利用者のアカウントの共有フォルダーと共有用のアカウントをそろえる。結果は保存済みのファイルから引き継ぐ。
         SharedFolder = SharedFolderFixer.Reconcile(this, saved?.SharedFolder);
+        RestoreOriginals = false;
         UpdatedAt = DateTime.Now;
         UpdatedBy = WindowsIdentity.GetCurrent().Name;
         var tempPath = PolicyPath + ".tmp";

@@ -461,7 +461,7 @@ public partial class MainForm
                           "許可範囲はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
                           "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
                           "解除するときは、タスクバーの DesktopCTL を開き「管理者指定起動」から解除してください。" +
-                          "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更とタスクバーの固定を外し、DesktopCTLが書いた制限だけを取り除きます（パスワードは空のまま、高速スタートアップはオフのまま、タスクバーの見た目は固定したときのままです）。" +
+                          "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更とタスクバーの固定を外し、DesktopCTLが書いた制限だけを取り除きます。固定する前の状態へは戻しません（自動サインインはなし、パスワードは空、高速スタートアップはオフ、タスクバーの見た目は固定したときのままです）。隠した表示が戻るのは、PCを再起動したあとです。" +
                           "元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」から行えます）。" +
                           "また、固定すると C ドライブ直下に「{アカウント名}_共有」のフォルダーを作って共有し、同じネットワークの範囲から共有用のアカウント（はじめは PC／0000）でつなげるようにします" +
                           "（中の「設定（閲覧用）」には、管理者の設定と画面の記録の写しを置きます。解除しても共有は残ります）。"));
@@ -543,6 +543,7 @@ public partial class MainForm
         AddRow(page, chkInvestigate);
         AddRow(page, ButtonRow(btnFix, btnRestart, btnRelease));
         AddRow(page, lblBusy);
+        AddSystemLogRows(page);
         setBusy = message =>
         {
             bool busy = message != null;
@@ -603,7 +604,7 @@ public partial class MainForm
         _isBusy = true;
         setBusy(startupFixed
             ? "固定しています。しばらくお待ちください（安定を確かめるため、2分ほどかかることがあります。その間、タスクバーが消えることがあります）。"
-            : "解除しています。Windowsの制限が外れるまでお待ちください（PCを起動した直後は2分ほどかかることがあります。画面が一瞬ちらつきます）。");
+            : "解除しています。Windowsの制限が外れるまでお待ちください（PCを起動した直後は2分ほどかかることがあります）。");
         string? result;
         ExplorerRestarter.Stage = startupFixed ? "準備しています" : "制限を取り除いています";
         var notice = new WorkingNotice(startupFixed ? "固定しています" : "解除しています");
@@ -649,9 +650,15 @@ public partial class MainForm
                 AppLockerRestriction.Describe(saved) + "\n\n" + SharedFolderFixer.Describe(saved)).TrimEnd();
             // 解除では、タスクバーの見た目に触れない。元の状態で使うときはプロファイルの初期化を案内する（2026-12-18利用者合意）。
             if (!startupFixed)
+            {
+                // 記録は固定の解除で必ず止める（2026-12-25利用者合意）。
+                try { await SystemLog.StopAsync("固定の解除"); }
+                catch (Exception ex) { ExecutionLogger.Error("SystemLog: 固定の解除で記録を止められなかった", ex); }
+                text = head + "\n\nPCを再起動してください。サインアウトなどの隠した表示は、再起動のあとに戻ります。" + text[head.Length..];
                 text += "\n\nタスクバーの見た目は、固定したときのまま残っています。" +
                         "このアカウントを元の状態で使うときは、プロファイルの初期化をおすすめします。" +
                         "プロファイルの初期化は、管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」の画面から行ってください（インストーラーからも行えます）。";
+            }
             return text;
         }
         return null;

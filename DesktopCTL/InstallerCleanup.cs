@@ -450,6 +450,7 @@ internal static class InstallerCleanup
             DeleteValues(root, AdvancedSubKey, "ShowTaskViewButton");
             DeleteValues(root, UserExplorerPolicySubKey, "NoLogoff");
             DeleteValues(root, UserSystemPolicySubKey, "DisableLockWorkstation", "DisableChangePassword");
+            DeleteValues(root, SystemLog.RunSubKey, SystemLog.RunValueName);
             done.Add("検索ボックス・タスクビュー・サインアウト等の表示");
 
             root.DeleteSubKeyTree(DesktopCtlMarks.UserKey, throwOnMissingSubKey: false);
@@ -581,6 +582,9 @@ internal static class InstallerCleanup
         if (key?.GetValue("StartLayoutFile", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is string layout &&
             layout.Contains("DesktopCTL", StringComparison.OrdinalIgnoreCase))
             account.Reasons.Add("DesktopCTL の並びの指定");
+        using var run = root.OpenSubKey(SystemLog.RunSubKey);
+        if (run?.GetValue(SystemLog.RunValueName) != null)
+            account.Reasons.Add("システムログ記録の自動起動");
     }
 
     /// <summary>ショートカットが DesktopCTL.exe を指しているか（中身に名前があるかで見る。読むだけ）。</summary>

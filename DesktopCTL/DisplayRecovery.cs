@@ -71,6 +71,13 @@ internal static class DisplayRecovery
         return unknown.Count > 0 ? $"機種名を読めない（{string.Join(", ", unknown.Select(m => m.Target))}）" : null;
     }
 
+    /// <summary>今のモニターの状態（システムログ記録用。読むだけ）。</summary>
+    public static string Snapshot()
+    {
+        var monitors = Read();
+        return $"count={monitors.Count} {Describe(monitors)}";
+    }
+
     private static string Describe(List<MonitorState> monitors) =>
         $"count={monitors.Count} [" + string.Join(" / ", monitors.Select(m =>
             $"target={m.Target} name=\"{m.Name}\" identified={m.Identified} tech={m.Technology} path={m.Path}")) + "]";

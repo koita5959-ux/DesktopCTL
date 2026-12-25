@@ -257,6 +257,9 @@ try {
             $sc = & sc.exe config AppIDSvc start= demand 2>&1
             if ($LASTEXITCODE -ne 0) { $out.warnings += "Application Identity を Windows 標準（手動）に戻せない: $sc" }
         }
+    } elseif (-not $in.restoreService) {
+        # 解除：ルールを取り除くだけにし、サービスの起動方法には触れない（ルールがなければ何も止めない）
+        $out.appIdServiceOriginalStart = $null
     } elseif ($out.appIdServiceOriginalStart) {
         $map = @{ Manual = 'demand'; Automatic = 'auto'; Disabled = 'disabled' }
         $back = $map["$($out.appIdServiceOriginalStart)"]

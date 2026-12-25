@@ -11,7 +11,8 @@ namespace DesktopCTL;
 /// ・固定中：起動アカウントのパスワードを空にし、Windows の自動サインインをそのアカウントにする。
 ///   起動するOSをこのWindowsに決め、ブート選択画面の待ち時間をなくす（Windows のブートマネージャー）。
 ///   高速スタートアップもオフにする（2026-12-17利用者合意。オンでは起動のたびに効く設定が当たらない）。
-/// ・解除：自動サインインと起動するOS・待ち時間・高速スタートアップを、固定する前の値へ戻す。パスワードは空のまま（戻せない）。
+/// ・解除：自動サインインをやめ、起動するOSと待ち時間の固定を外す（待ち時間は固定する前の値にする）。パスワードは空のまま（戻せない）。
+///   固定する前の自動サインインへ戻すのは、アンインストールの前などだけ（AdminPolicy.RestoreOriginals。2026-12-25利用者合意）。
 /// 固定する前の値は policy.json（BootSignIn）に残す。元の自動サインインのパスワード（DefaultPassword）は
 /// 利用者も読める policy.json に書かないため保存せず、解除では消すだけにする。
 /// </summary>
@@ -31,7 +32,7 @@ internal static class BootSignInFixer
         string? account = policy.ManagedAccount;
         bool apply = policy.StartupFixed && !string.IsNullOrWhiteSpace(account);
 
-        try { ReconcileSignIn(state, apply, account, policy.PasswordClearApprovedFor); }
+        try { ReconcileSignIn(state, apply, account, policy.PasswordClearApprovedFor, policy.RestoreOriginals); }
         catch (Exception ex)
         {
             ExecutionLogger.Error("BootSignIn: 自動サインインの設定に失敗", ex);
@@ -70,7 +71,7 @@ internal static class BootSignInFixer
 
     // ===== 自動サインイン =====
 
-    private static void ReconcileSignIn(AdminPolicy.BootSignInState state, bool apply, string? account, string? approved)
+    private static void ReconcileSignIn(AdminPolicy.BootSignInState state, bool apply, string? account, string? approved, bool restoreOriginals)
     {
         using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var key = baseKey.OpenSubKey(WinlogonKey, writable: true)
@@ -80,6 +81,16 @@ internal static class BootSignInFixer
         {
             if (!state.SignInApplied)
                 return;
+            if (!restoreOriginals)
+            {
+                key.SetValue("AutoAdminLogon", "0", RegistryValueKind.String);
+                key.DeleteValue("DefaultPassword", throwOnMissingValue: false);
+                ExecutionLogger.Info($"BootSignIn: 自動サインインをやめた（固定する前の設定へは戻さない） account={state.SignInAccount} 固定する前={state.OriginalDefaultUserName ?? "(なし)"}");
+                state.SignInApplied = false;
+                state.SignInAccount = null;
+                state.Messages.Add("自動サインイン：やめました。次の起動からは、サインイン画面でアカウントを選びます（パスワードは空のままです）。");
+                return;
+            }
             // 固定する前の値が固定中と同じ（設定ファイルが消えて固定し直したときの名残）なら、自動サインインはしない。
             if (state.OriginalAutoAdminLogon == "1" &&
                 string.Equals(state.OriginalDefaultUserName, state.SignInAccount, StringComparison.OrdinalIgnoreCase))

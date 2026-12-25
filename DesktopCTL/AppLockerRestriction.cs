@@ -113,6 +113,7 @@ internal static class AppLockerRestriction
                     : previous.AdminRuleIds.Concat(previous.Rules.Select(r => r.RuleId)).ToList(),
                 rows,
                 appIdServiceOriginalStart = previous?.AppIdServiceOriginalStart,
+                restoreService = policy.RestoreOriginals,
                 // 解除は、Windows が実際に反映するまで待つ。固定はエクスプローラーを止めた画面で待たせるため短くする。
                 reflectTimeoutSec = action == "remove" ? 150 : 20,
                 workDir = WorkDirectory

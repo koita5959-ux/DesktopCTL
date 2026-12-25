@@ -133,6 +133,13 @@ static class Program
             return;
         }
 
+        // システムログ記録の記録役（SystemLog 参照）。画面は出さず、多重起動判定もしない。
+        if (args.Length >= 2 && args[1] == SystemLog.Argument)
+        {
+            SystemLogRecorder.Run();
+            return;
+        }
+
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] version={typeof(Program).Assembly.GetName().Version} ===");
         ExecutionLogger.Detail(() => $"環境 account={AccountRole.CurrentAccountName} elevated={AccountRole.IsElevated()} os={Environment.OSVersion.Version} " +
@@ -147,6 +154,9 @@ static class Program
             ExecutionLogger.Error("UIスレッド未捕捉例外", e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
             ExecutionLogger.Error($"非UIスレッド未捕捉例外(IsTerminating={e.IsTerminating})", e.ExceptionObject as Exception);
+
+        // 記録中なら、記録役が動いていることを確かめる（PC起動時の再現を、できるだけ始めから残すため）。
+        SystemLog.EnsureRunning();
 
         bool startup = args.Any(a => a.Equals(StartupRegistration.StartupArgument, StringComparison.OrdinalIgnoreCase));
         if (!startup && args.Any(a => a.Equals(StartupRegistration.RestoreArgument, StringComparison.OrdinalIgnoreCase)))

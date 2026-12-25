@@ -27,7 +27,7 @@ internal sealed class AppObserver : IDisposable
     {
         _session = System.Diagnostics.Process.GetCurrentProcess().SessionId;
         // 始めた時点で動いていたものは、親をたどるためだけに覚える（新しく動いたものには数えない）。
-        _initial = Snapshot();
+        _initial = Snapshot(_session);
         foreach (var p in _initial)
             _known[p.Pid] = p;
         _alive = _initial.Select(p => p.Pid).ToHashSet();
@@ -69,7 +69,7 @@ internal sealed class AppObserver : IDisposable
         if (_disposed) return;
         try
         {
-            var now = Snapshot();
+            var now = Snapshot(_session);
             var added = new List<Seen>();
             var ended = new List<Seen>();
             lock (_lock)
@@ -98,7 +98,8 @@ internal sealed class AppObserver : IDisposable
         }
     }
 
-    private List<Seen> Snapshot()
+    /// <summary>そのサインインの画面で、今動いているプログラムの一覧（システムログ記録でも使う）。</summary>
+    public static List<Seen> Snapshot(int targetSession)
     {
         var list = new List<Seen>();
         var now = DateTime.Now;
@@ -113,7 +114,7 @@ internal sealed class AppObserver : IDisposable
             do
             {
                 int pid = (int)entry.th32ProcessID;
-                if (pid <= 4 || !ProcessIdToSessionId((uint)pid, out uint session) || session != _session)
+                if (pid <= 4 || !ProcessIdToSessionId((uint)pid, out uint session) || session != targetSession)
                     continue;
                 string? path = ImagePath(pid);
                 if (path == null) continue;

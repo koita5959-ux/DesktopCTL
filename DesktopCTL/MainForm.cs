@@ -177,22 +177,12 @@ public partial class MainForm : Form
     {
         // 起動アカウント自身の画面で、固定・固定中の保存をするときは、エクスプローラーを終わらせてから保存し、
         // 起動しなおしてタスクバーをその場で作り直す（docs/回答_段階Aの報告へ_v1.md 2章）。
-        // 解除では、保存（権限の解放）が済んでから起動しなおす。タスクバーは作り直さない（2026-12-22利用者決定）。
+        // 解除では、エクスプローラーに触れない（2026-12-25利用者合意。不安定になるきっかけを減らす）。
+        // 隠していた表示は、PCの再起動で戻る。
         bool wasFixed = AdminPolicy.Load()?.StartupFixed == true;
         bool restartExplorer = !AccountRole.IsElevated() &&
-                               (policy.StartupFixed || wasFixed) &&
+                               policy.StartupFixed &&
                                string.Equals(policy.ManagedAccount, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
-        if (restartExplorer && !policy.StartupFixed)
-        {
-            bool released = await SavePolicyCoreAsync(policy, purpose);
-            if (released)
-            {
-                ExecutionLogger.Info($"{purpose}: 権限の解放が済んだため、エクスプローラーを起動しなおす");
-                if (!await ExplorerRestarter.RestartAsync())
-                    ShowTaskbarNotReady("設定の保存（解除）は済んでいます。");
-            }
-            return released;
-        }
         if (restartExplorer)
         {
             ExecutionLogger.Info($"{purpose}: エクスプローラーを終わらせて保存し、起動しなおす");
@@ -248,6 +238,7 @@ public partial class MainForm : Form
         policy.RestrictionEnforced = false;
         policy.InvestigationMode = false;
         policy.PasswordClearApprovedFor = null;
+        policy.RestoreOriginals = true;
         bool undone = await SavePolicyCoreAsync(policy, purpose + "の取り消し") &&
                       AppLockerRestriction.IsReleased(AdminPolicy.Load());
         bool ready = await ExplorerRestarter.RestartAsync();

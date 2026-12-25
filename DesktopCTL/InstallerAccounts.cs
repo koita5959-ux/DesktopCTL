@@ -11,7 +11,7 @@ namespace DesktopCTL;
 ///   1アカウント3行「名前」「プロファイルあり(1/0)」「サインイン中(1/0)」で書く。
 /// ・--profile-info &lt;結果ファイル&gt; &lt;アカウント&gt;：プロファイルの場所と大きさ（MB）を書く（削除の確認に使う）。
 /// ・--delete-profile &lt;結果ファイル&gt; &lt;アカウント&gt;：Windows の正式な仕組み（DeleteProfile。システムのプロパティの
-///   「ユーザー プロファイル」の削除と同じ）でプロファイルを消し、次のサインインで新しいアカウントと同じ状態にする。
+///   「ユーザー プロファイル」の削除と同じ）でプロファイルを消し、標準アプリ用のデータの残りも片付けて（AppDataLeftovers）、次のサインインで新しいアカウントと同じ状態にする。
 ///   管理者のアカウント・実行している本人・サインイン中のアカウントは消さない（何も変えずに止める）。
 /// 結果ファイルは UTF-8（BOM付き）。
 /// </summary>
@@ -143,6 +143,13 @@ internal static class InstallerAccounts
         string? path = TaskbarLayoutFixer.ReadProfilePath(sid);
         if (path == null && !ProfileListed(sid))
         {
+            // プロファイルがなくても、前の削除で残った標準アプリ用のデータがあれば片付ける。
+            var leftovers = AppDataLeftovers.Clean(AppDataLeftovers.DefaultRoot, sid);
+            if (leftovers.Count > 0)
+            {
+                lines.Add($"{name} にはプロファイルがありませんが、{string.Join("、", leftovers)}。");
+                return InstallerCleanup.ExitPartial;
+            }
             lines.Add($"{name} にはプロファイルがありません（まだ一度もサインインしていません）。次のサインインで新しいアカウントと同じ状態から始まります。");
             return 0;
         }
@@ -160,6 +167,9 @@ internal static class InstallerAccounts
             problems.Add("Windows の登録が残っています");
         if (path != null && Directory.Exists(path))
             problems.Add($"フォルダーが残っています（{path}）");
+        // Windows の削除では残る標準アプリ用のデータは、プロファイルが消えたことを確かめてから片付ける。
+        if (problems.Count == 0)
+            problems.AddRange(AppDataLeftovers.Clean(AppDataLeftovers.DefaultRoot, sid));
         if (problems.Count > 0)
         {
             lines.Add($"{name} のプロファイルを削除しましたが、{string.Join("、", problems)}。");

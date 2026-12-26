@@ -23,7 +23,7 @@ internal static class TaskbarLayoutFixer
     public const string RestoreShortcutName = "元の画面に戻す";
     public const string CloseAllShortcutName = "すべて閉じる";
     // 絵を変えたら名前も変える。同じ名前のままだと、Windows が覚えている前の絵が出ることがある
-    // （v1.24 までは Restore.ico）。
+    // （v1.24 までは Restore.ico、v1.24.16 は CloseAll.ico）。
     // 絵のファイルは、インストーラーが本体の隣へも置く（setup.iss と名前を揃える）。
     internal sealed record OwnButton(string Name, string Argument, string AppUserModelId, string IconResource, string IconFileName);
 
@@ -31,7 +31,7 @@ internal static class TaskbarLayoutFixer
     internal static readonly OwnButton[] OwnButtons =
     {
         new(RestoreShortcutName, StartupRegistration.RestoreArgument, "DesktopCTL.RestoreScreen", "restore.ico", "RestoreScreen.ico"),
-        new(CloseAllShortcutName, StartupRegistration.CloseAllArgument, "DesktopCTL.CloseAll", "closeall.ico", "CloseAll.ico")
+        new(CloseAllShortcutName, StartupRegistration.CloseAllArgument, "DesktopCTL.CloseAll", "closeall.ico", "CloseAllScreen.ico")
     };
 
     private const string PolicySubKey = @"Software\Policies\Microsoft\Windows\Explorer";

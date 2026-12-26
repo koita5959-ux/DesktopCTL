@@ -57,7 +57,7 @@ Source: "publish\*"; Excludes: "*.pdb"; DestDir: "{app}"; Flags: ignoreversion r
 Source: "ご利用にあたって.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; タスクバーの「元の画面に戻す」「すべて閉じる」の絵。入れなおしてもピン留めの絵が割れないよう、同じ場所に毎回置く。
 Source: "restore.ico"; DestDir: "{app}"; DestName: "RestoreScreen.ico"; Flags: ignoreversion
-Source: "closeall.ico"; DestDir: "{app}"; DestName: "CloseAll.ico"; Flags: ignoreversion
+Source: "closeall.ico"; DestDir: "{app}"; DestName: "CloseAllScreen.ico"; Flags: ignoreversion
 Source: ".desktopctl-installation"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]

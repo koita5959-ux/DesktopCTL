@@ -23,6 +23,8 @@ internal sealed class AppTrialForm : Form
     private readonly AdminPolicy? _policy;
     private readonly string _account;
     private readonly DateTime? _recordedAt;
+    /// <summary>「起動テスト」で記録どおりに開いたアプリの鍵。</summary>
+    private readonly IReadOnlySet<string> _launchedKeys;
     private readonly DateTime _startedAt = DateTime.Now;
     private CancellationTokenSource? _probing;
     /// <summary>集めた履歴（自動で確かめた分を含む。まだ何もなければ null）。</summary>
@@ -34,13 +36,15 @@ internal sealed class AppTrialForm : Form
     private readonly Button _btnFinish;
     private readonly Button _btnCancel;
 
-    public AppTrialForm(List<AdminPolicy.AllowedApp> apps, AdminPolicy? policy, string account, LaunchTestRecord? test, DateTime? recordedAt)
+    public AppTrialForm(List<AdminPolicy.AllowedApp> apps, AdminPolicy? policy, string account, LaunchTestRecord? test, DateTime? recordedAt,
+        IReadOnlySet<string> launchedKeys)
     {
         _apps = apps;
         _policy = policy;
         _account = account;
         Test = test;
         _recordedAt = recordedAt;
+        _launchedKeys = launchedKeys;
         Text = Program.DisplayName + " - 関連チェック";
         Size = new Size(980, 620);
         MinimumSize = new Size(760, 420);
@@ -215,13 +219,17 @@ internal sealed class AppTrialForm : Form
             _grid.Rows[i].Cells[0].ReadOnly = refused;
         }
 
-        var failed = (Test?.Probes ?? new()).Where(p => !p.Ok && _apps.Any(a => a.Allowed && a.Key == p.Key)).ToList();
         var unconfirmed = FindUnconfirmed();
+        var failed = (Test?.Probes ?? new()).Where(p => !p.Ok && unconfirmed.Any(a => a.Key == p.Key)).ToList();
         var notYet = unconfirmed.Where(a => failed.All(p => p.Key != a.Key)).Select(a => a.Name).Distinct().ToList();
         Unconfirmed = unconfirmed.Select(a => a.Name).Distinct().ToList();
         bool launched = Test?.Entries.Count > 0;
         string head = rows.Count > 0 ? $"今のチェックでは、次の {rows.Count} 件が止まります。" +
-                "\nアプリの一部として使えるようにするものは「加えるアプリ」を選んでください。「（加えない）」のものは止まります。"
+                "\nアプリの一部として使えるようにするものは「加えるアプリ」を選んでください。「（加えない）」のものは止まります。" +
+                (rows.Any(r => AppComposition.RefuseReason(r.Path, _policy) != null)
+                    ? "\n「加えられない」のものは止まったままですが、許可したアプリは開きます（その部品を使う機能だけが使えないことがあります）。" : "") +
+                (rows.Any(r => r.Path.Contains(@"\GitKrakenCLI\", StringComparison.OrdinalIgnoreCase))
+                    ? "\nGitKrakenCLI は拡張機能の道具で、Git 本体ではありません。これが止まっても、Git の保存には影響しません。" : "")
             : programs.Count > 0 ? "これまでに集めた履歴では、止まるものはありません。"
             : "まだ履歴がありません。";
         if (!launched)
@@ -230,7 +238,8 @@ internal sealed class AppTrialForm : Form
             head += $"\n\n未確認のアプリ：{string.Join("、", notYet)}" +
                     "\n「未確認のアプリを自動で確かめる」を押すと、1つずつ開いて履歴を集め、閉じます。";
         if (failed.Count > 0)
-            head += "\n\n確かめきれなかったアプリ：" + string.Join("、", failed.Select(p => $"{p.Name}（{p.Note}）"));
+            head += "\n\n確かめきれなかったアプリ：" + string.Join("、", failed.Select(p => $"{p.Name}（{p.Note}）")) +
+                    "\nこのまま進められます。固定したあとに開けないときは、もう一度ここで確かめてください。";
         _btnProbe.Enabled = unconfirmed.Count > 0;
         _lblGuide.Text = head;
         _lblStatus.Text = blocked.Error ?? "よければ「確認を終える」を押してください。";
@@ -246,7 +255,10 @@ internal sealed class AppTrialForm : Form
         var opened = (Test?.Programs ?? new()).Where(p => !p.AlreadyRunning).Select(p => p.Path).ToList();
         return _apps.Where(a => a.Allowed && a.Key.Contains('\\') &&
                                 !AppCatalog.IsBasicTool(a.Key) && !AppCatalog.IsUnder(a.Key, windows) &&
-                                AppLockerRestriction.CannotAllowReason(a.Key) == null)
+                                AppLockerRestriction.CannotAllowReason(a.Key) == null &&
+                                // 起動テストで記録どおりに開いたものは確認済み。窓を閉じても裏で動き続けるアプリ（Copilot など）は、
+                                // 「新しく動いたもの」に出ないため、これを見ないと未確認のままになる（2026-12-26 標準_A 実機）。
+                                !_launchedKeys.Contains(a.Key))
             .Where(a => probes.FirstOrDefault(p => p.Key == a.Key) is { } probe
                 ? !probe.Ok
                 : !opened.Any(path => AppComposition.Covers(a, path)))

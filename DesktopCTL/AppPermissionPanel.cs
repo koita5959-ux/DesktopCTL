@@ -49,6 +49,8 @@ internal sealed class AppPermissionPanel : UserControl
     /// <summary>今の記録で行った起動テストの結果（なければ null）。</summary>
     private LaunchTestRecord? _test;
     private DateTime? _recordedAt;
+    /// <summary>「起動テスト」で記録どおりに開いたアプリの鍵（関連チェックで確認済みとする）。</summary>
+    private readonly HashSet<string> _launchedKeys = new(StringComparer.OrdinalIgnoreCase);
     private bool _loading = true;
     private bool _saving;
     private bool _updateQueued;
@@ -517,7 +519,7 @@ internal sealed class AppPermissionPanel : UserControl
         ScanUnscanned();
         UpdateSteps();
         var apps = CurrentApps();
-        using var form = new AppTrialForm(apps, AdminPolicy.Load(), _currentAccount, _test, _recordedAt);
+        using var form = new AppTrialForm(apps, AdminPolicy.Load(), _currentAccount, _test, _recordedAt, _launchedKeys);
         var result = form.ShowDialog(FindForm());
         _test = form.Test;
         if (!form.Finished)
@@ -553,6 +555,9 @@ internal sealed class AppPermissionPanel : UserControl
         // 許可範囲を保存したあとに画面を記録しなおしていれば、保存した値を使わず標準の状態
         // （今の記録にあるアプリだけ許可）で出す。保存するまで実際の設定は変わらない（2026-12-16利用者合意）。
         DateTime? recordedAt = null;
+        // ストアアプリの起動口（個人用フォルダー）→ そのストアアプリ。以前の版は起動口を別のアプリとして保存していた。
+        var aliasOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        _launchedKeys.Clear();
 
         // 1. 記録した画面にあるアプリ。これが最初からチェックの入る側。
         foreach (var (path, name) in new[]
@@ -565,9 +570,14 @@ internal sealed class AppPermissionPanel : UserControl
             recordedAt = profile.UpdatedAt;
             _test = LaunchTestRecord.LoadFor(profile);
             _recordedAt = profile.UpdatedAt;
-            foreach (var entry in profile.Entries)
+            for (int index = 0; index < profile.Entries.Count; index++)
             {
+                var entry = profile.Entries[index];
                 string key = KeyOf(entry);
+                if (IsStoreAppAlias(entry.ProcessPath) && key != entry.ProcessPath)
+                    aliasOwners[entry.ProcessPath] = key;
+                if (_test?.Entries.Any(e => e.Index == index && e.Result == ReproductionFinalResults.Normal) == true)
+                    _launchedKeys.Add(key);
                 if (string.IsNullOrEmpty(key) || candidates.ContainsKey(key)) continue;
                 string label = !string.IsNullOrWhiteSpace(entry.ApplicationName) ? entry.ApplicationName : entry.ProcessName;
                 candidates[key] = new Candidate(key, label, SourceRemembered, entry.ProcessPath, AppCatalog.CategoryOf(key));
@@ -614,8 +624,11 @@ internal sealed class AppPermissionPanel : UserControl
         }
 
         // 4. 保存済みの許可にあって、今は見つからないもの（アンインストール等）も残して見せる。
+        //    ストアアプリの起動口は、ストアアプリの行と同じものなので出さない（v1.24.14 までの保存に残っている。2026-12-26）。
         foreach (var app in policy.Apps)
         {
+            if (!candidates.ContainsKey(app.Key) && IsStoreAppAlias(app.Key))
+                continue;
             if (!candidates.ContainsKey(app.Key))
                 candidates[app.Key] = new Candidate(app.Key, app.Name, app.Source, app.Key, AppCatalog.CategoryOf(app.Key));
         }
@@ -626,6 +639,10 @@ internal sealed class AppPermissionPanel : UserControl
         var saved = resetToStandard
             ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
             : policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
+        // 起動口のほうだけにチェックが入っていた保存は、ストアアプリの許可として引き継ぐ。
+        foreach (var (alias, owner) in aliasOwners)
+            if (saved.TryGetValue(alias, out bool aliasAllowed) && aliasAllowed)
+                saved[owner] = true;
         var remembered = candidates.Values.Where(c => c.Source == SourceRemembered).ToList();
         // 保存済みの構成（記録しなおして標準の状態に戻すときも、構成は残す。構成はアプリの性質のため）。
         foreach (var app in policy.Apps)
@@ -711,8 +728,16 @@ internal sealed class AppPermissionPanel : UserControl
         if (string.Equals(entry.LaunchKind, LaunchKinds.WindowsApp, StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(entry.AppUserModelId))
             return entry.AppUserModelId;
+        // メモ帳のように、ストアアプリを起動口（個人用フォルダー）から開く記録も、同じストアアプリとして数える
+        // （別のアプリとして数え、固定中に動くのに「使えません」と出していた。2026-12-26 標準_A 実機）。
+        if (IsStoreAppAlias(entry.ProcessPath) && entry.AppUserModelId is { } aumid && aumid.Contains('!'))
+            return aumid;
         return entry.ProcessPath ?? string.Empty;
     }
+
+    /// <summary>Windows がストアアプリのために個人用フォルダーへ置く起動口か。</summary>
+    private static bool IsStoreAppAlias(string? path) =>
+        path != null && path.StartsWith(@"%LOCALAPPDATA%\Microsoft\WindowsApps\", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>記録（ScreenCapturer）と同じ置き換えを、このアカウントのフォルダーで行う。</summary>
     private static string Normalize(string path)
@@ -915,7 +940,8 @@ internal sealed class AppPermissionPanel : UserControl
                          (changedComposition.Count > 0 ? "※ 構成が変わる：" + string.Join("、", changedComposition) + "\n" : "") +
                          (plus.Count + minus.Count + changedComposition.Count == 0 ? "許可するアプリは変わりません。\n" : "") +
                          $"\n関連チェック済み（{_triedAt:yyyy/MM/dd HH:mm}）。" +
-                         (_unconfirmed.Count > 0 ? "\n⚠ 確かめきれていないアプリ：" + string.Join("、", _unconfirmed) : "") +
+                         (_unconfirmed.Count > 0 ? "\n\nまだ開いて確かめていないアプリ：" + string.Join("、", _unconfirmed) +
+                             "\nこのまま保存して進められます。固定したあとに開けないときは、「関連チェック」をやりなおしてください。" : "") +
                          "\n\n保存しますか？";
         if (MessageBox.Show(FindForm(), confirm, Program.DisplayName, MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Question) != DialogResult.OK)
@@ -948,7 +974,8 @@ internal sealed class AppPermissionPanel : UserControl
             {
                 ExecutionLogger.Info($"AppPermission: 許可しても使えない [{string.Join(", ", refused.Select(x => x.Name + "=" + x.Reason))}]");
                 text = text.TrimEnd() + "\n\n次のアプリは、許可しても固定中は使えません。\n" +
-                       string.Join("\n", refused.Select(x => $"・{x.Name}（{x.Reason}）"));
+                       string.Join("\n", refused.Select(x => $"・{x.Name}（{x.Reason}）")) +
+                       "\n\nほかのアプリの許可は保存できています。このまま進められます。";
             }
             MessageBox.Show(FindForm(), text.TrimEnd(), Program.DisplayName, MessageBoxButtons.OK,
                 refused.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);

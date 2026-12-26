@@ -31,6 +31,7 @@ internal static class SettingsCheck
     {
         try
         {
+            LogRestoreIcon(when, policy);
             if (policy == null)
             {
                 ExecutionLogger.Info($"照合: 時点={when} 管理者の設定がないため比べない");
@@ -73,6 +74,34 @@ internal static class SettingsCheck
         catch (Exception ex)
         {
             ExecutionLogger.Error($"照合: 時点={when} 比べられなかった", ex);
+        }
+    }
+
+    /// <summary>
+    /// タスクバーに残る「元の画面に戻す」の絵があるか。割れるのは管理者の設定が消えたあと（新規インストール）なので、
+    /// 設定がないときも、固定する予定のアカウントについて見る。
+    /// </summary>
+    private static void LogRestoreIcon(string when, AdminPolicy? policy)
+    {
+        string head = $"照合: 時点={when} 項目=「{TaskbarLayoutFixer.RestoreShortcutName}」の絵";
+        try
+        {
+            string account = policy?.ManagedAccount is { Length: > 0 } managed ? managed
+                : DesignatedAccount.Read() ?? AccountRole.CurrentAccountName;
+            // 管理者のアカウントから権限なしで見たときも、ここは null になる。「ピン留めがない」と取り違えない。
+            string profilePath = TaskbarLayoutFixer.ReadProfilePath(TaskbarLayoutFixer.ResolveSid(account))
+                ?? throw new NotReadableException($"{account} のプロファイルがないか、見る権限がない");
+            var icon = TaskbarLayoutFixer.ReadPinnedRestoreIcon(profilePath);
+            if (icon == null)
+                ExecutionLogger.Info($"{head} 比べない（ピン留めがない） アカウント={account}");
+            else if (icon.Value.Exists)
+                ExecutionLogger.Info($"{head} 期待=ある 今=ある 一致 path={icon.Value.Icon}");
+            else
+                ExecutionLogger.Warn($"{head} 期待=ある 今=ない 違う（白い書類の絵になる） path={icon.Value.Icon}");
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Info($"{head} 読めない（{ex.Message}）");
         }
     }
 

@@ -204,7 +204,12 @@ internal static class TaskbarLayoutFixer
         string restoreLink = RestoreShortcutPath(profilePath);
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(restoreLink)!);
         // 絵は DesktopCTL 本体と見分けられるよう、別の絵（restore.ico）にする。置けなければ本体と同じ絵。
-        string? restoreIconPath = WriteIcon("restore.ico", RestoreIconFileName) ?? iconPath;
+        // admin は新規インストールで消えて、残ったピン留めの絵が割れるため、インストーラーが毎回置く本体の隣の絵を指す
+        // （2026-12-26 標準_A 実機。プロファイルを初期化せずに入れなおしたとき）。
+        string installedIcon = Path.Combine(Path.GetDirectoryName(selfPath)!, RestoreIconFileName);
+        string? restoreIconPath = File.Exists(installedIcon)
+            ? installedIcon
+            : WriteIcon("restore.ico", RestoreIconFileName) ?? iconPath;
         CreateShortcut(restoreLink, selfPath, StartupRegistration.RestoreArgument, RestoreShortcutName, restoreIconPath);
         try { ShortcutAppId.Set(restoreLink, RestoreAppUserModelId); }
         catch (Exception ex) { ExecutionLogger.Warn($"TaskbarLayout: 「{RestoreShortcutName}」に印を付けられない error={ex.Message}"); }
@@ -303,6 +308,31 @@ internal static class TaskbarLayoutFixer
         }
         ExecutionLogger.Info($"TaskbarLayout: スタートメニューのショートカット {index.Count} 件を確認");
         return index;
+    }
+
+    /// <summary>
+    /// 起動アカウントのタスクバーに残っている「元の画面に戻す」の絵の状態。ピン留めがなければ null。
+    /// 絵のファイルがないと、白い書類の絵になる。
+    /// </summary>
+    internal static (string Icon, bool Exists)? ReadPinnedRestoreIcon(string profilePath)
+    {
+        string folder = Path.Combine(profilePath, @"AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+        // File.Exists は読む権限がなくても「ない」と答えるため、一覧を読んで見分ける（権限がなければ例外）。
+        string? link;
+        try { link = System.IO.Directory.EnumerateFiles(folder, RestoreShortcutName + ".lnk").FirstOrDefault(); }
+        catch (DirectoryNotFoundException) { return null; }
+        if (link == null)
+            return null;
+        var shellType = Type.GetTypeFromProgID("WScript.Shell")
+            ?? throw new InvalidOperationException("ショートカットを読む部品を使えない");
+        dynamic shell = Activator.CreateInstance(shellType)!;
+        dynamic shortcut = shell.CreateShortcut(link);
+        string location = shortcut.IconLocation;
+        int comma = location.LastIndexOf(',');
+        string icon = Environment.ExpandEnvironmentVariables(comma >= 0 ? location[..comma] : location);
+        if (icon.Length == 0)
+            icon = shortcut.TargetPath;
+        return (icon, File.Exists(icon));
     }
 
     private static void DeleteFiles()

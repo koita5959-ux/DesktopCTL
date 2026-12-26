@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.24.14"
+#define MyAppVersion "1.24.15"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -55,6 +55,8 @@ Name: "desktopicon"; Description: "デスクトップにショートカットを
 [Files]
 Source: "publish\*"; Excludes: "*.pdb"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "ご利用にあたって.txt"; DestDir: "{app}"; Flags: ignoreversion
+; タスクバーの「元の画面に戻す」の絵。入れなおしてもピン留めの絵が割れないよう、同じ場所に毎回置く。
+Source: "restore.ico"; DestDir: "{app}"; DestName: "RestoreScreen.ico"; Flags: ignoreversion
 Source: ".desktopctl-installation"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]

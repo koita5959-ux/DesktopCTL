@@ -26,6 +26,7 @@ internal static class SharedFolderFixer
     public const string DefaultAccountName = "PC";
     public const string DefaultPassword = "0000";
     public const string ViewFolderName = "設定（閲覧用）";
+    private const string KeptAfterRelease = "固定を解除しても、共有フォルダーはデータが入っているため残しています。";
     public const string ChangeArgument = "--shared-account";
 
     /// <summary>DesktopCTL が作った共有用のアカウントの目印（アカウントの説明に書く）。</summary>
@@ -86,7 +87,7 @@ internal static class SharedFolderFixer
             }
             else if (!needed && state.Folders.Count > 0)
             {
-                state.Messages.Add("固定を解除しても、共有フォルダーはデータが入っているため残しています。");
+                state.Messages.Add(KeptAfterRelease);
             }
         }
         catch (Exception ex)
@@ -133,6 +134,15 @@ internal static class SharedFolderFixer
     /// <summary>画面に出す説明（固定の結果・管理者のアカウントの画面）。</summary>
     public static string Describe(AdminPolicy? policy)
     {
+        // 解除したあとは、残していることだけでなく、使えることとつなぐ先も出す（2026-12-26 利用者の指摘）。
+        string Show(string message)
+        {
+            var folder = policy!.SharedFolder!.Folders.FirstOrDefault(f => f.Ready);
+            return message == KeptAfterRelease && policy.SharedFolder.AccountReady && folder != null
+                ? $"固定を解除したあとも、共有は使えます（外からは \\\\{Environment.MachineName}\\{folder.ShareName}）。中のデータを守るため残しています。"
+                : message;
+        }
+
         var state = policy?.SharedFolder;
         var lines = new List<string> { "共有：" };
         if (state == null)
@@ -144,7 +154,7 @@ internal static class SharedFolderFixer
             lines.Add(state.AccountReady
                 ? $"・共有用のアカウント：{state.AccountName}　パスワード：{state.Password}"
                 : $"・共有用のアカウント：{AccountNameOf(policy)}（まだ使える状態ではありません）");
-            lines.AddRange(state.Messages.Select(m => "・" + m));
+            lines.AddRange(state.Messages.Select(m => "・" + Show(m)));
         }
         return string.Join("\n", lines);
     }

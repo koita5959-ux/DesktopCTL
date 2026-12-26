@@ -16,24 +16,15 @@ namespace DesktopCTL;
 internal static class StandardAppLanguageFixer
 {
     private const int TimeoutMs = 180000;
+    private static Task? _running;
 
     /// <summary>条件に合うときだけ、画面を待たせずに裏で行う。</summary>
     public static void StartIfNeeded(bool isAdminAccount)
     {
-        if (isAdminAccount)
+        if (!CanRun(isAdminAccount, "StandardAppLanguage"))
             return;
         string account = AccountRole.CurrentAccountName;
-        if (!string.Equals(DesignatedAccount.Read(), account, StringComparison.OrdinalIgnoreCase))
-        {
-            ExecutionLogger.Info($"StandardAppLanguage: 固定する予定のアカウントではない account={account} → 行わない");
-            return;
-        }
-        if (AdminPolicy.Load()?.StartupFixed == true)
-        {
-            ExecutionLogger.Info("StandardAppLanguage: 固定中 → 行わない");
-            return;
-        }
-        _ = Task.Run(() =>
+        _running = Task.Run(() =>
         {
             try
             {
@@ -45,6 +36,28 @@ internal static class StandardAppLanguageFixer
             }
         });
     }
+
+    /// <summary>登録しなおしてよいアカウントと状態か（固定する予定のアカウントで、固定していないとき）。</summary>
+    internal static bool CanRun(bool isAdminAccount, string tag)
+    {
+        if (isAdminAccount)
+            return false;
+        string account = AccountRole.CurrentAccountName;
+        if (!string.Equals(DesignatedAccount.Read(), account, StringComparison.OrdinalIgnoreCase))
+        {
+            ExecutionLogger.Info($"{tag}: 固定する予定のアカウントではない account={account} → 行わない");
+            return false;
+        }
+        if (AdminPolicy.Load()?.StartupFixed == true)
+        {
+            ExecutionLogger.Info($"{tag}: 固定中 → 行わない");
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>動いていれば、終わるまで待つ。</summary>
+    internal static void WaitForFinish() => _running?.Wait();
 
     private static void Run(string account)
     {
@@ -69,7 +82,7 @@ internal static class StandardAppLanguageFixer
     }
 
     /// <summary>PowerShell を1回動かし、出力を記録する。戻り値は終了コード（時間内に終わらなければ null）。</summary>
-    private static int? RunScript(string script)
+    internal static int? RunScript(string script, string tag = "StandardAppLanguage", Action<string>? onLine = null)
     {
         var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
         {
@@ -88,20 +101,22 @@ internal static class StandardAppLanguageFixer
         // 1行ずつ記録する（途中で画面を閉じても、そこまでの結果が残るように）。
         process.OutputDataReceived += (_, e) =>
         {
-            if (!string.IsNullOrWhiteSpace(e.Data))
-                ExecutionLogger.Info("StandardAppLanguage: " + e.Data.Trim());
+            if (string.IsNullOrWhiteSpace(e.Data))
+                return;
+            ExecutionLogger.Info($"{tag}: " + e.Data.Trim());
+            onLine?.Invoke(e.Data.Trim());
         };
         process.BeginOutputReadLine();
         var stderrTask = process.StandardError.ReadToEndAsync();
         if (!process.WaitForExit(TimeoutMs))
         {
             // 登録の途中で止めないよう、終わらせずに記録だけ残す。
-            ExecutionLogger.Warn("StandardAppLanguage: 時間内に終わらない（止めずに離れる）");
+            ExecutionLogger.Warn($"{tag}: 時間内に終わらない（止めずに離れる）");
             return null;
         }
         process.WaitForExit();
         string stderr = stderrTask.GetAwaiter().GetResult().Trim();
-        ExecutionLogger.Info($"StandardAppLanguage: 終わり exit={process.ExitCode}" +
+        ExecutionLogger.Info($"{tag}: 終わり exit={process.ExitCode}" +
                              (stderr.Length == 0 ? string.Empty : $" err=[{stderr.Replace("\r", "").Replace("\n", " / ")}]"));
         return process.ExitCode;
     }

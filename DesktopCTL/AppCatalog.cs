@@ -37,6 +37,8 @@ internal static class AppCatalog
         ("Microsoft.Windows.Photos_8wekyb3d8bbwe", "フォト")
     };
 
+    public static IEnumerable<string> BasicStoreFamilies => BasicStoreApps.Select(b => b.Family);
+
     /// <summary>基本の道具のうち、文字入力の部品（Program Files からの相対パス）。Windows の IME は Windows の中なので要らない。</summary>
     private const string GoogleInputPath = @"Google\Google Japanese Input\GoogleIMEJaBroker.exe";
 

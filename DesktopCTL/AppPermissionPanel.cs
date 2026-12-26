@@ -245,10 +245,32 @@ internal sealed class AppPermissionPanel : UserControl
         LoadApps();
         _loading = false;
         UpdateSteps();
+        // Windows の登録は遅れて終わることがあるため、この画面を開いたときにも見なおす（結果が出たら案内に足す）。
+        StoreAppDataFixer.Checked += OnStoreAppDataChecked;
+        StoreAppDataFixer.StartIfNeeded(_currentIsAdmin);
+    }
+
+    private void OnStoreAppDataChecked()
+    {
+        try
+        {
+            if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { if (!IsDisposed) UpdateSteps(); });
+        }
+        catch (InvalidOperationException) { } // 画面を閉じるのと重なった。
+    }
+
+    /// <summary>許可しているのに、Windows 側の準備ができておらず開けないストアアプリの知らせ（なければ空）。</summary>
+    private string UnreadyNote()
+    {
+        var names = _list.CheckedItems.Cast<ListViewItem>().Where(i => StoreAppDataFixer.IsUnready(((Candidate)i.Tag!).Key)).Select(i => i.Text).ToList();
+        return names.Count == 0 ? string.Empty
+            : "※ Windows 側の準備ができていないため、開けないアプリがあります：" + string.Join("、", names) +
+              "\nしばらく待つか、PCを再起動してから、この画面を開きなおしてください。";
     }
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing) StoreAppDataFixer.Checked -= OnStoreAppDataChecked;
         base.Dispose(disposing);
         if (disposing)
         {
@@ -323,6 +345,8 @@ internal sealed class AppPermissionPanel : UserControl
             2 => "次にすること：確かめました。「保存」を押してください。",
             _ => "保存してあります。次は左の「起動の固定」へ進んでください。"
         };
+        string unready = UnreadyNote();
+        if (unready.Length > 0) _lblNext.Text += "\n" + unready;
         _btnTry.Enabled = any && tested && !_saving;
         _btnSave.Enabled = tried && !saved && !_saving;
     }
@@ -937,6 +961,7 @@ internal sealed class AppPermissionPanel : UserControl
                 old.Components.Count != a.Components.Count)
             .Where(a => a.Components.Count > 0)
             .Select(a => a.Name).ToList();
+        string unready = UnreadyNote();
         string confirm = $"{_currentAccount} のアプリの許可を保存します。\n\n" +
                          (plus.Count > 0 ? "＋ 使えるようになる：" + string.Join("、", plus) + "\n" : "") +
                          (minus.Count > 0 ? "－ 使えなくなる：" + string.Join("、", minus) + "\n" : "") +
@@ -945,6 +970,7 @@ internal sealed class AppPermissionPanel : UserControl
                          $"\n関連チェック済み（{_triedAt:yyyy/MM/dd HH:mm}）。" +
                          (_unconfirmed.Count > 0 ? "\n\nまだ開いて確かめていないアプリ：" + string.Join("、", _unconfirmed) +
                              "\nこのまま保存して進められます。固定したあとに開けないときは、「関連チェック」をやりなおしてください。" : "") +
+                         (unready.Length > 0 ? "\n\n" + unready : "") +
                          "\n\n保存しますか？";
         if (MessageBox.Show(FindForm(), confirm, Program.DisplayName, MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Question) != DialogResult.OK)

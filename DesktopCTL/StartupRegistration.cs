@@ -18,6 +18,12 @@ internal static class StartupRegistration
     /// </summary>
     public const string RestoreArgument = "--restore";
 
+    /// <summary>
+    /// タスクバーの「すべて閉じる」に付ける引数（2026-12-26利用者指示）。画面を出さずに、開いているウインドウを
+    /// 「再起動(確認)」と同じ閉じ方ですべて閉じる。強制終了はしない。
+    /// </summary>
+    public const string CloseAllArgument = "--close-all";
+
     private const string ShortcutName = "DesktopCTL.lnk";
 
     private static string CommonShortcutPath => Path.Combine(

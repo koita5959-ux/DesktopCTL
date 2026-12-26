@@ -12,6 +12,7 @@ namespace DesktopCTL;
 /// 起動の種類
 ///   - PC起動時の自動起動（--startup）：画面を出さず、固定中かつ起動アカウントなら記録を再現して閉じる
 ///   - タスクバーの「元の画面に戻す」（--restore）：画面を出さず、記録を再現して閉じる（段階A）
+///   - タスクバーの「すべて閉じる」（--close-all）：画面を出さず、開いているウインドウを閉じて終わる
 ///   - それ以外：画面を開く
 /// 画面の中身（カテゴリーごとのページ）は MainForm.Pages.cs。
 /// </summary>
@@ -36,13 +37,13 @@ public partial class MainForm : Form
         }
     }
 
-    /// <summary>「元の画面に戻す」が動いている途中なら、知らせて true を返す（記録・固定・再起動を始めない）。</summary>
+    /// <summary>「元の画面に戻す」か「すべて閉じる」が動いている途中なら、知らせて true を返す（記録・固定・再起動を始めない）。</summary>
     private bool StopWhileRestoring()
     {
         if (!Program.IsRestoreRunning())
             return false;
         ExecutionLogger.Info("MainForm: 画面の再現を実行中のため始めない");
-        MessageBox.Show(this, "画面の再現を実行中です。\n終わってから、もう一度行ってください。",
+        MessageBox.Show(this, "画面の再現か「すべて閉じる」を実行中です。\n終わってから、もう一度行ってください。",
             Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
         return true;
     }
@@ -50,6 +51,8 @@ public partial class MainForm : Form
     private readonly bool _startupMode;
     // タスクバーの「元の画面に戻す」（画面を出さずに再現だけ行う。段階A）。
     private readonly bool _restoreMode;
+    // タスクバーの「すべて閉じる」（画面を出さずに閉じるだけ）。
+    private readonly bool _closeAllMode;
     // 管理者のグループに属するアカウントか。
     private readonly bool _isAdminAccount;
     // 利用者のアカウントで「管理者指定起動」のパスワードが通った。
@@ -72,10 +75,12 @@ public partial class MainForm : Form
         _startupMode = args.Any(a => a.Equals(StartupRegistration.StartupArgument, StringComparison.OrdinalIgnoreCase));
         _restoreMode = !_startupMode &&
             args.Any(a => a.Equals(StartupRegistration.RestoreArgument, StringComparison.OrdinalIgnoreCase));
+        _closeAllMode = !_startupMode && !_restoreMode &&
+            args.Any(a => a.Equals(StartupRegistration.CloseAllArgument, StringComparison.OrdinalIgnoreCase));
         ExecutionLogger.Info(
-            $"MainForm: startupMode={_startupMode} restoreMode={_restoreMode} account={AccountRole.CurrentAccountName} adminAccount={_isAdminAccount}");
+            $"MainForm: startupMode={_startupMode} restoreMode={_restoreMode} closeAllMode={_closeAllMode} account={AccountRole.CurrentAccountName} adminAccount={_isAdminAccount}");
 
-        if (_startupMode || _restoreMode)
+        if (_startupMode || _restoreMode || _closeAllMode)
         {
             // 画面は出さない。再現の知らせだけを前面に出せるよう、画面外の1ピクセルに置く。
             StartPosition = FormStartPosition.Manual;
@@ -88,7 +93,9 @@ public partial class MainForm : Form
             // 題名は空（2つ目の起動が「再現中」と判断できるように。Program.ShowExistingInstance参照）。
             Text = string.Empty;
             Shown += ScheduleStartupRestore;
-            ExecutionLogger.Info(_restoreMode
+            ExecutionLogger.Info(_closeAllMode
+                ? "MainForm: すべて閉じるを予約（終わったら閉じる）"
+                : _restoreMode
                 ? "MainForm: 元の画面に戻す再現を予約（終わったら閉じる）"
                 : "MainForm: PC起動時の再現を予約（終わったら閉じる）");
         }
@@ -117,7 +124,9 @@ public partial class MainForm : Form
         {
             try
             {
-                if (_restoreMode)
+                if (_closeAllMode)
+                    await CloseAllOnDemandAsync();
+                else if (_restoreMode)
                     await RestoreOnDemandAsync();
                 else
                     await RestoreOnStartupAsync();
@@ -128,7 +137,7 @@ public partial class MainForm : Form
             }
             finally
             {
-                ExecutionLogger.Info("MainForm: PC起動時の再現が終わったため閉じる");
+                ExecutionLogger.Info(_closeAllMode ? "MainForm: すべて閉じるが終わったため閉じる" : "MainForm: PC起動時の再現が終わったため閉じる");
                 Close();
             }
         });

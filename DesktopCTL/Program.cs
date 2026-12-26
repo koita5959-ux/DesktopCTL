@@ -13,12 +13,12 @@ static class Program
     }
 
     private const string WindowInstanceName = "DesktopCTL_SingleInstance";
-    // 画面の再現（PC起動時・「元の画面に戻す」）を実行している間だけある名前。
+    // 画面の再現（PC起動時・「元の画面に戻す」）と「すべて閉じる」を実行している間だけある名前（同時には動かさない）。
     private const string RestoreInstanceName = "DesktopCTL_Restore";
     // 開いている画面が、記録・固定・解除・再起動の処理をしている間だけある名前。
     internal const string BusyName = "DesktopCTL_Busy";
 
-    /// <summary>画面の再現を実行中か（どちらの入口からでも）。</summary>
+    /// <summary>画面の再現か「すべて閉じる」を実行中か（どの入口からでも）。</summary>
     internal static bool IsRestoreRunning()
     {
         if (!Mutex.TryOpenExisting(RestoreInstanceName, out var running))
@@ -28,21 +28,21 @@ static class Program
     }
 
     internal static void ShowRestoreRunning(IWin32Window? owner = null) =>
-        MessageBox.Show(owner, "画面の再現を実行中です。\n終わってから、もう一度開いてください。",
+        MessageBox.Show(owner, "画面の再現か「すべて閉じる」を実行中です。\n終わってから、もう一度押してください。",
             DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
 
     /// <summary>
-    /// タスクバーの「元の画面に戻す」。画面を開いているか、固定しているかに関係なく単独で動く
+    /// タスクバーの「元の画面に戻す」と「すべて閉じる」。画面を開いているか、固定しているかに関係なく単独で動く
     /// （2026-12-22利用者指示。以前は、画面を開いていると再現せずにその画面を前に出すだけだった）。
-    /// 止めるのは、別の再現の途中と、開いている画面が処理をしている途中だけ。
+    /// 止めるのは、どちらかがすでに動いている途中と、開いている画面が処理をしている途中だけ。
     /// </summary>
-    private static void RunRestore()
+    private static void RunFromTaskbar()
     {
         ApplicationConfiguration.Initialize();
         using var restoring = new Mutex(true, RestoreInstanceName, out bool isNew);
         if (!isNew)
         {
-            ExecutionLogger.Info("Main: 別の再現を実行中 → 知らせて終了");
+            ExecutionLogger.Info("Main: 画面の再現か「すべて閉じる」を実行中 → 知らせて終了");
             ShowRestoreRunning();
             return;
         }
@@ -159,9 +159,10 @@ static class Program
         SystemLog.EnsureRunning();
 
         bool startup = args.Any(a => a.Equals(StartupRegistration.StartupArgument, StringComparison.OrdinalIgnoreCase));
-        if (!startup && args.Any(a => a.Equals(StartupRegistration.RestoreArgument, StringComparison.OrdinalIgnoreCase)))
+        if (!startup && args.Any(a => a.Equals(StartupRegistration.RestoreArgument, StringComparison.OrdinalIgnoreCase) ||
+                                      a.Equals(StartupRegistration.CloseAllArgument, StringComparison.OrdinalIgnoreCase)))
         {
-            RunRestore();
+            RunFromTaskbar();
             return;
         }
 

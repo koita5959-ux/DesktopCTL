@@ -9,7 +9,7 @@ namespace DesktopCTL;
 /// <summary>
 /// 段階A：タスクバーの作り直し（docs/設計書_全部OFFと記録からの作り直し_v1.md 3章。2026-12-16利用者合意）。
 /// 管理者の設定の保存（AdminPolicy.Save。管理者の権限で動く）のたびに、あるべき状態へ揃える。
-/// ・固定中：記録した画面のアプリと「元の画面に戻す」（DesktopCTL.exe --restore）だけを並べる
+/// ・固定中：記録した画面のアプリと DesktopCTL・「元の画面に戻す」（--restore）・「すべて閉じる」（--close-all）だけを並べる
 ///   タスクバーの並びの指定（LayoutModification.xml、PinListPlacement="Replace"）を admin\taskbar に作り、
 ///   起動アカウントだけのポリシー（HKU\&lt;SID&gt;\Software\Policies\Microsoft\Windows\Explorer の
 ///   StartLayoutFile・LockedStartLayout）で当てる。起動アカウントがサインインしていなければ、
@@ -21,10 +21,18 @@ namespace DesktopCTL;
 internal static class TaskbarLayoutFixer
 {
     public const string RestoreShortcutName = "元の画面に戻す";
-    private const string RestoreAppUserModelId = "DesktopCTL.RestoreScreen";
+    public const string CloseAllShortcutName = "すべて閉じる";
     // 絵を変えたら名前も変える。同じ名前のままだと、Windows が覚えている前の絵が出ることがある
     // （v1.24 までは Restore.ico）。
-    private const string RestoreIconFileName = "RestoreScreen.ico";
+    // 絵のファイルは、インストーラーが本体の隣へも置く（setup.iss と名前を揃える）。
+    internal sealed record OwnButton(string Name, string Argument, string AppUserModelId, string IconResource, string IconFileName);
+
+    /// <summary>DesktopCTL の右に、この順で並べるもの。</summary>
+    internal static readonly OwnButton[] OwnButtons =
+    {
+        new(RestoreShortcutName, StartupRegistration.RestoreArgument, "DesktopCTL.RestoreScreen", "restore.ico", "RestoreScreen.ico"),
+        new(CloseAllShortcutName, StartupRegistration.CloseAllArgument, "DesktopCTL.CloseAll", "closeall.ico", "CloseAll.ico")
+    };
 
     private const string PolicySubKey = @"Software\Policies\Microsoft\Windows\Explorer";
     private const string SearchSubKey = @"Software\Microsoft\Windows\CurrentVersion\Search";
@@ -82,7 +90,7 @@ internal static class TaskbarLayoutFixer
             ExecutionLogger.Info(
                 $"TaskbarLayout: 並びを当てた account={account} sid={sid} file={LayoutPath} " +
                 $"pins=[{string.Join(", ", pins)}]");
-            state.Messages.Add($"タスクバー：{account} のタスクバーを、記録したアプリと DesktopCTL・「{RestoreShortcutName}」の {pins.Count} 個にし、検索ボックスとタスクビュー、サインアウト・ロック・パスワードの変更を隠します（起動アカウントの画面で保存したときはその場で、ほかは次のサインインから）。");
+            state.Messages.Add($"タスクバー：{account} のタスクバーを、記録したアプリと DesktopCTL・「{RestoreShortcutName}」・「{CloseAllShortcutName}」の {pins.Count} 個にし、検索ボックスとタスクビュー、サインアウト・ロック・パスワードの変更を隠します（起動アカウントの画面で保存したときはその場で、ほかは次のサインインから）。");
         }
         catch (Exception ex)
         {
@@ -199,22 +207,25 @@ internal static class TaskbarLayoutFixer
         pinList.Add(new XElement(tb + "DesktopApp", new XAttribute("DesktopApplicationLinkPath", selfLink)));
         described.Add($"DesktopCTL={selfLink}");
 
-        // 最後に「元の画面に戻す」。起動アカウントのスタートメニューに置いて指す（ほかのアカウントには出ない）。
+        // 最後に「元の画面に戻す」「すべて閉じる」。起動アカウントのスタートメニューに置いて指す（ほかのアカウントには出ない）。
         // 通常の DesktopCTL と同じ実行ファイルを指すため、別のアプリの印（AppUserModelID）を付けて1つにまとめられないようにする。
-        string restoreLink = RestoreShortcutPath(profilePath);
-        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(restoreLink)!);
-        // 絵は DesktopCTL 本体と見分けられるよう、別の絵（restore.ico）にする。置けなければ本体と同じ絵。
-        // admin は新規インストールで消えて、残ったピン留めの絵が割れるため、インストーラーが毎回置く本体の隣の絵を指す
-        // （2026-12-26 標準_A 実機。プロファイルを初期化せずに入れなおしたとき）。
-        string installedIcon = Path.Combine(Path.GetDirectoryName(selfPath)!, RestoreIconFileName);
-        string? restoreIconPath = File.Exists(installedIcon)
-            ? installedIcon
-            : WriteIcon("restore.ico", RestoreIconFileName) ?? iconPath;
-        CreateShortcut(restoreLink, selfPath, StartupRegistration.RestoreArgument, RestoreShortcutName, restoreIconPath);
-        try { ShortcutAppId.Set(restoreLink, RestoreAppUserModelId); }
-        catch (Exception ex) { ExecutionLogger.Warn($"TaskbarLayout: 「{RestoreShortcutName}」に印を付けられない error={ex.Message}"); }
-        pinList.Add(new XElement(tb + "DesktopApp", new XAttribute("DesktopApplicationLinkPath", restoreLink)));
-        described.Add($"{RestoreShortcutName}={restoreLink}（{selfPath} {StartupRegistration.RestoreArgument}）");
+        foreach (var button in OwnButtons)
+        {
+            string buttonLink = OwnShortcutPath(profilePath, button);
+            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(buttonLink)!);
+            // 絵は DesktopCTL 本体と見分けられるよう、別の絵にする。置けなければ本体と同じ絵。
+            // admin は新規インストールで消えて、残ったピン留めの絵が割れるため、インストーラーが毎回置く本体の隣の絵を指す
+            // （2026-12-26 標準_A 実機。プロファイルを初期化せずに入れなおしたとき）。
+            string installedIcon = Path.Combine(Path.GetDirectoryName(selfPath)!, button.IconFileName);
+            string? buttonIconPath = File.Exists(installedIcon)
+                ? installedIcon
+                : WriteIcon(button.IconResource, button.IconFileName) ?? iconPath;
+            CreateShortcut(buttonLink, selfPath, button.Argument, button.Name, buttonIconPath);
+            try { ShortcutAppId.Set(buttonLink, button.AppUserModelId); }
+            catch (Exception ex) { ExecutionLogger.Warn($"TaskbarLayout: 「{button.Name}」に印を付けられない error={ex.Message}"); }
+            pinList.Add(new XElement(tb + "DesktopApp", new XAttribute("DesktopApplicationLinkPath", buttonLink)));
+            described.Add($"{button.Name}={buttonLink}（{selfPath} {button.Argument}）");
+        }
 
         var doc = new XDocument(
             new XDeclaration("1.0", "utf-8", null),
@@ -231,9 +242,9 @@ internal static class TaskbarLayoutFixer
         return described;
     }
 
-    /// <summary>起動アカウントのスタートメニューに置く「元の画面に戻す」。</summary>
-    internal static string RestoreShortcutPath(string profilePath) =>
-        Path.Combine(UserProgramsDirectory(profilePath), RestoreShortcutName + ".lnk");
+    /// <summary>起動アカウントのスタートメニューに置く「元の画面に戻す」「すべて閉じる」。</summary>
+    internal static string OwnShortcutPath(string profilePath, OwnButton button) =>
+        Path.Combine(UserProgramsDirectory(profilePath), button.Name + ".lnk");
 
     private static string UserProgramsDirectory(string profilePath) =>
         Path.Combine(profilePath, @"AppData\Roaming\Microsoft\Windows\Start Menu\Programs");
@@ -289,7 +300,7 @@ internal static class TaskbarLayoutFixer
             }
             foreach (var file in files)
             {
-                if (string.Equals(Path.GetFileNameWithoutExtension(file), RestoreShortcutName, StringComparison.OrdinalIgnoreCase))
+                if (OwnButtons.Any(b => string.Equals(Path.GetFileNameWithoutExtension(file), b.Name, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 try
                 {
@@ -311,15 +322,15 @@ internal static class TaskbarLayoutFixer
     }
 
     /// <summary>
-    /// 起動アカウントのタスクバーに残っている「元の画面に戻す」の絵の状態。ピン留めがなければ null。
+    /// 起動アカウントのタスクバーに残っている「元の画面に戻す」「すべて閉じる」の絵の状態。ピン留めがなければ null。
     /// 絵のファイルがないと、白い書類の絵になる。
     /// </summary>
-    internal static (string Icon, bool Exists)? ReadPinnedRestoreIcon(string profilePath)
+    internal static (string Icon, bool Exists)? ReadPinnedIcon(string profilePath, OwnButton button)
     {
         string folder = Path.Combine(profilePath, @"AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
         // File.Exists は読む権限がなくても「ない」と答えるため、一覧を読んで見分ける（権限がなければ例外）。
         string? link;
-        try { link = System.IO.Directory.EnumerateFiles(folder, RestoreShortcutName + ".lnk").FirstOrDefault(); }
+        try { link = System.IO.Directory.EnumerateFiles(folder, button.Name + ".lnk").FirstOrDefault(); }
         catch (DirectoryNotFoundException) { return null; }
         if (link == null)
             return null;
@@ -369,7 +380,7 @@ internal static class TaskbarLayoutFixer
         }
         catch (Exception ex)
         {
-            ExecutionLogger.Warn($"TaskbarLayout: 「元の画面に戻す」の絵を置けない error={ex.Message}");
+            ExecutionLogger.Warn($"TaskbarLayout: 絵を置けない name={fileName} error={ex.Message}");
             return null;
         }
     }

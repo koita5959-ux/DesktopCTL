@@ -14,9 +14,9 @@
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.24.15</Version>
-    <AssemblyVersion>1.24.15.0</AssemblyVersion>
-    <FileVersion>1.24.15.0</FileVersion>
+    <Version>1.24.16</Version>
+    <AssemblyVersion>1.24.16.0</AssemblyVersion>
+    <FileVersion>1.24.16.0</FileVersion>
     <Product>DesktopCTL</Product>
     <Company>便利アプリシリーズ</Company>
     <Description>指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ</Description>
@@ -50,6 +50,10 @@
     <!-- タスクバーの「元の画面に戻す」の絵（DesktopCTL 本体と見分けるため）。 -->
     <EmbeddedResource Include="restore.ico">
       <LogicalName>restore.ico</LogicalName>
+    </EmbeddedResource>
+    <!-- タスクバーの「すべて閉じる」の絵。 -->
+    <EmbeddedResource Include="closeall.ico">
+      <LogicalName>closeall.ico</LogicalName>
     </EmbeddedResource>
     <!-- 許可範囲を AppLocker へ書き込む台本。実行時に admin\work へ置いて使う。 -->
     <EmbeddedResource Include="AppLockerRestriction.ps1">

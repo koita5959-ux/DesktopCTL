@@ -3,6 +3,9 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -117,7 +120,8 @@ internal static class SharedFolderFixer
             string viewDir = Path.Combine(entry.Path, ViewFolderName);
             if (!Directory.Exists(viewDir))
                 return;
-            File.Copy(policyPath, Path.Combine(viewDir, "管理者の設定.json"), overwrite: true);
+            // 写しはだれでも読めるため、共有用のパスワードは入れない（2026-12-26利用者合意）。
+            File.WriteAllText(Path.Combine(viewDir, "管理者の設定.json"), WithoutPasswords(File.ReadAllText(policyPath)));
             // 画面の記録はアプリのフォルダーの data にある（admin と同じ親。インストーラーの一時フォルダーから動くときも同じ）。
             string appDir = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(AdminPolicy.Directory)) ?? AppPaths.ApplicationDirectory;
             string snapshot = Path.Combine(appDir, "data", "snapshot.json");
@@ -131,8 +135,29 @@ internal static class SharedFolderFixer
         }
     }
 
-    /// <summary>画面に出す説明（固定の結果・管理者のアカウントの画面）。</summary>
-    public static string Describe(AdminPolicy? policy)
+    /// <summary>管理者の設定の写しから、共有用のパスワードを除く。</summary>
+    internal static string WithoutPasswords(string policyJson)
+    {
+        var root = JsonNode.Parse(policyJson)?.AsObject() ?? throw new InvalidOperationException("管理者の設定の形が違う");
+        RemovePassword(root, nameof(AdminPolicy.SharedAccountPassword));
+        foreach (var pair in root)
+            if (pair.Key.Equals(nameof(AdminPolicy.SharedFolder), StringComparison.OrdinalIgnoreCase) && pair.Value is JsonObject shared)
+                RemovePassword(shared, nameof(AdminPolicy.SharedFolderState.Password));
+        return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+
+        static void RemovePassword(JsonObject target, string name)
+        {
+            foreach (string key in target.Select(p => p.Key).Where(k => k.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList())
+                target.Remove(key);
+        }
+    }
+
+    /// <summary>作ってある共有フォルダー（アカウントごと）。</summary>
+    public static List<AdminPolicy.SharedFolderEntry> ReadyFolders(AdminPolicy? policy) =>
+        policy?.SharedFolder?.Folders.Where(f => f.Ready).ToList() ?? new();
+
+    /// <summary>画面に出す説明（固定の結果・管理者のアカウントの画面）。見出しが別にある画面では heading を false にする。</summary>
+    public static string Describe(AdminPolicy? policy, bool heading = true)
     {
         // 解除したあとは、残していることだけでなく、使えることとつなぐ先も出す（2026-12-26 利用者の指摘）。
         string Show(string message)
@@ -144,7 +169,9 @@ internal static class SharedFolderFixer
         }
 
         var state = policy?.SharedFolder;
-        var lines = new List<string> { "共有：" };
+        var lines = new List<string>();
+        if (heading)
+            lines.Add("共有：");
         if (state == null)
         {
             lines.Add("・まだ作っていません（固定したときに作ります）。");
@@ -640,7 +667,7 @@ internal static class SharedFolderFixer
         catch (Exception ex)
         {
             ExecutionLogger.Error("SharedFolder: 共有用のアカウントを変えられない", ex);
-            lines.Add("共有用のアカウントを変える途中で問題が起きました：" + ex.Message);
+            lines.Add("共有用の名前とパスワードを変える途中で問題が起きました：" + ex.Message);
         }
         try { File.WriteAllLines(resultFile, lines, new UTF8Encoding(true)); }
         catch (Exception ex) { ExecutionLogger.Warn($"SharedFolder: 結果ファイルを書けない error={ex.Message}"); }

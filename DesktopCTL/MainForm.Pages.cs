@@ -447,7 +447,7 @@ public partial class MainForm
             "高速スタートアップ：" + (policy?.BootSignIn?.FastStartupApplied == true ? "オフに固定" : "固定なし"),
             "ユーザーの切り替え：" + (policy?.BootSignIn?.UserSwitchApplied == true ? "隠している" : "Windowsの標準"),
             "タスクバー：" + (policy?.TaskbarLayout?.Applied == true
-                ? $"{policy.TaskbarLayout.Account} は記録したアプリと DesktopCTL・「{TaskbarLayoutFixer.RestoreShortcutName}」だけ（{policy.TaskbarLayout.Pins.Count} 個）"
+                ? $"{policy.TaskbarLayout.Account} は記録したアプリと DesktopCTL・「{TaskbarLayoutFixer.RestoreShortcutName}」・「{TaskbarLayoutFixer.CloseAllShortcutName}」だけ（{policy.TaskbarLayout.Pins.Count} 個）"
                 : "固定なし（見た目は変えていません）"),
             "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy),
             "共有フォルダー：" + (policy?.SharedFolder?.Folders.FirstOrDefault(f => f.Ready &&
@@ -457,7 +457,7 @@ public partial class MainForm
         }), gray: false));
         AddRow(page, Note("※固定すると、起動アカウントのパスワードを空にして自動でサインインさせ、起動するOSをこのWindowsに決め、高速スタートアップをオフにし、ユーザーの切り替えを隠します。" +
                           "起動アカウントでは、Ctrl+Alt+Del の画面とスタートメニューから、サインアウト・ロック・パスワードの変更も隠します（シャットダウンと再起動は使えます）。" +
-                          "起動アカウントのタスクバーは、記録した画面のアプリと DesktopCTL・「元の画面に戻す」だけにします（記録しなおすと作り直します）。" +
+                          "起動アカウントのタスクバーは、記録した画面のアプリと DesktopCTL・「元の画面に戻す」・「すべて閉じる」だけにします（記録しなおすと作り直します）。" +
                           "固定と保存のとき、エクスプローラーを起動しなおすため、画面が一瞬ちらつきます。" +
                           "許可範囲はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
                           "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
@@ -517,8 +517,6 @@ public partial class MainForm
                 return;
             // 固定と同時に実際に止める（2026-12-17利用者合意。「記録だけ」の切り替えはなくした）。
             if (MessageBox.Show(this,
-                    "固定すると、起動アカウントでは記録したアプリとWindowsの中だけが動き、" +
-                    "それ以外のアプリと、コマンドプロンプト・設定・タスクマネージャーなどは止まります。\n\n" +
                     "解除するときは、タスクバーの DesktopCTL を開き、「管理者指定起動」から解除してください。\n\n" +
                     (investigation ? InvestigationWarning + "\n\n" : string.Empty) + "続けますか？",
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)

@@ -9,42 +9,82 @@ namespace DesktopCTL;
 /// 管理者のアカウントで開いたときの画面「利用アカウント」（2026-12-18利用者合意）。
 /// 画面の記録・許可範囲・固定は、利用アカウントでサインインし「管理者指定起動」して行う。
 /// 管理者のアカウントでは、固定する予定のアカウント（インストーラーで指定）の状況を見て、
-/// 固定の解除と、プロファイルの初期化（Windows の正式な削除。新しいアカウントと同じ状態に戻す）を行う。
+/// プロファイルの初期化（Windows の正式な削除。新しいアカウントと同じ状態に戻す）を行う。
+/// 状況は、このパソコンの利用者のアカウントを切り替えて見られる（2026-12-26利用者指示）。
+/// 固定の解除は、利用アカウントの「管理者指定起動」から行う。固定中は自動で利用アカウントに入り、ユーザーの切り替えも
+/// 隠れるため、ふつうはこの画面に来られない（同日の利用者の指摘）。来られたときだけ、解除のボタンを出す。
 /// 運用では、ここを利用アカウントの管理（複数アカウント）へ発展させる。
 /// </summary>
 public partial class MainForm
 {
+    /// <summary>「利用アカウント」で状況を見ているアカウント。選ぶまでは固定する予定のアカウント。</summary>
+    private string? _viewedAccount;
+
     private Control BuildAccountPage()
     {
         var page = NewPage("利用アカウント");
         AddRow(page, Note("画面の記録・許可範囲・起動の固定は、利用アカウントでサインインし、" +
                           "DesktopCTL の「管理者指定起動」から行います。" +
-                          "管理者のアカウントでは、利用アカウントの状況を見て、固定の解除とプロファイルの初期化を行えます。", gray: false));
+                          "固定の解除も同じです。この画面では、アカウントごとの状況を見て、プロファイルの初期化を行えます。", gray: false));
 
         string? designated = DesignatedAccount.Read();
         var policy = AdminPolicy.Load();
         bool isFixed = policy?.StartupFixed == true;
         string? fixedAccount = isFixed ? policy!.ManagedAccount : null;
 
+        static bool Same(string? a, string? b) => a != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+        AddRow(page, Heading("固定する予定のアカウント：" + (designated ?? "未指定")));
         if (designated == null)
-        {
-            AddRow(page, Heading("固定する予定のアカウント：未指定"));
             AddRow(page, Note("インストーラーを実行し、「固定する予定のアカウント」を指定してください。", gray: false));
+
+        // 状況を見るアカウントを切り替える。見るだけで、固定する予定のアカウントは変わらない。
+        var accounts = AccountRole.ListSignInAccounts().Where(a => !a.IsAdmin).Select(a => a.Name).ToList();
+        foreach (string? known in new[] { designated, fixedAccount })
+            if (known != null && !accounts.Any(a => Same(a, known)))
+                accounts.Add(known);
+        string? viewed = accounts.FirstOrDefault(a => Same(a, _viewedAccount))
+            ?? accounts.FirstOrDefault(a => Same(a, designated))
+            ?? accounts.FirstOrDefault();
+        var folder = SharedFolderFixer.ReadyFolders(policy).FirstOrDefault(f => Same(f.Account, viewed));
+
+        var cmbAccount = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, Margin = new Padding(0, 0, 0, 0) };
+        foreach (string name in accounts)
+            cmbAccount.Items.Add(name);
+        cmbAccount.SelectedIndex = viewed == null ? -1 : accounts.IndexOf(viewed);
+        cmbAccount.Enabled = accounts.Count > 0;
+        cmbAccount.SelectedIndexChanged += (s, e) =>
+        {
+            _viewedAccount = cmbAccount.SelectedItem as string;
+            ExecutionLogger.Info($"AccountPage: 状況を見るアカウントを切り替え account={_viewedAccount}");
+            // 画面を作り直すとこの一覧も作り直されるため、選び終わってから行う。
+            BeginInvoke(RefreshPage);
+        };
+        var accountRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 6) };
+        accountRow.Controls.Add(new Label { Text = "状況を見るアカウント", AutoSize = true, Margin = new Padding(0, 5, 10, 0) });
+        accountRow.Controls.Add(cmbAccount);
+        AddRow(page, accountRow);
+
+        if (viewed == null)
+        {
+            AddRow(page, Note("利用者用のローカルアカウントがありません。Windows の設定で追加してください。", gray: false));
         }
         else
         {
-            bool signedIn = IsSignedIn(designated);
-            bool hasProfile = HasProfile(designated);
-            AddRow(page, Heading($"固定する予定のアカウント：{designated}"));
+            // 画面の記録・許可範囲・制限は1組だけなので、固定する予定（固定中は固定した）アカウントの分として出す。
+            bool isTarget = Same(viewed, fixedAccount ?? designated);
             AddRow(page, Note(string.Join("\n", new[]
             {
-                "起動の固定：" + (isFixed ? $"固定中（{fixedAccount}）" : "解除中"),
-                "サインイン：" + (signedIn ? "サインイン中" : "サインインしていない"),
-                "プロファイル：" + (hasProfile ? "あり" : "なし（次のサインインで、新しいアカウントと同じ状態から始まります）"),
-                "記録した画面：" + (LoadRecord() is { } record ? $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件" : "なし"),
-                "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy)
+                "起動の固定：" + (isTarget ? (isFixed ? "固定中" : "解除中（固定する予定のアカウントです）") : "固定の対象ではない"),
+                "サインイン：" + (IsSignedIn(viewed) ? "サインイン中" : "サインインしていない"),
+                "プロファイル：" + (HasProfile(viewed) ? "あり" : "なし（次のサインインで、新しいアカウントと同じ状態から始まります）"),
+                "記録した画面：" + (isTarget && LoadRecord() is { } record ? $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件" : "なし"),
+                "Windowsの制限：" + (isTarget ? AppLockerRestriction.ModeLabel(policy) : "制限なし"),
+                "共有フォルダー：" + (folder?.Path ?? "なし（固定したときに作ります）")
             }), gray: false));
         }
+        // 初期化できるのは、固定する予定のアカウントだけ（ほかのアカウントを間違って消さないため）。
+        bool CanInitialize() => designated != null && !isFixed && Same(viewed, designated) && HasProfile(designated);
 
         // 固定の解除・初期化の間は「処理中」と出し、ボタンを止める。
         var lblBusy = Note(string.Empty, gray: false);
@@ -52,15 +92,22 @@ public partial class MainForm
         lblBusy.Visible = false;
 
         var btnRelease = PageButton("固定を解除する", 170);
-        btnRelease.Enabled = isFixed;
         var btnInit = PageButton("プロファイルを初期化する", 200);
-        btnInit.Enabled = designated != null && !isFixed && HasProfile(designated);
+        btnInit.Enabled = CanInitialize();
+        Button? btnOpen = null;
+        if (folder != null)
+        {
+            string text = $"「{Path.GetFileName(folder.Path)}」を開く";
+            btnOpen = PageButton(text, Math.Max(170, TextRenderer.MeasureText(text, Font).Width + 40));
+            btnOpen.Click += (s, e) => OpenSharedFolder(folder.Path);
+        }
 
         void SetBusy(string? message)
         {
             bool busy = message != null;
-            btnRelease.Enabled = !busy && isFixed;
-            btnInit.Enabled = !busy && designated != null && !isFixed && HasProfile(designated);
+            btnRelease.Enabled = !busy;
+            btnInit.Enabled = !busy && CanInitialize();
+            cmbAccount.Enabled = !busy && accounts.Count > 0;
             UseWaitCursor = busy;
             lblBusy.Text = message ?? string.Empty;
             lblBusy.Visible = busy;
@@ -109,22 +156,24 @@ public partial class MainForm
             RefreshPage();
         };
 
-        AddRow(page, ButtonRow(btnRelease, btnInit));
+        AddRow(page, ButtonRow(new[] { isFixed ? btnRelease : null, btnOpen, btnInit }.OfType<Button>().ToArray()));
         AddRow(page, lblBusy);
-        AddRow(page, Note("※プロファイルの初期化は、固定を解除してから行えます。" +
+        AddRow(page, Note("※プロファイルの初期化は、固定する予定のアカウントだけに、固定を解除してから行えます。" +
                           "固定する予定のアカウントを変えるときは、インストーラーを実行してください。"));
 
         // 共有フォルダーと共有用のアカウント（2026-12-20利用者合意）。
         AddRow(page, Heading("共有"));
-        AddRow(page, Note(SharedFolderFixer.Describe(policy), gray: false));
-        var btnShared = PageButton("共有用のアカウントを変える", 230);
+        AddRow(page, Note((folder == null ? string.Empty
+                : $"・このパソコンの中では、{folder.Path} をそのまま開いて受け渡しできます（{folder.Account} がサインアウト中でも使えます）。\n") +
+            SharedFolderFixer.Describe(policy, heading: false), gray: false));
+        var btnShared = PageButton("共有用の名前とパスワードを変える", 260);
         btnShared.Enabled = policy != null;
         btnShared.Click += async (s, e) =>
         {
             var input = AskSharedAccount(SharedFolderFixer.AccountNameOf(policy), SharedFolderFixer.PasswordOf(policy));
             if (input == null)
                 return;
-            SetBusy("共有用のアカウントを変えています。しばらくお待ちください。");
+            SetBusy("共有用の名前とパスワードを変えています。しばらくお待ちください。");
             btnShared.Enabled = false;
             (int Code, string Text) result;
             try
@@ -141,9 +190,25 @@ public partial class MainForm
             RefreshPage();
         };
         AddRow(page, ButtonRow(btnShared));
-        AddRow(page, Note("※つなぐ側のパソコンでは、最初の1回だけ「" + Environment.MachineName + "\\共有用のアカウント名」とパスワードを入れ、" +
+        AddRow(page, Note("※ほかのパソコンからつなぐときは、最初の1回だけ「" + Environment.MachineName + "\\共有用のアカウント名」とパスワードを入れ、" +
                           "「資格情報を記憶する」にチェックを入れてもらってください。名前やパスワードを変えたときは、入れ直しが要ります。"));
         return page;
+    }
+
+    private void OpenSharedFolder(string path)
+    {
+        ExecutionLogger.Info($"AccountPage: 共有フォルダーを開く path={path} exists={Directory.Exists(path)}");
+        try
+        {
+            if (!Directory.Exists(path))
+                throw new DirectoryNotFoundException("フォルダーが見つかりません。もう一度固定すると作り直します。");
+            using var process = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Warn($"AccountPage: 共有フォルダーを開けない error={ex.Message}");
+            MessageBox.Show(this, $"{path} を開けませんでした。\n{ex.Message}", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     /// <summary>共有用のアカウントの名前とパスワードを聞く。やめたら null。</summary>
@@ -151,7 +216,7 @@ public partial class MainForm
     {
         using var dialog = new Form
         {
-            Text = "共有用のアカウントを変える",
+            Text = "共有用の名前とパスワードを変える",
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterParent,
             MinimizeBox = false,

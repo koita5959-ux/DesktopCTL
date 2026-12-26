@@ -471,11 +471,13 @@ internal static class InstallerCleanup
 
         if (account.ProfilePath != null)
         {
-            string restore = TaskbarLayoutFixer.RestoreShortcutPath(account.ProfilePath);
-            if (File.Exists(restore) && PointsToDesktopCtl(restore))
+            foreach (var button in TaskbarLayoutFixer.OwnButtons)
             {
-                File.Delete(restore);
-                done.Add($"「{TaskbarLayoutFixer.RestoreShortcutName}」");
+                string link = TaskbarLayoutFixer.OwnShortcutPath(account.ProfilePath, button);
+                if (!File.Exists(link) || !PointsToDesktopCtl(link))
+                    continue;
+                File.Delete(link);
+                done.Add($"「{button.Name}」");
             }
         }
 
@@ -568,9 +570,12 @@ internal static class InstallerCleanup
             account.Reasons.Add("管理者の設定に利用アカウントとして記録");
         if (account.ProfilePath != null)
         {
-            string restore = TaskbarLayoutFixer.RestoreShortcutPath(account.ProfilePath);
-            if (File.Exists(restore) && PointsToDesktopCtl(restore))
-                account.Reasons.Add($"「{TaskbarLayoutFixer.RestoreShortcutName}」のショートカット");
+            foreach (var button in TaskbarLayoutFixer.OwnButtons)
+            {
+                string link = TaskbarLayoutFixer.OwnShortcutPath(account.ProfilePath, button);
+                if (File.Exists(link) && PointsToDesktopCtl(link))
+                    account.Reasons.Add($"「{button.Name}」のショートカット");
+            }
         }
     }
 

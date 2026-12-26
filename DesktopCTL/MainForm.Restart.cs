@@ -12,6 +12,7 @@ namespace DesktopCTL;
 public partial class MainForm
 {
     private const string RestartPurpose = "再起動(確認)";
+    private const string CloseAllPurpose = TaskbarLayoutFixer.CloseAllShortcutName;
     // 閉じた後に新しい窓が出ていないかを確かめ直す回数（自分で開き直すアプリで終わらなくならないように）。
     private const int MaxClosePasses = 3;
 
@@ -55,7 +56,22 @@ public partial class MainForm
         }
     }
 
-    /// <summary>全部閉じたら true。利用者がやめたら false。再起動(確認)と起動テストで使う。</summary>
+    /// <summary>
+    /// タスクバーの「すべて閉じる」（2026-12-26利用者指示）。再起動(確認)と同じ閉じ方で閉じるだけで、再起動はしない。
+    /// 押す前の確認は出さない（保存していないものは、各アプリが確認を出す）。後片付けが終わるのも待つ
+    /// （続けて電源を切っても、次の起動で回復画面が出ないように）。
+    /// </summary>
+    private async Task CloseAllOnDemandAsync()
+    {
+        var windows = OpenWindows();
+        ExecutionLogger.Info($"{CloseAllPurpose}: 開始 count={windows.Count} account={AccountRole.CurrentAccountName}");
+        bool closed = await CloseEverythingAsync(CloseAllPurpose, "すべては閉じていません");
+        if (closed)
+            await WaitForExitAsync(windows.Select(w => w.ProcessId).Distinct().ToList(), CloseAllPurpose);
+        ExecutionLogger.Info($"{CloseAllPurpose}: 終わり closed={closed}");
+    }
+
+    /// <summary>全部閉じたら true。利用者がやめたら false。再起動(確認)・起動テスト・すべて閉じるで使う。</summary>
     private async Task<bool> CloseEverythingAsync(string purpose, string notDone, string? cancelNote = null)
     {
         // 窓の中に確認が出ている間は、閉じる指示を送りなおさない（送ると、出ている確認が消える。2026-12-23実機：ペイント）。
@@ -109,8 +125,12 @@ public partial class MainForm
                     NativeMethods.ShowWindow(handle, NativeMethods.SW_RESTORE);
                 WindowHelper.TryActivateWindowForInput(handle);
             }
-            Activate();
-            var answer = MessageBox.Show(this,
+            // 「すべて閉じる」は画面を出していないため、見えない画面を知らせの持ち主にしない。
+            if (_closeAllMode)
+                ActivateSelfForUserAction("close all remaining");
+            else
+                Activate();
+            var answer = MessageBox.Show(_closeAllMode ? null : this,
                 $"まだ閉じていないウィンドウがあるため、{notDone}。\n\n" + list + "\n\n" +
                 (confirming
                     ? "この知らせは開いたままで、確認の出ているアプリに答えてください。答えたら「再試行」を押してください。\n\n"

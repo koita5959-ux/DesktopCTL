@@ -927,7 +927,9 @@ internal sealed class AppPermissionPanel : UserControl
         var before = policy.Apps.Where(a => a.Allowed).Select(a => a.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var after = apps.Where(a => a.Allowed).ToList();
         var plus = after.Where(a => !before.Contains(a.Key)).Select(a => a.Name).ToList();
-        var minus = policy.Apps.Where(a => a.Allowed && !after.Any(x => x.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase)))
+        // 一覧に出していない古い起動口の行（v1.24.14 までの保存）は、使えなくなるものに数えない。
+        var minus = policy.Apps.Where(a => a.Allowed && !after.Any(x => x.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase)) &&
+                !(IsStoreAppAlias(a.Key) && !apps.Any(x => x.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase))))
             .Select(a => a.Name).ToList();
         var changedComposition = after.Where(a =>
                 policy.Apps.FirstOrDefault(p => p.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase)) is not { } old ||

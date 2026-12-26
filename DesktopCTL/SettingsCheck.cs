@@ -31,7 +31,8 @@ internal static class SettingsCheck
     {
         try
         {
-            LogRestoreIcon(when, policy);
+            foreach (var button in TaskbarLayoutFixer.OwnButtons)
+                LogOwnIcon(when, policy, button);
             if (policy == null)
             {
                 ExecutionLogger.Info($"照合: 時点={when} 管理者の設定がないため比べない");
@@ -78,12 +79,12 @@ internal static class SettingsCheck
     }
 
     /// <summary>
-    /// タスクバーに残る「元の画面に戻す」の絵があるか。割れるのは管理者の設定が消えたあと（新規インストール）なので、
+    /// タスクバーに残る「元の画面に戻す」「すべて閉じる」の絵があるか。割れるのは管理者の設定が消えたあと（新規インストール）なので、
     /// 設定がないときも、固定する予定のアカウントについて見る。
     /// </summary>
-    private static void LogRestoreIcon(string when, AdminPolicy? policy)
+    private static void LogOwnIcon(string when, AdminPolicy? policy, TaskbarLayoutFixer.OwnButton button)
     {
-        string head = $"照合: 時点={when} 項目=「{TaskbarLayoutFixer.RestoreShortcutName}」の絵";
+        string head = $"照合: 時点={when} 項目=「{button.Name}」の絵";
         try
         {
             string account = policy?.ManagedAccount is { Length: > 0 } managed ? managed
@@ -91,7 +92,7 @@ internal static class SettingsCheck
             // 管理者のアカウントから権限なしで見たときも、ここは null になる。「ピン留めがない」と取り違えない。
             string profilePath = TaskbarLayoutFixer.ReadProfilePath(TaskbarLayoutFixer.ResolveSid(account))
                 ?? throw new NotReadableException($"{account} のプロファイルがないか、見る権限がない");
-            var icon = TaskbarLayoutFixer.ReadPinnedRestoreIcon(profilePath);
+            var icon = TaskbarLayoutFixer.ReadPinnedIcon(profilePath, button);
             if (icon == null)
                 ExecutionLogger.Info($"{head} 比べない（ピン留めがない） アカウント={account}");
             else if (icon.Value.Exists)

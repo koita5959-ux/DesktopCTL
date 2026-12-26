@@ -36,6 +36,9 @@ internal sealed class SystemLogRecorder
     private string? _explorerState;
     private DateTime _explorerUnsettledUntil;
     private DateTime _explorerWrittenAt;
+    private const int ExplorerBadSeconds = 5;
+    private DateTime? _explorerBadSince;
+    private bool _explorerBadWritten;
     private string? _monitors;
     private string? _drives;
     private DateTime _policyTime;
@@ -126,6 +129,8 @@ internal sealed class SystemLogRecorder
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.SessionEnding -= OnSessionEnding;
+        if (_sizeOver)
+            Irregular("記録", "記録が大きさの上限に届いた", $"{MaxFileBytes / 1048576}MBまで", "超えた", "記録役を終える（ここから先は残らない）");
         Write("記録", _sizeOver ? "=== 大きさの上限のため、記録役を終了 ===" : "=== 記録役の終了 ===");
         lock (_writeLock) _file.Dispose();
     }
@@ -155,7 +160,7 @@ internal sealed class SystemLogRecorder
                 return;
             // 自分の見回りが大きく遅れたら、PC全体が固まっていた手がかりになる。
             if (round > 0 && gap.ElapsedMilliseconds > PollMs + 2500)
-                Write("記録", $"見回りの間隔が空いた ms={gap.ElapsedMilliseconds}", warn: true);
+                Irregular("記録", "見回りの間隔が空いた", $"約{PollMs}ms", $"ms={gap.ElapsedMilliseconds}", "そのまま続ける（この間の様子は残っていない）");
             gap.Restart();
 
             // エクスプローラーを最初に見る（ほかの読み取りの遅れを受けないように）。
@@ -221,6 +226,25 @@ internal sealed class SystemLogRecorder
             _explorerState = state;
             _explorerUnsettledUntil = now.AddSeconds(UnsettledSeconds);
             _explorerWrittenAt = DateTime.MinValue;
+        }
+        // 起動しなおしで短く消えるのはふつうなので、続いたときだけ印を付ける。戻ったら、かかった長さを残す。
+        if (bad)
+        {
+            _explorerBadSince ??= now;
+            if (!_explorerBadWritten && (now - _explorerBadSince.Value).TotalSeconds >= ExplorerBadSeconds)
+            {
+                _explorerBadWritten = true;
+                Irregular("エクスプローラー", "タスクバーかデスクトップが戻らない", $"{ExplorerBadSeconds}秒以内に戻る",
+                    $"{_explorerBadSince:HH:mm:ss.fff} から続いている {state}", "見るだけ（戻ったら長さを書く）");
+            }
+        }
+        else if (_explorerBadSince is { } since)
+        {
+            if (_explorerBadWritten)
+                Irregular("エクスプローラー", "タスクバーとデスクトップが戻った", $"{ExplorerBadSeconds}秒以内に戻る",
+                    $"{(now - since).TotalSeconds:F1}秒かかった（{since:HH:mm:ss.fff} から）", "なし");
+            _explorerBadSince = null;
+            _explorerBadWritten = false;
         }
         bool unsettled = bad || now < _explorerUnsettledUntil;
         if ((now - _explorerWrittenAt).TotalMilliseconds >= (unsettled ? 950 : 60000))
@@ -312,7 +336,7 @@ internal sealed class SystemLogRecorder
                 w.Shape = w.SeenShape;
                 Write("窓", $"{(first ? "開いている" : "開いた")} {Label(hWnd, w)} class={w.Class} 位置={w.Shape}" +
                            (GetWindow(hWnd, 4 /* GW_OWNER */) is var owner && owner != IntPtr.Zero ? $" 親の窓={Hex(owner)}" : string.Empty));
-                if (w.Hung) Write("窓", $"応答なし {Label(hWnd, w)}", warn: true);
+                if (w.Hung) Irregular("窓", "応答なし", "応答する", Label(hWnd, w), "見るだけ");
                 continue;
             }
             w.App = old.App;
@@ -329,8 +353,10 @@ internal sealed class SystemLogRecorder
                 w.Shape = w.SeenShape;
                 Write("窓", $"位置が変わった {Label(hWnd, w)} {old.Shape} → {w.Shape}");
             }
-            if (w.Hung != old.Hung)
-                Write("窓", $"{(w.Hung ? "応答なし" : "応答が戻った")} {Label(hWnd, w)}", warn: w.Hung);
+            if (w.Hung && !old.Hung)
+                Irregular("窓", "応答なし", "応答する", Label(hWnd, w), "見るだけ");
+            else if (!w.Hung && old.Hung)
+                Write("窓", $"応答が戻った {Label(hWnd, w)}");
         }
         foreach (var (hWnd, old) in _windows)
             if (!now.TryGetValue(hWnd, out var w) || w.Pid != old.Pid)
@@ -488,7 +514,8 @@ internal sealed class SystemLogRecorder
                     // 一時的な失敗かもしれないので、続けて10回失敗するまでは読みなおす。
                     _failedLogs[log] = failed + 1;
                     if (failed is 0 or 9)
-                        Write("Windows", $"読めなかった{(failed == 9 ? "（10回続いたため、以後は読まない）" : string.Empty)} log={log} {ex.Message}", warn: true);
+                        Irregular("Windows", $"Windows の記録を読めなかった log={log}", "読める", ex.Message,
+                            failed == 9 ? "10回続いたため、以後は読まない" : "次の回にまた読む");
                 }
             }
             SaveCursors();
@@ -512,7 +539,7 @@ internal sealed class SystemLogRecorder
         }
         else if (EdgeRecordId(log, newest: false) > last + 1)
         {
-            Write("Windows", $"写す前に、もとの記録の古い分が消えていた log={log}", warn: true);
+            Irregular("Windows", $"写す前に、もとの記録の古い分が消えていた log={log}", "すべて写せる", "一部が抜けた", "残っている分から写す");
         }
 
         string select = $"EventRecordID>{last}" + (filter.Length > 0 ? $" and ({filter})" : string.Empty);
@@ -599,10 +626,31 @@ internal sealed class SystemLogRecorder
             File.WriteAllText(temp, JsonSerializer.Serialize(_cursors));
             File.Move(temp, SystemLog.CursorPath, overwrite: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 3秒ごとに試すため、続いている間は1回だけ書く。
+            if (!_cursorSaveFailed)
+                Irregular("Windows", "どこまで写したかを保存できない", "保存できる", ex.Message, "次の回にまた試す（この間に記録役が止まると、写しが重なることがある）");
+            _cursorSaveFailed = true;
+            return;
+        }
+        if (_cursorSaveFailed)
+            Write("Windows", "どこまで写したかを、また保存できた");
+        _cursorSaveFailed = false;
     }
 
+    private bool _cursorSaveFailed;
+
     // ===== 書く =====
+
+    /// <summary>想定と違う動き。アプリのログと共通の印「イレギュラー:」を付ける（ExecutionLogger.Irregular）。</summary>
+    private void Irregular(string category, string what, string expected, string actual, string handled) =>
+        Write(category, ExecutionLogger.IrregularText(what, expected, actual, handled), warn: true);
+
+    // すぐに書けなかった行（_writeLock の中で使う）。
+    private int _lostLines;
+    private DateTime _lostFrom;
+    private string _lostReason = string.Empty;
 
     /// <summary>アプリのログ（ExecutionLogger）と同じ書式の1行。電源が切れても残るよう、そのつど書き出す。</summary>
     private void Write(string category, string message, bool warn = false, DateTime? at = null)
@@ -614,11 +662,25 @@ internal sealed class SystemLogRecorder
             try
             {
                 if (!_file.CanWrite) return;
+                if (_lostLines > 0)
+                    _file.Write(Encoding.UTF8.GetBytes(
+                        $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [WARN][P{Environment.ProcessId}][システム][記録] " +
+                        ExecutionLogger.IrregularText("記録の行を書けなかった", "すべて書ける",
+                            $"{_lostLines}行（{_lostFrom:HH:mm:ss.fff} から。{_lostReason}）", "この行から続ける（書けなかった行は失われた可能性がある）") +
+                        Environment.NewLine));
                 _file.Write(line);
                 _file.Flush();
+                _lostLines = 0;
                 if (_file.Position > MaxFileBytes) _sizeOver = true;
             }
-            catch (IOException) { }
+            catch (IOException ex)
+            {
+                if (_lostLines++ == 0)
+                {
+                    _lostFrom = DateTime.Now;
+                    _lostReason = ex.Message;
+                }
+            }
         }
     }
 

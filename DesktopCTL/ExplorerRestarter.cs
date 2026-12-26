@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace DesktopCTL;
 
@@ -81,7 +82,7 @@ internal static class ExplorerRestarter
     {
         if (Start(session))
             return true;
-        ExecutionLogger.Warn("Explorer: タスクバーが戻らないため、もう一度起動しなおす");
+        ExecutionLogger.Irregular("Explorer タスクバーが戻らない", "1回で戻る", "戻らなかった", "もう一度起動しなおす");
         Exit(session);
         return Start(session);
     }
@@ -95,18 +96,28 @@ internal static class ExplorerRestarter
             // 終わらせるもの。Windows が自動で起動しなおした新しいものと分けるため、先に控える。
             var targets = Remaining(session).ToHashSet();
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
-            if (tray != IntPtr.Zero)
-                PostMessage(tray, WmExitExplorer, IntPtr.Zero, IntPtr.Zero);
+            bool sent = tray != IntPtr.Zero && PostMessage(tray, WmExitExplorer, IntPtr.Zero, IntPtr.Zero);
+            if (!sent)
+                ExecutionLogger.Irregular("Explorer 終了の合図を送れない", "タスクバーへ送れる",
+                    tray == IntPtr.Zero ? "タスクバーがない" : "送るのに失敗した", "そのまま待ち、残れば強制的に止める");
 
             // 終わるのを待つ（終わるときにピン情報を書き出すので、書き出し終わってから消す）。
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < 10000 && Explorers(session).Count > 0)
                 Thread.Sleep(250);
+            int killed = 0;
             foreach (var p in Explorers(session))
             {
-                // 残ったもの（フォルダーの窓の別プロセスなど）は止める。
-                try { p.Kill(); p.WaitForExit(3000); }
-                catch (Exception ex) { ExecutionLogger.Warn($"Explorer: 止められない pid={p.Id} error={ex.Message}"); }
+                // 残ったもの（フォルダーの窓の別プロセスなど）は止める。止めたあとでは理由を調べられないため、先に様子を残す。
+                ExecutionLogger.Irregular($"Explorer 合図で終わらない pid={p.Id}", "10秒以内に自分で終わる",
+                    $"{sw.ElapsedMilliseconds}ms 待っても残っている（合図={(sent ? "送れた" : "送れない")} 合図の前からあった={targets.Contains(p.Id)}）",
+                    "様子を書き出して、強制的に止める");
+                WriteRemains(p.Id);
+                try { p.Kill(); p.WaitForExit(3000); killed++; }
+                catch (Exception ex)
+                {
+                    ExecutionLogger.Irregular($"Explorer 止められない pid={p.Id}", "強制的に止められる", ex.Message, "なくなるまで最長10秒待つ");
+                }
             }
             // 止めたあとも処理が残ることがあるため、なくなるまで確かめる。
             var remains = Remaining(session).Where(targets.Contains).ToList();
@@ -117,10 +128,11 @@ internal static class ExplorerRestarter
             }
             if (remains.Count > 0)
             {
-                ExecutionLogger.Warn($"Explorer: 終わりきらない session={session} pids=[{string.Join(", ", remains)}] ms={sw.ElapsedMilliseconds}");
+                ExecutionLogger.Irregular($"Explorer 終わりきらない session={session}", "止めたあとになくなる",
+                    $"pids=[{string.Join(", ", remains)}] ms={sw.ElapsedMilliseconds}", "終わっていないものとして呼び出し元へ返す");
                 return false;
             }
-            ExecutionLogger.Info($"Explorer: 終わらせた session={session} tray={(tray != IntPtr.Zero)} ms={sw.ElapsedMilliseconds}");
+            ExecutionLogger.Info($"Explorer: 終わらせた session={session} tray={(tray != IntPtr.Zero)} ms={sw.ElapsedMilliseconds} 強制的に止めた数={killed}");
             return true;
         }
         catch (Exception ex)
@@ -128,6 +140,69 @@ internal static class ExplorerRestarter
             ExecutionLogger.Error("Explorer: 終わらせられなかった", ex);
             return false;
         }
+    }
+
+    /// <summary>
+    /// 合図で終わらなかったエクスプローラーの様子（残っている窓と、Windows のフォルダーの外から入り込んだ部品）。
+    /// 見るだけ。読み取りが長引いても固定を待たせないよう、2秒で切り上げる。
+    /// </summary>
+    private static void WriteRemains(int pid)
+    {
+        var read = Task.Run(() =>
+        {
+            ReadPart("窓", () => DescribeWindows(pid));
+            ReadPart("外から入った部品", () => DescribeOutsideModules(pid));
+        });
+        if (!read.Wait(2000))
+            ExecutionLogger.Irregular($"Explorer 残った様子を読みきれない pid={pid}", "2秒以内", "終わらない", "読むのを待たずに先へ進む");
+
+        void ReadPart(string name, Func<string> describe)
+        {
+            string text;
+            try { text = describe(); }
+            catch (Exception ex) { text = "読めない " + ex.Message; }
+            ExecutionLogger.Info($"Explorer: 残った様子 pid={pid} {name}={text}");
+        }
+    }
+
+    private static string DescribeWindows(int pid)
+    {
+        var visible = new List<string>();
+        var hidden = new Dictionary<string, int>();
+        NativeMethods.EnumWindows((hWnd, _) =>
+        {
+            NativeMethods.GetWindowThreadProcessId(hWnd, out uint owner);
+            if (owner != (uint)pid)
+                return true;
+            var cls = new StringBuilder(256);
+            NativeMethods.GetClassName(hWnd, cls, cls.Capacity);
+            string hung = NativeMethods.IsHungAppWindow(hWnd) ? "(応答なし)" : string.Empty;
+            if (NativeMethods.IsWindowVisible(hWnd))
+            {
+                var title = new StringBuilder(256);
+                NativeMethods.GetWindowText(hWnd, title, title.Capacity);
+                visible.Add($"0x{hWnd.ToInt64():X} {cls}「{title}」{hung}");
+            }
+            else
+            {
+                string key = cls + hung;
+                hidden[key] = hidden.GetValueOrDefault(key) + 1;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return $"見える{visible.Count}個[{string.Join(", ", visible)}] " +
+               $"隠れた{hidden.Values.Sum()}個[{string.Join(", ", hidden.OrderByDescending(h => h.Value).Select(h => $"{h.Key}:{h.Value}"))}]";
+    }
+
+    private static string DescribeOutsideModules(int pid)
+    {
+        using var process = Process.GetProcessById(pid);
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + @"\";
+        var paths = process.Modules.Cast<ProcessModule>().Select(m => m.FileName ?? string.Empty).ToList();
+        // 画面の部品（グラフィックスなど）のドライバーは Windows のフォルダーの中にあるが、他社のものなので含める。
+        var outside = paths.Where(p => !p.StartsWith(windows, StringComparison.OrdinalIgnoreCase) ||
+                                       p.Contains(@"\DriverStore\", StringComparison.OrdinalIgnoreCase)).ToList();
+        return $"全{paths.Count}個のうち{outside.Count}個[{string.Join(", ", outside)}]";
     }
 
     /// <returns>タスクバーが戻ったか。</returns>
@@ -175,13 +250,18 @@ internal static class ExplorerRestarter
                 // その後も応答していれば、安定したと見る。
                 Thread.Sleep(1500);
                 if (!TaskbarResponds())
+                {
+                    ExecutionLogger.Irregular("Explorer 戻ったタスクバーが、また応答しなくなった", "続けて応答する",
+                        $"1.5秒後に応答なし ms={sw.ElapsedMilliseconds}", "最長20秒まで待ちなおす");
                     continue;
+                }
                 ExecutionLogger.Info($"Explorer: タスクバーの立ち上がりを確認 ms={sw.ElapsedMilliseconds}");
                 return true;
             }
             Thread.Sleep(250);
         }
-        ExecutionLogger.Warn($"Explorer: タスクバーの立ち上がりを確認できない ms={sw.ElapsedMilliseconds}");
+        ExecutionLogger.Irregular("Explorer タスクバーの立ち上がりを確認できない", "20秒以内に応答する",
+            $"ms={sw.ElapsedMilliseconds}", "戻らなかったものとして呼び出し元へ返す");
         return false;
     }
 

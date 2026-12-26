@@ -67,6 +67,18 @@ internal static class ExecutionLogger
         Write("WARN", message, category, step, targetApp);
     }
 
+    /// <summary>
+    /// 想定と違う動き。結果が正常でも残す（2026-12-26利用者合意：余分な記録より、不測のほうが問題）。
+    /// 記録だけで気づけるよう、システムログ記録と共通の印「イレギュラー:」を付ける。
+    /// </summary>
+    public static void Irregular(string what, string expected, string actual, string handled)
+    {
+        Write("WARN", IrregularText(what, expected, actual, handled));
+    }
+
+    internal static string IrregularText(string what, string expected, string actual, string handled) =>
+        $"イレギュラー: {what} 想定={expected} 実際={actual} 対処={handled}";
+
     public static void Error(
         string message,
         Exception? exception = null,
@@ -203,11 +215,16 @@ internal static class ExecutionLogger
 
     /// <summary>
     /// 1行を書き足す。本体・再現・補助役が同じファイルへ書くため、ほかが書いている間は少し待って書きなおす。
-    /// 書けなくても（最長約1秒）、記録のために本来の処理を止めない。
+    /// 書けなくても（最長約1秒）、記録のために本来の処理を止めない。失われた行は数えておき、次に書けたときに残す。
     /// </summary>
     private static void Append(string path, string line)
     {
-        byte[] body = Encoding.UTF8.GetBytes(line);
+        string lost = _lostLines == 0 ? string.Empty
+            : $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [WARN][P{Environment.ProcessId}] " +
+              IrregularText("ログの行が失われた", "すべて書ける", $"{_lostLines}行（{_lostFrom:HH:mm:ss.fff} から。{_lostReason}）", "この行から続ける") +
+              Environment.NewLine;
+        byte[] body = Encoding.UTF8.GetBytes(lost + line);
+        string reason = "ほかが書いている間に書けなかった";
         for (int attempt = 0; attempt < 100; attempt++)
         {
             try
@@ -216,18 +233,31 @@ internal static class ExecutionLogger
                 if (stream.Position == 0)
                     stream.Write(Encoding.UTF8.Preamble);
                 stream.Write(body);
+                _lostLines = 0;
                 return;
             }
-            catch (IOException)
+            catch (IOException ex)
             {
+                reason = ex.Message;
                 Thread.Sleep(10);
             }
-            catch (UnauthorizedAccessException)
+            catch (UnauthorizedAccessException ex)
             {
-                return;
+                reason = ex.Message;
+                break;
             }
         }
+        if (_lostLines++ == 0)
+        {
+            _lostFrom = DateTime.Now;
+            _lostReason = reason;
+        }
     }
+
+    // 失われた行（Append だけが、Sync の中で使う）。
+    private static int _lostLines;
+    private static DateTime _lostFrom;
+    private static string _lostReason = string.Empty;
 
     // 用途分類（状況記録/復元）・工程番号・対象アプリを、メッセージ本文と切り離して
     // 構造化タグとして先頭へ付与する（StartFormと同じ書式）。

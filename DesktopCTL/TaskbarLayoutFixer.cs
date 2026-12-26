@@ -311,9 +311,11 @@ internal static class TaskbarLayoutFixer
                         continue;
                     index.TryAdd(Path.GetFullPath(targetPath), file);
                 }
-                catch
+                catch (Exception ex)
                 {
                     // 読めないショートカットは使わない。
+                    ExecutionLogger.Irregular($"TaskbarLayout ショートカットを読めない file={file}", "読める", ex.Message,
+                        "使わずに飛ばす（タスクバーに出ないことがある）");
                 }
             }
         }

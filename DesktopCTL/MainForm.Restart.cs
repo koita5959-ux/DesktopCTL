@@ -228,6 +228,9 @@ public partial class MainForm
         while ((running = processIds.Select(RunningName).OfType<string>().ToList()).Count > 0 && watch.ElapsedMilliseconds < 5000)
             await Task.Delay(250);
         ExecutionLogger.Info($"{purpose}: 閉じたアプリの終わりを確認 ms={watch.ElapsedMilliseconds} 動いているもの=[{string.Join(", ", running)}]");
+        if (running.Count > 0)
+            ExecutionLogger.Irregular($"{purpose} 窓を閉じたアプリが終わらない", "5秒以内に終わる",
+                $"残り=[{string.Join(", ", running)}]", "待たずに先へ進む（窓を閉じても動き続けるアプリもある）");
     }
 
     private async Task RunRestartAsync()

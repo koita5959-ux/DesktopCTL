@@ -34,7 +34,6 @@ public partial class MainForm
 
         static bool Same(string? a, string? b) => a != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
-        AddRow(page, Heading("固定する予定のアカウント：" + (designated ?? "未指定")));
         if (designated == null)
             AddRow(page, Note("インストーラーを実行し、「固定する予定のアカウント」を指定してください。", gray: false));
 
@@ -60,7 +59,7 @@ public partial class MainForm
             // 画面を作り直すとこの一覧も作り直されるため、選び終わってから行う。
             BeginInvoke(RefreshPage);
         };
-        var accountRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 6) };
+        var accountRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
         accountRow.Controls.Add(new Label { Text = "状況を見るアカウント", AutoSize = true, Margin = new Padding(0, 5, 10, 0) });
         accountRow.Controls.Add(cmbAccount);
         AddRow(page, accountRow);
@@ -73,9 +72,11 @@ public partial class MainForm
         {
             // 画面の記録・許可範囲・制限は1組だけなので、固定する予定（固定中は固定した）アカウントの分として出す。
             bool isTarget = Same(viewed, fixedAccount ?? designated);
+            string target = isFixed ? $"（固定しているのは {fixedAccount}）" : designated != null ? $"（固定する予定は {designated}）" : string.Empty;
+            AddRow(page, Heading($"{viewed} の状況"));
             AddRow(page, Note(string.Join("\n", new[]
             {
-                "起動の固定：" + (isTarget ? (isFixed ? "固定中" : "解除中（固定する予定のアカウントです）") : "固定の対象ではない"),
+                "起動の固定：" + (isTarget ? (isFixed ? "固定中" : "解除中（固定する予定のアカウントです）") : "対象ではありません" + target),
                 "サインイン：" + (IsSignedIn(viewed) ? "サインイン中" : "サインインしていない"),
                 "プロファイル：" + (HasProfile(viewed) ? "あり" : "なし（次のサインインで、新しいアカウントと同じ状態から始まります）"),
                 "記録した画面：" + (isTarget && LoadRecord() is { } record ? $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件" : "なし"),
@@ -162,10 +163,11 @@ public partial class MainForm
                           "固定する予定のアカウントを変えるときは、インストーラーを実行してください。"));
 
         // 共有フォルダーと共有用のアカウント（2026-12-20利用者合意）。
-        AddRow(page, Heading("共有"));
-        AddRow(page, Note((folder == null ? string.Empty
+        AddRow(page, Heading(viewed == null ? "共有" : $"{viewed} の共有"));
+        AddRow(page, Note((folder == null
+                ? (viewed == null || policy?.SharedFolder == null ? string.Empty : $"・{viewed} の共有フォルダーは、まだありません（固定したときに作ります）。\n")
                 : $"・このパソコンの中では、{folder.Path} をそのまま開いて受け渡しできます（{folder.Account} がサインアウト中でも使えます）。\n") +
-            SharedFolderFixer.Describe(policy, heading: false), gray: false));
+            SharedFolderFixer.Describe(policy, heading: false, account: viewed), gray: false));
         var btnShared = PageButton("共有用の名前とパスワードを変える", 260);
         btnShared.Enabled = policy != null;
         btnShared.Click += async (s, e) =>

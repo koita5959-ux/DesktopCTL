@@ -156,13 +156,16 @@ internal static class SharedFolderFixer
     public static List<AdminPolicy.SharedFolderEntry> ReadyFolders(AdminPolicy? policy) =>
         policy?.SharedFolder?.Folders.Where(f => f.Ready).ToList() ?? new();
 
-    /// <summary>画面に出す説明（固定の結果・管理者のアカウントの画面）。見出しが別にある画面では heading を false にする。</summary>
-    public static string Describe(AdminPolicy? policy, bool heading = true)
+    /// <summary>画面に出す説明（固定の結果・管理者のアカウントの画面）。見出しが別にある画面では heading を false にする。
+    /// account を渡すと、そのアカウントの分だけを出す（ほかのアカウントのフォルダーや結果は出さない）。</summary>
+    public static string Describe(AdminPolicy? policy, bool heading = true, string? account = null)
     {
+        bool IsViewed(string? name) => account == null || string.Equals(name, account, StringComparison.OrdinalIgnoreCase);
+
         // 解除したあとは、残していることだけでなく、使えることとつなぐ先も出す（2026-12-26 利用者の指摘）。
         string Show(string message)
         {
-            var folder = policy!.SharedFolder!.Folders.FirstOrDefault(f => f.Ready);
+            var folder = policy!.SharedFolder!.Folders.FirstOrDefault(f => f.Ready && IsViewed(f.Account));
             return message == KeptAfterRelease && policy.SharedFolder.AccountReady && folder != null
                 ? $"固定を解除したあとも、共有は使えます（外からは \\\\{Environment.MachineName}\\{folder.ShareName}）。中のデータを守るため残しています。"
                 : message;
@@ -179,9 +182,11 @@ internal static class SharedFolderFixer
         else
         {
             lines.Add(state.AccountReady
-                ? $"・共有用のアカウント：{state.AccountName}　パスワード：{state.Password}"
+                ? $"・共有用のアカウント{(account == null ? string.Empty : "（このパソコンで共通）")}：{state.AccountName}　パスワード：{state.Password}"
                 : $"・共有用のアカウント：{AccountNameOf(policy)}（まだ使える状態ではありません）");
-            lines.AddRange(state.Messages.Select(m => "・" + Show(m)));
+            // 結果の文は、最後に固定・解除したアカウントの分。
+            if (IsViewed(policy!.ManagedAccount))
+                lines.AddRange(state.Messages.Select(m => "・" + Show(m)));
         }
         return string.Join("\n", lines);
     }

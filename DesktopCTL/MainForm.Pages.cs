@@ -99,7 +99,7 @@ public partial class MainForm
         {
             _pages.Add(("テストの準備", BuildTestPage));
             _pages.Add(("画面の記録", BuildRecordPage));
-            _pages.Add(("許可範囲", () => new AppPermissionPanel(p => SavePolicyAsync(p, "許可範囲"))));
+            _pages.Add(("アプリの許可", () => new AppPermissionPanel(p => SavePolicyAsync(p, "アプリの許可"))));
             _pages.Add(("起動の固定", BuildFixPage));
             string? designated = DesignatedAccount.Read();
             _lblAccount.Text = string.Equals(designated, account, StringComparison.OrdinalIgnoreCase)
@@ -377,8 +377,8 @@ public partial class MainForm
             next.Text = test is not { Entries.Count: > 0 }
                 ? "次は「起動テスト」を押して、元どおりに開くかを確かめてください。"
                 : test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal) == record.Entries.Count
-                    ? "記録と起動テストが完了しました。左の「許可範囲」へ進んでください。"
-                    : "記録どおりに開かないものがあります。画面を整えて記録しなおすか、問題なければ「許可範囲」へ進んでください。";
+                    ? "記録と起動テストが完了しました。左の「アプリの許可」へ進んでください。"
+                    : "記録どおりに開かないものがあります。画面を整えて記録しなおすか、問題なければ「アプリの許可」へ進んでください。";
         }
         else
         {
@@ -440,7 +440,7 @@ public partial class MainForm
                         ? $"{currentAccount}（このアカウントで固定します）"
                         : $"（このアカウント {currentAccount} は固定する予定のアカウントではないため、固定できません）"),
             "記録した画面：" + (record == null ? "なし" : $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件"),
-            "許可範囲：" + (policy == null || policy.Apps.Count == 0 ? "未設定" : $"{allowedCount} 件を許可"),
+            "アプリの許可：" + (policy == null || policy.Apps.Count == 0 ? "未設定" : $"{allowedCount} 件を許可"),
             "PC起動時の自動起動：" + (StartupRegistration.IsCommonRegistered ? "登録あり" : "登録なし"),
             "自動サインイン：" + (policy?.BootSignIn?.SignInApplied == true ? $"{policy.BootSignIn.SignInAccount} で設定済み" : "設定なし"),
             "起動するOS：" + (policy?.BootSignIn?.BootApplied == true ? "このWindowsに固定（選択画面なし）" : "固定なし"),
@@ -459,7 +459,7 @@ public partial class MainForm
                           "起動アカウントでは、Ctrl+Alt+Del の画面とスタートメニューから、サインアウト・ロック・パスワードの変更も隠します（シャットダウンと再起動は使えます）。" +
                           "起動アカウントのタスクバーは、記録した画面のアプリと DesktopCTL・「元の画面に戻す」・「すべて閉じる」だけにします（記録しなおすと作り直します）。" +
                           "固定と保存のとき、エクスプローラーを起動しなおすため、画面が一瞬ちらつきます。" +
-                          "許可範囲はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
+                          "アプリの許可はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
                           "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
                           "解除するときは、タスクバーの DesktopCTL を開き「管理者指定起動」から解除してください。" +
                           "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更とタスクバーの固定を外し、DesktopCTLが書いた制限だけを取り除きます。固定する前の状態へは戻しません（自動サインインはなし、パスワードは空、高速スタートアップはオフ、タスクバーの見た目は固定したときのままです）。隠した表示が戻るのは、PCを再起動したあとです。" +

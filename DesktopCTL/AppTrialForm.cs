@@ -289,5 +289,5 @@ internal sealed class AppTrialForm : Form
     }
 
     private string JudgeText(string path) =>
-        AppComposition.RefuseReason(path, _policy) is { } reason ? "加えられない：" + reason : "許可範囲の外";
+        AppComposition.RefuseReason(path, _policy) is { } reason ? "加えられない：" + reason : "許可していない";
 }

@@ -203,7 +203,7 @@ public partial class MainForm : Form
             {
                 ShowUnstable(wasFixed
                     ? "PCが不安定になっています。設定は保存していません。\n\nPCを再起動してから、もう一度保存してください。"
-                    : "PCが不安定になっています。固定はしていません。\n\nPCを再起動してから、もう一度「固定する」を試してください。\n（画面の記録と許可範囲は残っています）");
+                    : "PCが不安定になっています。固定はしていません。\n\nPCを再起動してから、もう一度「固定する」を試してください。\n（画面の記録とアプリの許可は残っています）");
                 return false;
             }
             if (result == ExplorerRestartResult.TaskbarNotReady && saved && !wasFixed)

@@ -913,7 +913,7 @@ internal sealed class AppPermissionPanel : UserControl
             MessageBox.Show(FindForm(),
                 designated == null
                     ? "固定する予定のアカウントが指定されていません。\n管理者のアカウントで DesktopCTL のインストーラーを実行し、固定する予定のアカウントを指定してください。"
-                    : $"このアカウント（{_currentAccount}）は、固定する予定のアカウントではありません。\n許可範囲を保存できるのは、インストール時に指定した {designated} だけです。",
+                    : $"このアカウント（{_currentAccount}）は、固定する予定のアカウントではありません。\nアプリの許可を保存できるのは、インストール時に指定した {designated} だけです。",
                 Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -937,7 +937,7 @@ internal sealed class AppPermissionPanel : UserControl
                 old.Components.Count != a.Components.Count)
             .Where(a => a.Components.Count > 0)
             .Select(a => a.Name).ToList();
-        string confirm = $"{_currentAccount} の許可範囲を保存します。\n\n" +
+        string confirm = $"{_currentAccount} のアプリの許可を保存します。\n\n" +
                          (plus.Count > 0 ? "＋ 使えるようになる：" + string.Join("、", plus) + "\n" : "") +
                          (minus.Count > 0 ? "－ 使えなくなる：" + string.Join("、", minus) + "\n" : "") +
                          (changedComposition.Count > 0 ? "※ 構成が変わる：" + string.Join("、", changedComposition) + "\n" : "") +

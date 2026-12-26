@@ -23,7 +23,7 @@ public partial class MainForm
     private Control BuildAccountPage()
     {
         var page = NewPage("利用アカウント");
-        AddRow(page, Note("画面の記録・許可範囲・起動の固定は、利用アカウントでサインインし、" +
+        AddRow(page, Note("画面の記録・アプリの許可・起動の固定は、利用アカウントでサインインし、" +
                           "DesktopCTL の「管理者指定起動」から行います。" +
                           "固定の解除も同じです。この画面では、アカウントごとの状況を見て、プロファイルの初期化を行えます。", gray: false));
 

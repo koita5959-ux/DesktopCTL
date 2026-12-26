@@ -21,12 +21,12 @@ public partial class MainForm
             "対象のアカウント：" + (account ?? "未指定"),
             "起動の固定：" + (isFixed ? "固定中" : "解除中（今は制限がかかっていません。「使える・使えない」は、固定したときのものです）"),
             "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy),
-            "許可範囲：" + (policy == null || policy.Apps.Count == 0
-                ? "まだ保存していません（利用者のアカウントで「管理者指定起動」し、「許可範囲」で保存してください）"
+            "アプリの許可：" + (policy == null || policy.Apps.Count == 0
+                ? "まだ保存していません（利用者のアカウントで「管理者指定起動」し、「アプリの許可」で保存してください）"
                 : policy.AppsSavedAt is { } at ? $"{at:yyyy/MM/dd HH:mm:ss} に保存" : "保存済み")
         };
         if (record != null && policy?.AppsSavedAt is { } savedAt && record.UpdatedAt > savedAt)
-            summary.Add("※許可範囲を保存したあとに画面を記録しなおしています。許可範囲を確かめて保存しなおしてください。");
+            summary.Add("※アプリの許可を保存したあとに画面を記録しなおしています。アプリの許可を確かめて保存しなおしてください。");
         foreach (var warning in policy?.Restriction?.Warnings ?? new List<string>())
             summary.Add("※" + warning);
         AddRow(page, Note(string.Join("\n", summary), gray: false));
@@ -113,7 +113,7 @@ public partial class MainForm
             }
         };
         AddRow(page, ButtonRow(btnCopy));
-        AddRow(page, Note("※この画面は見るだけです。使えるアプリを変えるときは、利用者のアカウントで「管理者指定起動」し、「許可範囲」で保存してください。" +
+        AddRow(page, Note("※この画面は見るだけです。使えるアプリを変えるときは、利用者のアカウントで「管理者指定起動」し、「アプリの許可」で保存してください。" +
                           "「実際に止まったもの」は Windows に残っている記録で、以前の設定で止まったものも含みます。" +
                           "コピーした文章には、開いていたファイルの場所や Web ページの題名も入ります。"));
 

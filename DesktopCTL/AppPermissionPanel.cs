@@ -368,6 +368,8 @@ internal sealed class AppPermissionPanel : UserControl
         }
         else
         {
+            // 分類の表示へ戻してから分類を付ける。逆の順だと、「アプリ」の並びから切り替えたときに一覧が空になる（2026-12-26 標準_A の実機、写しで再現）。
+            _list.ShowGroups = true;
             var groups = new Dictionary<string, ListViewGroup>();
             var order = view == ViewCategory
                 ? AppCatalog.CategoryOrder.ToList()
@@ -386,7 +388,6 @@ internal sealed class AppPermissionPanel : UserControl
                     _list.Groups.Add(groups[name] = g = new ListViewGroup(name, name));
                 item.Group = g;
             }
-            _list.ShowGroups = true;
         }
         _list.EndUpdate();
         SortBy(_sortColumn, keepDirection: true);

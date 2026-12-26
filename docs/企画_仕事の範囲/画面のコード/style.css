@@ -1,0 +1,20 @@
+/* 「仕事の範囲」の画面見本に共通の見た目。色と寸法の意味は ../デザインの決まり.md */
+:root{--head:#3E5F55;--nav:#EEF2F0;--navsel:#D3E2DC;--page:#F0F0F0;--ok:#1F6B3A;--view:#8A5A00;--stop:#A32B00;--sub:#666666;--group:#1D4F9C;--select:#CCE4F7;--noticeback:#FFF6E6;--noticeline:#E3B566}
+*{box-sizing:border-box}
+body{margin:0;padding:14px;background:#555;font:12px "Meiryo UI","Noto Sans CJK JP","Segoe UI Emoji","Noto Color Emoji",sans-serif;color:#111}
+.window{width:1040px;margin:auto;background:var(--page);border-radius:8px;overflow:hidden;position:relative}
+.title{height:30px;background:#F3F3F3;padding:6px 12px;color:#777}
+.header{height:44px;background:var(--head);color:#fff;font-weight:700;padding:13px 16px}
+.body{display:flex}.nav{width:190px;background:var(--nav)}.nav div{height:42px;padding:12px 18px}.nav .now{background:var(--navsel);font-weight:700;border-left:4px solid var(--head);padding-left:14px}.nav em{font-style:normal;color:var(--stop);font-size:11px;margin-left:6px}
+.content{flex:1;padding:14px 20px 18px}
+h1{font-size:17px;margin:0 0 6px}h2{font-size:13px;margin:13px 0 5px}h2 small,.sub{color:var(--sub);font-weight:400;font-size:12px}
+.notice{background:var(--noticeback);border:1px solid var(--noticeline);padding:7px 11px;line-height:1.6}
+.levels{display:flex;border:1px solid #999;border-radius:5px;overflow:hidden;background:#fff}.levels div{flex:1;padding:7px 11px;border-right:1px solid #ccc;line-height:1.5}.levels div:last-child{border:0}.levels b{display:block;font-size:13px}.levels .now{background:var(--head);color:#fff}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #999}th{text-align:left;font-weight:400;border-bottom:1px solid #ddd}th,td{padding:5px 9px}
+.group td{color:var(--group);font-weight:700;border-bottom:1px solid #B9CBE6;padding-top:9px}.in{padding-left:24px}.selected td{background:var(--select)}.now-col{background:#E3EEEA}
+.ok,.view,.stop{font-weight:700}.ok{color:var(--ok)}.view{color:var(--view)}.stop{color:var(--stop)}
+.row{display:flex;align-items:center;margin-top:9px}.space{flex:1}
+.button{display:inline-block;border:1px solid #BBB;border-radius:4px;background:#FDFDFD;padding:6px 14px;margin-right:6px}.button.wide{padding:7px 30px}.button.off{color:#AAA}
+.can{display:grid;grid-template-columns:1fr 1fr;gap:5px 20px}
+.result{background:#fff;border:1px solid #BBB;padding:8px 11px;line-height:1.65;margin-top:12px}
+.message{position:absolute;right:42px;top:230px;width:432px;background:#fff;border:1px solid #888;border-radius:7px;box-shadow:0 6px 22px #0006;padding:15px 18px;line-height:1.65}

@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.24.17"
+#define MyAppVersion "1.24.18"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"

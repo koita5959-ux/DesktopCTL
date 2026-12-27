@@ -4,7 +4,7 @@ using Strength = DesktopCTL.RangeBuilder.Strength;
 namespace DesktopCTL;
 
 /// <summary>
-/// 「仕事の範囲」の画面（docs/企画_仕事の範囲。2026-12-27利用者合意。段階1＝フォルダーの守りと場所）。
+/// 「仕事の範囲」の画面（docs/企画_仕事の範囲。2026-12-27利用者合意）。
 /// 強さを1つ選んで保存すれば使える。場所ごとに変えたいときだけ、一覧か「このPCではどうなるか」で変える。
 /// 記録した画面が開けなくなる変更は、変えた瞬間に理由を出して拒む。
 /// </summary>
@@ -17,6 +17,8 @@ public partial class MainForm
 
     /// <summary>保存していない変更（ほかのページへ移っても残す）。</summary>
     private WorkRange? _rangeDraft;
+    /// <summary>「できること」で変えた、アプリの扱い（保存してある扱いと違うものだけ）。</summary>
+    private readonly Dictionary<string, bool> _appChoice = new(StringComparer.OrdinalIgnoreCase);
 
     private static Color LevelColor(Level? level) => level switch
     {
@@ -32,7 +34,13 @@ public partial class MainForm
         var record = LoadRecord();
         var layout = PcLayout.Read();
         var range = _rangeDraft ??= policy.Range.Copy();
-        WorkRangePlan Plan(WorkRange r) => WorkRangePlan.Create(policy, record, r, layout);
+        var apps = new WorkRangeApps(policy, record);
+        apps.Clean(_appChoice);
+        WorkRangePlan Plan(WorkRange r) => WorkRangePlan.Create(new AdminPolicy { Apps = apps.Apps(_appChoice), Restriction = policy.Restriction }, record, r, layout);
+        bool review = policy.RangeSavedAt != null && record?.UpdatedAt > policy.RangeSavedAt;
+        // アプリの許可が古いままでは、束のチェックを正しく出せない。
+        string? appsNotReady = policy.Apps.Count == 0 ? "先に「アプリの許可」を保存すると、ここで変えられます。"
+            : NeedsReview(policy, record, "アプリの許可") ? "画面を記録しなおしています。先に「アプリの許可」を見直して保存すると、ここで変えられます。" : null;
 
         var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -41,11 +49,7 @@ public partial class MainForm
         outer.Controls.Add(page, 0, 0);
         AddRow(page, Note("固定している間、仕事で使う場所の「ほか」をどのくらい守るかを決めます。強さを1つ選んで「保存」するだけで使えます。", gray: false));
 
-        var notice = new Label
-        {
-            AutoSize = true, MaximumSize = new Size(760, 0), Padding = new Padding(10, 8, 10, 8), Margin = new Padding(0, 0, 0, 8),
-            BackColor = ColorTranslator.FromHtml("#FFF6E6"), BorderStyle = BorderStyle.FixedSingle, Visible = false
-        };
+        var notice = NoticeLabel();
         AddRow(page, notice);
         var btnFit = PageButton("記録に合わせる", 150);
         btnFit.Visible = false;
@@ -87,12 +91,44 @@ public partial class MainForm
         var btnAdd = PageButton("場所を足す…", 120);
         AddRow(page, ButtonRow(levelButtons.Cast<Control>().Prepend(lblSelected).Append(btnReset).Append(btnAdd).ToArray()));
 
+        // ----- できること -----
+        AddRow(page, Heading("できること"));
+        AddRow(page, Note("チェックを外したことは、固定している間できなくなります。錠の絵は、記録した画面で使っているため外せないものです。" +
+                          (appsNotReady == null ? "" : "\n※左の列：" + appsNotReady)));
+        var abilities = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, MaximumSize = new Size(800, 0), Margin = new Padding(0, 0, 0, 8) };
+        abilities.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
+        abilities.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
+        var lockImage = LockImage(16);
+        page.Disposed += (_, _) => lockImage.Dispose();
+        (CheckBox Box, Label Text) Ability(string title, int column, int row)
+        {
+            var box = new CheckBox { Text = title, AutoCheck = false, AutoSize = true, Margin = new Padding(0, 2, 0, 2), TextImageRelation = TextImageRelation.ImageBeforeText };
+            var text = new Label { AutoSize = true, MaximumSize = new Size(190, 0), ForeColor = UndecidedColor, Margin = new Padding(2, 4, 0, 0) };
+            var cell = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            cell.Controls.Add(box);
+            cell.Controls.Add(text);
+            abilities.Controls.Add(cell, column, row);
+            return (box, text);
+        }
+        var bundles = WorkRangeApps.Bundles.Select((b, i) => (b.Title, Cell: Ability(b.Title, 0, i))).ToList();
+        var others = Ability("記録した画面にないサイトを見る", 1, 0);
+        var download = Ability("ファイルをダウンロードする", 1, 1);
+        var usb = Ability("USBメモリーなどを使う", 1, 2);
+        var remote = Ability(WorkRangeApps.RemoteTitle, 1, 3);
+        AddRow(page, abilities);
+        var lblAbility = AddRow(page, Note(string.Empty));
+        var btnApps = PageButton("アプリごとに決める…", 160);
+        var btnSites = PageButton("見てよいサイト…", 160);
+        btnApps.Enabled = appsNotReady == null;
+        AddRow(page, ButtonRow(btnApps, btnSites));
+
         AddRow(page, Heading("固定すると、こうなります"));
         var sentence = AddRow(page, Note(string.Empty, gray: false));
 
-        var btnSave = PageButton("保存", 130);
-        var lblState = new Label { AutoSize = true, Margin = new Padding(4, 8, 0, 0) };
-        var bottom = ButtonRow(btnSave, lblState);
+        var btnSave = PageButton("保存", 110);
+        var btnTest = PageButton(RangeTestPurpose, 200);
+        var lblState = new Label { AutoSize = true, MaximumSize = new Size(470, 0), Margin = new Padding(4, 0, 0, 0) };
+        var bottom = ButtonRow(btnSave, btnTest, lblState);
         bottom.Margin = new Padding(0, 8, 0, 0);
         outer.Controls.Add(bottom, 0, 1);
 
@@ -129,30 +165,133 @@ public partial class MainForm
             }
             list.EndUpdate();
             sentence.Text = plan.Sentence();
+            FillAbilities(plan);
 
             var conflicts = plan.Conflicts();
+            var denied = RecordConsistency.DeniedButRecorded(range, record);
             var newDrives = plan.NewDrives();
             var lines = new List<string>();
-            if (conflicts.Count > 0)
-                lines.Add("画面の記録と合いません。次の場所は「開けない」に決めてあるため、記録した画面が開きません。\n" +
-                          string.Join("\n", conflicts.Select(c => $"・{c.Folder}（{c.Name}）").Distinct()) +
-                          "\n「記録に合わせる」を押すと、ぶつかっている決まりだけを外します。");
+            if (review)
+            {
+                var auto = plan.AutoPlaces();
+                string added = string.Join("、", auto.Except(policy.RangeAutoPlaces, StringComparer.OrdinalIgnoreCase));
+                string gone = string.Join("、", policy.RangeAutoPlaces.Except(auto, StringComparer.OrdinalIgnoreCase));
+                lines.Add("画面を記録しなおしたので、合わせなおしました（決めた扱いは残っています）。\n" +
+                          (added.Length + gone.Length == 0 ? "使う場所とサイトは変わっていません。"
+                              : string.Join("　／　", new[] { added.Length > 0 ? "足した所：" + added : "", gone.Length > 0 ? "なくなった所：" + gone : "" }.Where(s => s.Length > 0))) +
+                          (conflicts.Count + denied.Count == 0 ? "\n直すことがなければ、「保存」だけを押してください。" : ""));
+            }
+            if (conflicts.Count + denied.Count > 0)
+                lines.Add(ConflictText(conflicts, denied) + "\n「記録に合わせる」を押すと、ぶつかっている決まりだけを外します。");
             if (newDrives.Count > 0)
                 lines.Add("新しいドライブが増えています。保存すると守りに入ります：" + string.Join("、", newDrives.Select(layout.DisplayName)));
             if (record == null)
                 lines.Add("画面の記録がまだありません。先に「画面の記録」で記録すると、仕事で使う場所が自動で入ります。");
             notice.Text = string.Join("\n\n", lines);
             notice.Visible = lines.Count > 0;
-            btnFit.Visible = conflicts.Count > 0;
+            btnFit.Visible = conflicts.Count + denied.Count > 0;
 
-            bool changed = policy.RangeSavedAt == null || range.ToJson() != policy.Range.ToJson() || newDrives.Count > 0;
-            btnSave.Enabled = changed && conflicts.Count == 0;
+            bool changed = policy.RangeSavedAt == null || range.ToJson() != policy.Range.ToJson() || _appChoice.Count > 0 || newDrives.Count > 0 || review;
+            btnSave.Enabled = changed && conflicts.Count + denied.Count == 0;
+            btnTest.Enabled = !changed && !policy.StartupFixed && CanTestRange(policy) && apps.Test?.Entries.Count > 0;
             lblState.Text = policy.RangeSavedAt == null ? "まだ保存していません。保存するまで、守りは効きません。"
+                : review && range.ToJson() == policy.Range.ToJson() && _appChoice.Count == 0 ? "記録しなおしたあとに、まだ保存していません。"
                 : changed ? "変更があります。「保存」を押すと決まります。"
-                : $"保存済み（{policy.RangeSavedAt:yyyy/MM/dd HH:mm}）。次は左の「起動の固定」へ進んでください。";
+                : $"保存済み（{policy.RangeSavedAt:yyyy/MM/dd HH:mm}）。" + (policy.StartupFixed ? "固定中のため、もう効いています。"
+                    : !CanTestRange(policy) ? "次は左の「起動の固定」へ進んでください。"
+                    : apps.Test?.Entries.Count > 0 ? "固定する前に試すときは「範囲を効かせて起動テスト」、試さないときは左の「起動の固定」へ進んでください。"
+                    : "試すときは、先に「画面の記録」で「起動テスト」を済ませてください。試さないときは、左の「起動の固定」へ進んでください。");
             UpdateButtons();
             filling = false;
         }
+
+        void FillAbilities(WorkRangePlan plan)
+        {
+            var rows = apps.Rows(_appChoice, range);
+            foreach (var (title, cell) in bundles)
+            {
+                var mine = rows.Where(r => r.Title == title && r.CanChange).ToList();
+                int on = mine.Count(r => r.Usable);
+                bool locked = mine.Any(r => r.Locked && r.Usable);
+                cell.Box.CheckState = on == 0 ? CheckState.Unchecked : on == mine.Count ? CheckState.Checked : CheckState.Indeterminate;
+                cell.Box.Image = locked ? lockImage : null;
+                cell.Box.Enabled = appsNotReady == null && mine.Count > 0;
+                var names = mine.Where(r => r.Usable).Select(r => r.Name).Distinct().ToList();
+                cell.Text.Text = mine.Count == 0 ? "（ありません）" : on == 0 ? $"0 / {mine.Count}" : names.Count <= 2 ? string.Join("、", names) : $"{names.Count} つのアプリ";
+            }
+            others.Box.Checked = range.CanSeeOtherSites;
+            int sites = plan.AllowedSites().Count;
+            others.Text.Text = range.CanSeeOtherSites ? "" : $"見てよいサイト {sites} か所だけ";
+            btnSites.Text = $"見てよいサイト（{sites}）…";
+            download.Box.Checked = range.CanDownload;
+            usb.Box.Checked = range.CanUseUsb;
+            usb.Text.Text = range.CanUseUsb ? "" : "PCの再起動のあとに効く";
+            remote.Box.Enabled = WorkRangeApps.HasRemote;
+            var remoteRow = rows.FirstOrDefault(r => r.Title == WorkRangeApps.RemoteTitle);
+            remote.Box.Checked = remoteRow?.Usable == true;
+            remote.Box.Image = remoteRow?.Locked == true ? lockImage : null;
+            remote.Text.Text = WorkRangeApps.HasRemote ? "" : "このPCには入っていません";
+            var notes = new List<string>();
+            if ((!range.CanSeeOtherSites || !range.CanDownload) && WorkRangeApps.OtherBrowsers(rows) is { Count: > 0 } browsers)
+                notes.Add($"※サイトとダウンロードの決まりは、{string.Join("・", browsers)} には効きません（効くのは Chrome と Edge です）。");
+            if (WorkRangeApps.OtherRemotes(rows) is { Count: > 0 } remotes && remoteRow?.Usable != true)
+                notes.Add($"※遠隔操作のアプリ {string.Join("・", remotes)} は許可してあるため、使えます。止めるときは「アプリごとに決める」で変えてください。");
+            lblAbility.Text = string.Join("\n", notes);
+            lblAbility.Visible = notes.Count > 0;
+        }
+
+        // アプリの扱いを1つ変える。できなければ理由の文を返す。
+        string? ChangeApp(string key, bool usable)
+        {
+            var next = range.Copy();
+            string? why = apps.Change(_appChoice, next, key, usable);
+            ExecutionLogger.Info($"WorkRange: アプリ {(usable ? "使える" : "使えない")} key={key} {(why == null ? "変えた" : "拒んだ：" + why.Replace("\n", " "))}");
+            if (why != null) return why;
+            range = _rangeDraft = next;
+            Fill();
+            return null;
+        }
+
+        foreach (var (title, cell) in bundles)
+            cell.Box.Click += (_, _) =>
+            {
+                var mine = apps.Rows(_appChoice, range).Where(r => r.Title == title && r.CanChange).ToList();
+                var free = mine.Where(r => r.Usable && !r.Locked).ToList();
+                if (free.Count == 0 && mine.FirstOrDefault(r => r.Usable && r.Locked) is { } used)
+                {
+                    MessageBox.Show(this, $"「{title}」は外せません。画面の記録と合わなくなります。\n\n{used.Name} は、{used.From}で使っています。\n\n" +
+                        "止めるときは、この画面を閉じてから記録しなおしてください。\nほかのアプリを足すときは、「アプリごとに決める」を押してください。",
+                        Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                // 使えるものがあれば外す（記録した画面のアプリは残す）。1つもなければ、まとめて使えるようにする。
+                foreach (var row in free.Count > 0 ? free : mine)
+                    if (ChangeApp(row.Key, free.Count == 0) is { } why)
+                        MessageBox.Show(this, why, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
+        others.Box.Click += (_, _) => Try(r => r.CanSeeOtherSites = !r.CanSeeOtherSites, "記録した画面にないサイトを見る", this);
+        download.Box.Click += (_, _) => Try(r => r.CanDownload = !r.CanDownload, "ファイルをダウンロードする", this);
+        usb.Box.Click += (_, _) => Try(r => r.CanUseUsb = !r.CanUseUsb, "USBメモリーなどを使う", this);
+        remote.Box.Click += (_, _) =>
+        {
+            if (ChangeApp(AppCatalog.RemoteDesktop, !remote.Box.Checked) is { } why)
+                MessageBox.Show(this, why, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        };
+        btnApps.Click += (_, _) =>
+        {
+            using var form = AppDecideForm(() => apps.Rows(_appChoice, range), ChangeApp, apps.Test?.Entries.Count > 0);
+            form.ShowDialog(this);
+        };
+        btnSites.Click += (_, _) =>
+        {
+            using var form = SitesForm(Plan(range).Sites, () => range.AddedSites, (host, add) => Try(r =>
+            {
+                r.AddedSites.RemoveAll(h => h.Equals(host, StringComparison.OrdinalIgnoreCase));
+                if (add) r.AddedSites.Add(host);
+            }, (add ? "サイトを足す " : "サイトを外す ") + host, this), !range.CanSeeOtherSites);
+            form.ShowDialog(this);
+        };
+        btnTest.Click += async (_, _) => await RunRangeTestAsync();
 
         // 変えてみて、記録した画面が開けなくなるなら拒む。
         bool Try(Action<WorkRange> change, string what, IWin32Window owner)
@@ -216,7 +355,7 @@ public partial class MainForm
         btnFit.Click += (_, _) =>
         {
             var conflicts = Plan(range).Conflicts();
-            Try(r => WorkRangePlan.FitToRecord(r, conflicts), "記録に合わせる", this);
+            Try(r => FitToRecord(r, conflicts, record), "記録に合わせる", this);
         };
         btnAdd.Click += (_, _) =>
         {
@@ -249,7 +388,7 @@ public partial class MainForm
             _nav.Enabled = false;
             UseWaitCursor = true;
             bool saved = false;
-            try { saved = await SaveWorkRangeAsync(range, Plan(range)); }
+            try { saved = await SaveWorkRangeAsync(range, Plan(range), apps); }
             finally
             {
                 UseWaitCursor = false;
@@ -261,7 +400,7 @@ public partial class MainForm
         return outer;
     }
 
-    private async Task<bool> SaveWorkRangeAsync(WorkRange range, WorkRangePlan plan)
+    private async Task<bool> SaveWorkRangeAsync(WorkRange range, WorkRangePlan plan, WorkRangeApps rangeApps)
     {
         if (_isBusy || StopWhileRestoring()) return false;
         // 保存できるのは、固定する予定のアカウントだけ（ほかのアカウントで計算すると、場所が違ってしまうため）。
@@ -276,7 +415,22 @@ public partial class MainForm
         }
         // 読みなおしてから、範囲の項目だけを差しかえる。
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
-        if (MessageBox.Show(this, "仕事の範囲を保存します。\n\n" + plan.Sentence() +
+        string appText = string.Empty;
+        if (_appChoice.Count > 0)
+        {
+            var apps = rangeApps.Apps(_appChoice);
+            var added = apps.Where(a => a.Allowed && _appChoice.ContainsKey(a.Key)).ToList();
+            var removed = apps.Where(a => !a.Allowed && _appChoice.ContainsKey(a.Key)).Select(a => a.Name).Distinct().ToList();
+            // 新しく使えるようにしたアプリは、アプリの許可と同じく、一緒に通すものを確かめてから保存する。
+            if (added.Count > 0 && !RunRelatedCheck(apps, added, policy, rangeApps.Test))
+                return false;
+            if (added.Count > 0) policy.AppsTriedAt = DateTime.Now;
+            policy.Apps = apps;
+            policy.AppsSavedAt = DateTime.Now;
+            appText = (added.Count > 0 ? "\n＋ 使えるようになるアプリ：" + string.Join("、", added.Select(a => a.Name).Distinct()) : "") +
+                      (removed.Count > 0 ? "\n－ 使えなくなるアプリ：" + string.Join("、", removed) : "");
+        }
+        if (MessageBox.Show(this, "仕事の範囲を保存します。\n\n" + plan.Sentence() + appText +
                 (policy.StartupFixed ? "\n\n固定中のため、すぐに効きます（ファイルが多いと時間がかかります）。" : "\n\n効くのは「固定する」を押したときからです。") + "\n\n保存しますか？",
                 Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
             return false;
@@ -287,6 +441,7 @@ public partial class MainForm
             policy.Range = range.Copy();
             policy.Range.KnownDrives = plan.DataDrives.ToList();
             policy.RangeSavedAt = DateTime.Now;
+            policy.RangeAutoPlaces = plan.AutoPlaces();
             policy.RangeOnly = true;
             notice?.Show();
             if (policy.StartupFixed) ExplorerRestarter.Stage = RangeStage;
@@ -299,9 +454,12 @@ public partial class MainForm
             _isBusy = false;
         }
         _rangeDraft = null;
+        _appChoice.Clear();
         notice?.Hide();
         var saved = AdminPolicy.Load();
-        MessageBox.Show(this, ("保存しました。\n\n" + (saved?.StartupFixed == true ? WorkRangeFixer.Describe(saved) : "次は「起動の固定」へ進んでください。")).TrimEnd(),
+        MessageBox.Show(this, ("保存しました。\n\n" + (saved?.StartupFixed == true
+                ? WorkRangeFixer.Describe(saved) + (AppLockerRestriction.IsOrdinary(saved) ? "" : "\n\n" + AppLockerRestriction.Describe(saved))
+                : "固定する前に試すときは「範囲を効かせて起動テスト」、試さないときは「起動の固定」へ進んでください。")).TrimEnd(),
             Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
         return true;
     }
@@ -326,16 +484,75 @@ public partial class MainForm
         }
     }
 
-    /// <summary>今の記録とぶつかっている場所の文。なければ null。</summary>
+    /// <summary>新しく使えるようにしたアプリの関連チェック（アプリの許可の画面と同じもの）。やめたら false。</summary>
+    private bool RunRelatedCheck(List<AdminPolicy.AllowedApp> apps, List<AdminPolicy.AllowedApp> added, AdminPolicy policy, LaunchTestRecord? test)
+    {
+        if (test is not { Entries.Count: > 0 })
+        {
+            MessageBox.Show(this, "新しく使えるようにするアプリがあります。\n先に、左の「画面の記録」で「起動テスト」を済ませてから、もう一度保存してください。",
+                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return false;
+        }
+        foreach (var app in added.Where(a => a.ScannedAt == null && a.Key.Contains('\\')))
+            AppComposition.Rescan(app);
+        var record = LoadRecord();
+        using var form = new AppTrialForm(apps, policy, AccountRole.CurrentAccountName, test, record?.UpdatedAt, AppPermissionPanel.LaunchedKeys(record, test));
+        form.ShowDialog(this);
+        if (!form.Finished) return false;
+        foreach (var (key, path, source) in form.Accepted)
+            if (apps.FirstOrDefault(a => a.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) is { } app &&
+                !app.Components.Any(c => AppComposition.SamePath(c.Path, path)))
+                app.Components.Add(new AdminPolicy.AppComponent { Path = path, Kind = AppComposition.KindFile, Source = source, AddedAt = DateTime.Now });
+        ExecutionLogger.Info($"WorkRange: 関連チェック済み 新しく使える=[{string.Join(", ", added.Select(a => a.Name))}] 確かめていない=[{string.Join(", ", form.Unconfirmed)}]");
+        return true;
+    }
+
+    // ===== 記録との食い違い（仕事の範囲・記録しなおし・起動の固定が同じものを使う） =====
+
+    private static string ConflictText(List<WorkRangePlan.RecordedPlace> places, List<RecordConsistency.RecordedApp> apps) =>
+        "画面の記録と合いません。次のものを止めるように決めてあるため、記録した画面が開きません。\n" +
+        string.Join("\n", places.Select(c => $"・{c.Folder} は「開けない」（{c.Name}）").Distinct()
+            .Concat(apps.Select(a => $"・{a.Name} は「使えない」（{string.Join("、", a.Screens)}）")));
+
+    private static void FitToRecord(WorkRange range, List<WorkRangePlan.RecordedPlace> places, Profile? record)
+    {
+        WorkRangePlan.FitToRecord(range, places);
+        foreach (var app in RecordConsistency.DeniedButRecorded(range, record))
+            range.DeniedApps.RemoveAll(d => RecordConsistency.SameApp(d, app.Key));
+    }
+
+    /// <summary>今の記録とぶつかっているものの文。なければ null。</summary>
     private static string? DescribeRangeConflicts(AdminPolicy? policy, Profile? record)
     {
         if (policy?.RangeSavedAt == null) return null;
-        var conflicts = WorkRangePlan.Create(policy, record, policy.Range).Conflicts();
-        return conflicts.Count == 0 ? null
-            : "画面の記録と「仕事の範囲」が合いません。次の場所は「開けない」に決めてあるため、記録した画面が開きません。\n\n" +
-              string.Join("\n", conflicts.Select(c => $"・{c.Folder}（{c.Name}）").Distinct()) +
-              "\n\n左の「仕事の範囲」を開き、「記録に合わせる」を押して保存してください。";
+        var places = WorkRangePlan.Create(policy, record, policy.Range).Conflicts();
+        var apps = RecordConsistency.DeniedButRecorded(policy.Range, record);
+        return places.Count + apps.Count == 0 ? null : ConflictText(places, apps);
     }
+
+    /// <summary>「記録に合わせる」：ぶつかっている決まりだけを外して保存する（ほかの画面から押したとき）。</summary>
+    private async Task<bool> FitRangeToRecordAsync()
+    {
+        var policy = AdminPolicy.Load();
+        var record = LoadRecord();
+        if (policy == null || record == null) return false;
+        var plan = WorkRangePlan.Create(policy, record, policy.Range);
+        FitToRecord(policy.Range, plan.Conflicts(), record);
+        policy.RangeSavedAt = DateTime.Now;
+        policy.RangeAutoPlaces = plan.AutoPlaces();
+        policy.RangeOnly = true;
+        if (!await SavePolicyCoreAsync(policy, "記録に合わせる")) return false;
+        _rangeDraft = null;
+        return true;
+    }
+
+    /// <summary>保存したあとに画面を記録しなおしていて、見直しが要るか（左のメニューの印と、固定する前のまとめ）。</summary>
+    private static bool NeedsReview(AdminPolicy? policy, Profile? record, string title) => title switch
+    {
+        "アプリの許可" => policy?.Apps.Count > 0 && record?.UpdatedAt > (policy.AppsSavedAt ?? policy.UpdatedAt),
+        "仕事の範囲" => policy?.RangeSavedAt != null && record?.UpdatedAt > policy.RangeSavedAt,
+        _ => false
+    };
 
     /// <summary>「なし・弱い・中・強い」の1つ。1行目を太字にするため、文字は自分で描く。</summary>
     private sealed class StrengthButton : RadioButton

@@ -39,11 +39,11 @@ internal static class ProhibitionJudge
         bool others = false;
         foreach (var row in rows)
         {
-            if (row.Kind == AdminPolicy.Prohibition.KindSite && HostMatches(uri.Host, row.Target))
+            if (row.Kind == AdminPolicy.Prohibition.KindSite && HostMatches(uri.IdnHost, row.Target))
                 hits.Add((row.Target, Level.Forbid));
             if (row.Kind != AdminPolicy.Prohibition.KindOtherSites) continue;
             others = true;
-            hits.AddRange(row.Except.Where(e => HostMatches(uri.Host, e)).Select(e => (e, Level.None)));
+            hits.AddRange(row.Except.Where(e => HostMatches(uri.IdnHost, e)).Select(e => (e, Level.None)));
         }
         return hits.Count > 0
             ? hits.OrderByDescending(h => h.Host.Length).ThenByDescending(h => h.Level).First().Level

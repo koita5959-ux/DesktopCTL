@@ -11,6 +11,7 @@ docs/許可範囲リスト仕様_v0.1.md 6章・6-2 に従う。
 ・既存のルール（名前の目印がなく、前回の識別子にもないもの）には触れない
 
 入力（JSON）: action(apply/remove), mode(audit/enforce), userSid, windowsExceptions[], otherAccounts[{name,sid}], previousIds, rows[{key,name,kind,path,pfn,unsignedRule,companionFolder,companionExceptions[]}],
+              denyRows[{key,name,path,rulePaths[]}]（「仕事の範囲」で使えないにしたもの。起動アカウントだけに拒否を書く）,
               appIdServiceOriginalStart, workDir, resetService（インストーラーの初期化のときだけ true）,
               reflectTimeoutSec（Windows の反映を待つ秒数。0 なら待たない）
 出力（JSON）: 下の $out
@@ -59,11 +60,11 @@ function Get-Collection($root, [string]$type) {
     return $c
 }
 
-function Add-Rule($collection, [string]$kind, [string]$name, [string]$sid, [string]$conditionXml, [string]$exceptionsXml = '') {
+function Add-Rule($collection, [string]$kind, [string]$name, [string]$sid, [string]$conditionXml, [string]$exceptionsXml = '', [string]$action = 'Allow') {
     $id = [guid]::NewGuid().ToString()
     $frag = $collection.OwnerDocument.CreateDocumentFragment()
     $exceptions = if ($exceptionsXml) { "<Exceptions>$exceptionsXml</Exceptions>" } else { '' }
-    $frag.InnerXml = "<$kind Id=""$id"" Name=""$(Esc $name)"" Description=""DesktopCTL"" UserOrGroupSid=""$sid"" Action=""Allow""><Conditions>$conditionXml</Conditions>$exceptions</$kind>"
+    $frag.InnerXml = "<$kind Id=""$id"" Name=""$(Esc $name)"" Description=""DesktopCTL"" UserOrGroupSid=""$sid"" Action=""$action""><Conditions>$conditionXml</Conditions>$exceptions</$kind>"
     # 拡張情報（RuleCollectionExtensions）があれば、その前に置く
     $ext = $collection.SelectSingleNode('RuleCollectionExtensions')
     if ($ext) { [void]$collection.InsertBefore($frag, $ext) } else { [void]$collection.AppendChild($frag) }
@@ -140,6 +141,28 @@ try {
         $id = Add-Rule $appx 'FilePublisherRule' "$prefix Windows の部品（仮）" $sid `
             "<FilePublisherCondition PublisherName=""$(Esc $winPublisher)"" ProductName=""*"" BinaryName=""*"">$anyVersion</FilePublisherCondition>" $appxException
         $out.rules += [ordered]@{ appKey = $winPublisher; appName = 'Windows の部品（仮）'; ruleId = $id; ruleName = "$prefix Windows の部品（仮）"; collection = 'Appx'; kind = 'publisher'; condition = "$winPublisher 例外 windows.immersivecontrolpanel" }
+
+        # --- 2d. 仕事の範囲で「使えない」にしたもの（拒否。許可より先に見られる）。拒否は打ち消せないため、起動アカウントのほかには書かない ---
+        foreach ($row in @($in.denyRows | Where-Object { $_ })) {
+            try {
+                if (-not $sid -or -not $sid.StartsWith('S-1-5-21-')) { throw '相手が起動アカウントではない' }
+                foreach ($path in @($row.rulePaths)) {
+                    $id = Add-Rule $exe 'FilePathRule' "$prefix $($row.name)" $sid "<FilePathCondition Path=""$(Esc $path)"" />" '' 'Deny'
+                    $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Exe'; kind = 'path'; condition = "拒否 $path" }
+                }
+                # 別のフォルダーへ写したものも止める
+                if (Test-Path -LiteralPath $row.path -PathType Leaf) {
+                    $pub = (Get-AppLockerFileInformation -Path $row.path).Publisher
+                    if ($pub -and $pub.PublisherName -and $pub.BinaryName -and $pub.BinaryName -ne '*') {
+                        $cond = "<FilePublisherCondition PublisherName=""$(Esc $pub.PublisherName)"" ProductName=""$(Esc $pub.ProductName)"" BinaryName=""$(Esc $pub.BinaryName)"">$anyVersion</FilePublisherCondition>"
+                        $id = Add-Rule $exe 'FilePublisherRule' "$prefix $($row.name)" $sid $cond '' 'Deny'
+                        $out.rules += [ordered]@{ appKey = $row.key; appName = $row.name; ruleId = $id; ruleName = "$prefix $($row.name)"; collection = 'Exe'; kind = 'publisher'; condition = "拒否 $($pub.PublisherName) / $($pub.ProductName) / $($pub.BinaryName)" }
+                    }
+                }
+            } catch {
+                Skip $row "止めるルールを作れない: $($_.Exception.Message)"
+            }
+        }
 
         # --- 3. 一覧の1行ごとのルール（起動アカウントの SID だけ） ---
         $packages = $null

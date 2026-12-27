@@ -20,6 +20,8 @@ public partial class MainForm
     private Button _btnUnlock = null!;
     private readonly List<(string Title, Func<Control> Build)> _pages = new();
     private int _currentPage = -1;
+    /// <summary>「見直し」の印を付けるページの題。</summary>
+    private HashSet<string> _reviewPages = new();
 
     private void BuildWindow()
     {
@@ -79,6 +81,7 @@ public partial class MainForm
         Controls.Add(header);
 
         Shown += (s, e) => RebuildNavigation();
+        Shown += (s, e) => BeginInvoke(async () => await OfferEndRangeTrialAsync());
         Shown += (s, e) =>
         {
             StandardAppLanguageFixer.StartIfNeeded(_isAdminAccount);
@@ -103,7 +106,12 @@ public partial class MainForm
         {
             _pages.Add(("テストの準備", BuildTestPage));
             _pages.Add(("画面の記録", BuildRecordPage));
-            _pages.Add(("アプリの許可", () => new AppPermissionPanel(p => SavePolicyAsync(p, "アプリの許可"))));
+            _pages.Add(("アプリの許可", () => new AppPermissionPanel(async p =>
+            {
+                bool saved = await SavePolicyAsync(p, "アプリの許可");
+                UpdateReviewMarks();
+                return saved;
+            })));
             _pages.Add(("仕事の範囲", BuildWorkRangePage));
             _pages.Add(("起動の固定", BuildFixPage));
             string? designated = DesignatedAccount.Read();
@@ -165,6 +173,7 @@ public partial class MainForm
         }
         page.Dock = DockStyle.Fill;
         _content.Controls.Add(page);
+        UpdateReviewMarks();
     }
 
     /// <summary>今のページを作り直す（保存などで内容が変わったとき）。</summary>
@@ -173,6 +182,15 @@ public partial class MainForm
         int index = _currentPage;
         _currentPage = -1;
         ShowPage(index);
+    }
+
+    private void UpdateReviewMarks()
+    {
+        if (!CanManage || _isAdminAccount) return;
+        var policy = AdminPolicy.Load();
+        var record = LoadRecord();
+        _reviewPages = _pages.Select(p => p.Title).Where(t => NeedsReview(policy, record, t)).ToHashSet();
+        _nav.Invalidate();
     }
 
     private void DrawNavItem(object? sender, DrawItemEventArgs e)
@@ -189,6 +207,12 @@ public partial class MainForm
         var textBounds = new Rectangle(e.Bounds.Left + 18, e.Bounds.Top, e.Bounds.Width - 18, e.Bounds.Height);
         using var font = new Font(Font, selected ? FontStyle.Bold : FontStyle.Regular);
         TextRenderer.DrawText(e.Graphics, _nav.Items[e.Index].ToString(), font, textBounds, Color.Black,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
+        string title = _nav.Items[e.Index].ToString()!;
+        if (!_reviewPages.Contains(title)) return;
+        int left = textBounds.Left + TextRenderer.MeasureText(e.Graphics, title, font).Width;
+        using var small = new Font(Font.FontFamily, Font.Size - 0.75F);
+        TextRenderer.DrawText(e.Graphics, "見直し", small, new Rectangle(left, e.Bounds.Top, e.Bounds.Right - left, e.Bounds.Height), ForbidColor,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
     }
 
@@ -433,6 +457,9 @@ public partial class MainForm
         string? designated = DesignatedAccount.Read();
         bool currentIsDesignated = designated != null && string.Equals(designated, currentAccount, StringComparison.OrdinalIgnoreCase);
 
+        var fixArea = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Margin = new Padding(0) };
+        AddRow(page, fixArea);
+
         AddRow(page, Heading(isFixed ? "現在：固定中" : "現在：解除中"));
         AddRow(page, Note(string.Join("\n", new[]
         {
@@ -446,8 +473,8 @@ public partial class MainForm
                         : $"（このアカウント {currentAccount} は固定する予定のアカウントではないため、固定できません）"),
             "記録した画面：" + (record == null ? "なし" : $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件"),
             "アプリの許可：" + (policy == null || policy.Apps.Count == 0 ? "未設定" : $"{allowedCount} 件を許可"),
-            "仕事の範囲：" + (policy?.RangeSavedAt == null ? "未設定（フォルダーは今までどおり）"
-                : policy.RangeRows.Count + policy.RangeEntrances.Count == 0 ? "守りなし"
+            "仕事の範囲：" + (policy?.RangeSavedAt == null ? "未設定（今までどおり）"
+                : !policy.HasRange ? "止めているものはありません"
                 : $"保存済み（{policy.RangeSavedAt:yyyy/MM/dd HH:mm}）" + (isFixed ? "　" + string.Join(" ", policy.RangeMessages.Take(1)) : "")),
             "PC起動時の自動起動：" + (StartupRegistration.IsCommonRegistered ? "登録あり" : "登録なし"),
             "自動サインイン：" + (policy?.BootSignIn?.SignInApplied == true ? $"{policy.BootSignIn.SignInAccount} で設定済み" : "設定なし"),
@@ -514,12 +541,19 @@ public partial class MainForm
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            if (DescribeRangeConflicts(policy, record) is { } rangeConflict)
+            if (DescribeRangeConflicts(AdminPolicy.Load(), LoadRecord()) is { } rangeConflict)
             {
-                MessageBox.Show(this, "このままでは固定できません。\n\n" + rangeConflict,
+                MessageBox.Show(this, "このままでは固定できません。\n\n" + rangeConflict + "\n\n「記録に合わせる」を押してください。",
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                RefreshPage();
                 return;
             }
+            // 足りない所は止めずに知らせる（企画_仕事の範囲 4-3）。
+            var missing = FixChecks(AdminPolicy.Load(), LoadRecord()).Where(c => c.Warn).Select(c => $"・{c.Name}：{c.State}（{c.Text}）").ToList();
+            if (missing.Count > 0 && MessageBox.Show(this, "次の所が済んでいません。このまま固定できますが、記録した画面が開かないことがあります。\n\n" +
+                    string.Join("\n", missing) + "\n\nこのまま固定へ進みますか？", Program.DisplayName, MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
             // PC起動時に自動でサインインするため、パスワードがあれば空にする。消したパスワードは戻せないので確かめる。
             if (BootSignInFixer.HasPassword(currentAccount) &&
                 MessageBox.Show(this,
@@ -544,13 +578,35 @@ public partial class MainForm
         // 固定の仕上がりを、開いているアプリを丁寧に閉じてから再起動して確かめる（MainForm.Restart.cs）。
         var btnRestart = PageButton("再起動(確認)", 150);
         btnRestart.Click += async (s, e) => await RestartWithConfirmationAsync(setBusy);
-        AddRow(page, lblInvestigation);
-        AddRow(page, ButtonRow(btnFix, btnRestart, btnRelease));
-        AddRow(page, lblBusy);
+        string? conflict = isFixed ? null : DescribeRangeConflicts(policy, record);
+        if (!isFixed)
+        {
+            fixArea.Controls.Add(Heading("固定する前の確認"));
+            fixArea.Controls.Add(FixCheckList(FixChecks(policy, record)));
+        }
+        if (conflict != null)
+        {
+            btnFix.Enabled = false;
+            var notice = NoticeLabel();
+            notice.Text = "記録と合わない所があるため、固定できません。\n\n" + conflict + "\n「記録に合わせる」を押すと、ぶつかっている決まりだけを外します。ほかの決まりは変わりません。";
+            notice.Visible = true;
+            var btnFit = PageButton("記録に合わせる", 150);
+            btnFit.Click += async (_, _) =>
+            {
+                btnFit.Enabled = false;
+                await FitRangeToRecordAsync();
+                RefreshPage();
+            };
+            fixArea.Controls.Add(notice);
+            fixArea.Controls.Add(ButtonRow(btnFit));
+        }
+        fixArea.Controls.Add(lblInvestigation);
+        fixArea.Controls.Add(ButtonRow(btnFix, btnRestart, btnRelease));
+        fixArea.Controls.Add(lblBusy);
         setBusy = message =>
         {
             bool busy = message != null;
-            btnFix.Enabled = !busy && !isFixed;
+            btnFix.Enabled = !busy && !isFixed && conflict == null;
             btnRestart.Enabled = !busy;
             btnRelease.Enabled = !busy && isFixed;
             _nav.Enabled = !busy;
@@ -560,6 +616,74 @@ public partial class MainForm
             lblBusy.Refresh();
         };
         return page;
+    }
+
+    /// <summary>「固定する前の確認」の1行。Warn＝固定する前に、足りないと知らせるもの。</summary>
+    private sealed record FixCheck(string Name, string State, Color Color, string Text, bool Warn);
+
+    private static List<FixCheck> FixChecks(AdminPolicy? policy, Profile? record)
+    {
+        var list = new List<FixCheck>();
+        void Add(string name, string state, Color color, string text, bool warn = false) => list.Add(new(name, state, color, text, warn));
+        const string Done = "済み", Yet = "まだ", Review = "見直していません", Wrong = "記録と合いません";
+        if (record == null) Add("画面の記録", Yet, ReadOnlyColor, "先に「画面の記録」で記録してください");
+        else Add("画面の記録", Done, UsableColor, $"{record.UpdatedAt:MM/dd HH:mm}　{record.Entries.Count} 件");
+
+        var test = LaunchTestRecord.LoadFor(record);
+        if (test is not { Entries.Count: > 0 }) Add(LaunchTestPurpose, Yet, ReadOnlyColor, "今の記録では行っていません", warn: true);
+        else
+        {
+            int ok = test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal), all = record!.Entries.Count;
+            Add(LaunchTestPurpose, Done, UsableColor, ok == all ? $"{all} 件すべて記録どおり" : $"{all} 件のうち {ok} 件が記録どおり");
+        }
+
+        var notAllowed = RecordConsistency.NotAllowed(policy, record).Select(a => a.Name).Distinct().ToList();
+        if (policy == null || policy.Apps.Count == 0) Add("アプリの許可", Yet, ReadOnlyColor, "先に「アプリの許可」で保存してください", warn: true);
+        else if (notAllowed.Count > 0) Add("アプリの許可", Wrong, ForbidColor, $"記録した画面のアプリを許可していません：{string.Join("、", notAllowed)}", warn: true);
+        else if (NeedsReview(policy, record, "アプリの許可")) Add("アプリの許可", Review, ReadOnlyColor, "記録のあとに保存していません", warn: true);
+        else Add("アプリの許可", Done, UsableColor, $"{policy.Apps.Count(a => a.Allowed)} 件を許可");
+
+        if (policy?.RangeSavedAt == null) Add("仕事の範囲", Yet, UndecidedColor, "決めていないため、今までどおりです（決めなくても固定できます）");
+        else if (DescribeRangeConflicts(policy, record) != null) Add("仕事の範囲", Wrong, ForbidColor, "記録した画面のものを、止めるように決めています");
+        else if (NeedsReview(policy, record, "仕事の範囲")) Add("仕事の範囲", Review, ReadOnlyColor, "記録のあとに保存していません", warn: true);
+        else Add("仕事の範囲", Done, UsableColor, policy.HasRange ? $"{policy.RangeSavedAt:MM/dd HH:mm} に保存" : "止めているものはありません");
+
+        var rangeTest = LaunchTestRecord.LoadRangeFor(record);
+        if (policy == null || !CanTestRange(policy)) Add("範囲を効かせた起動テスト", "―", UndecidedColor, "効かせる範囲がないため、要りません");
+        else if (rangeTest == null) Add("範囲を効かせた起動テスト", Yet, ReadOnlyColor, "行わなくても固定できます");
+        else if (rangeTest.RangeSavedAt != policy.RangeSavedAt) Add("範囲を効かせた起動テスト", Yet, ReadOnlyColor, "範囲を変えたあとに行っていません（行わなくても固定できます）");
+        else
+        {
+            int blocked = CompareRangeTest(record!, test, rangeTest, policy.RangeRows).Count(r => r.Blocked);
+            Add("範囲を効かせた起動テスト", blocked == 0 ? Done : Wrong, blocked == 0 ? UsableColor : ForbidColor,
+                blocked == 0 ? $"{rangeTest.TestedAt:MM/dd HH:mm}　範囲のために開けないものはありません" : $"範囲のために開けないものが {blocked} 件あります", warn: blocked > 0);
+        }
+        return list;
+    }
+
+    private ListView FixCheckList(List<FixCheck> checks)
+    {
+        var list = new ListView
+        {
+            View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, Size = new Size(780, 24 + checks.Count * 22), Scrollable = true, Margin = new Padding(0, 0, 0, 10)
+        };
+        list.Columns.Add("項目", 170);
+        list.Columns.Add("状態", 120);
+        list.Columns.Add("内容", 465);
+        var bold = new Font(Font, FontStyle.Bold);
+        list.Disposed += (_, _) => bold.Dispose();
+        // 行の高さを、字の大きさに合わせてゆったりさせる。
+        var spacer = new ImageList { ImageSize = new Size(1, 20) };
+        list.SmallImageList = spacer;
+        list.Disposed += (_, _) => spacer.Dispose();
+        foreach (var c in checks)
+        {
+            var item = new ListViewItem(c.Name) { UseItemStyleForSubItems = false };
+            item.SubItems.Add(c.State, c.Color, list.BackColor, bold);
+            item.SubItems.Add(c.Text);
+            list.Items.Add(item);
+        }
+        return list;
     }
 
     private const string InvestigationWarning =
@@ -649,6 +773,7 @@ public partial class MainForm
             string head = startupFixed ? "固定しました。"
                 : !AppLockerRestriction.IsReleased(saved) ? "解除しきれていません。Windowsの制限がまだ残っています。"
                 : WorkRangeFixer.ReadMarks().Count > 0 ? "解除しきれていません。フォルダーの守りがまだ残っています。"
+                : UserRangeFixer.ReadMarks().Count > 0 ? "解除しきれていません。サイト・ダウンロード・USBメモリーの制限がまだ残っています。"
                 : "解除しました。";
             string text = (head + "\n\n" +
                 BootSignInFixer.Describe(saved) + "\n\n" + TaskbarLayoutFixer.Describe(saved) + "\n\n" +
@@ -686,6 +811,8 @@ public partial class MainForm
         AddRow(page, Note("起動：" + startupText, gray: false));
         AddRow(page, Note("Windowsの制限：" + AppLockerRestriction.ModeLabel(policy) +
                           (isTarget ? string.Empty : "（このアカウントは対象外）"), gray: false));
+        if (isTarget && policy!.IsRangeActive && policy.HasRange && policy.RangeSentence.Length > 0)
+            AddRow(page, Note("仕事の範囲：\n" + policy.RangeSentence, gray: false));
 
         AddRow(page, Heading(record != null
             ? $"記録した画面（記録日時 {record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件）"

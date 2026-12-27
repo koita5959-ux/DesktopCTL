@@ -96,10 +96,9 @@ internal static class WorkRangeFixer
         {
             string? sid = null;
             var wanted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (policy.StartupFixed && !string.IsNullOrWhiteSpace(policy.ManagedAccount) &&
-                (policy.RangeRows.Count > 0 || policy.RangeEntrances.Count > 0))
+            if (policy.IsRangeActive && policy.HasPlaceRows)
             {
-                sid = TaskbarLayoutFixer.ResolveSid(policy.ManagedAccount);
+                sid = TaskbarLayoutFixer.ResolveSid(policy.ManagedAccount!);
                 wanted = Wanted(policy, PcLayout.Read(TaskbarLayoutFixer.ReadProfilePath(sid)), messages);
             }
             Apply(wanted, sid, messages);

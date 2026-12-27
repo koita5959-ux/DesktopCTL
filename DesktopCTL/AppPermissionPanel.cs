@@ -18,6 +18,8 @@ internal sealed class AppPermissionPanel : UserControl
     private const string SourceStartMenu = "startMenu";
     private const string SourceSystem = "system";
     private const string SourceBasic = "basic";
+    /// <summary>前の記録にあって、今の記録にはないもの。</summary>
+    private const string SourcePast = "past";
 
     private readonly Func<AdminPolicy, Task<bool>> _savePolicy;
 
@@ -46,6 +48,9 @@ internal sealed class AppPermissionPanel : UserControl
     private string? _savedContent;
     private DateTime? _triedAt;
     private List<string> _unconfirmed = new();
+    /// <summary>記録しなおしたあとに開いたとき、チェックがどう変わったか（なければ空）。</summary>
+    private string _reviewNote = string.Empty;
+    private Profile? _record;
     /// <summary>今の記録で行った起動テストの結果（なければ null）。</summary>
     private LaunchTestRecord? _test;
     private DateTime? _recordedAt;
@@ -114,7 +119,7 @@ internal sealed class AppPermissionPanel : UserControl
                 stepRow.Controls.Add(new Label { Text = "→", AutoSize = true, Font = _stepFont, ForeColor = SystemColors.GrayText, Margin = new Padding(0, 0, 4, 2) });
             stepRow.Controls.Add(_steps[i]);
         }
-        _lblNext = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+        _lblNext = new Label { AutoSize = true, MaximumSize = new Size(780, 0), Margin = new Padding(0, 0, 0, 4) };
         var guide = new Label
         {
             Text = "許可していないアプリは、起動を固定している間は止まります。",
@@ -147,6 +152,7 @@ internal sealed class AppPermissionPanel : UserControl
         _list.Columns.Add("実行ファイル", 380);
         _list.Columns.Add("許可の範囲", 160);
         _list.ColumnClick += (s, e) => SortBy(e.Column);
+        _list.ItemCheck += (s, e) => RefuseIfRecorded(e);
         _list.ItemChecked += (s, e) => { UpdateCount(); QueueUpdateSteps(); };
         _list.SelectedIndexChanged += (s, e) => ShowDetail();
 
@@ -345,10 +351,29 @@ internal sealed class AppPermissionPanel : UserControl
             2 => "次にすること：確かめました。「保存」を押してください。",
             _ => "保存してあります。次は左の「仕事の範囲」へ進んでください。"
         };
+        if (_reviewNote.Length > 0 && !saved) _lblNext.Text = _reviewNote + "\n" + _lblNext.Text;
         string unready = UnreadyNote();
         if (unready.Length > 0) _lblNext.Text += "\n" + unready;
         _btnTry.Enabled = any && tested && !_saving;
         _btnSave.Enabled = tried && !saved && !_saving;
+    }
+
+    /// <summary>記録した画面が使うアプリは、外せないようにする（外す前に、同じ理由の文を出す。2026-12-27利用者合意）。</summary>
+    private void RefuseIfRecorded(ItemCheckEventArgs e)
+    {
+        if (_loading || e.NewValue != CheckState.Unchecked || e.CurrentValue != CheckState.Checked) return;
+        var c = (Candidate)_list.Items[e.Index].Tag!;
+        // 止めるものは、記録した画面にあっても外せる（最初から許可しない決まりのため）。
+        if (AppCatalog.IsRestrictedTool(c.Key)) return;
+        var before = CurrentApps();
+        var after = CurrentApps();
+        after[e.Index].Allowed = false;
+        var policy = AdminPolicy.Load() ?? new AdminPolicy();
+        string? why = RecordConsistency.WhyNeeded(before[e.Index], before, after, policy.Range.DeniedApps, policy.Range.DeniedApps, policy, _record, _test);
+        if (why == null) return;
+        e.NewValue = CheckState.Checked;
+        ExecutionLogger.Info($"AppPermission: 記録と合わないため外せない app={c.Name} why={why}");
+        BeginInvoke(() => MessageBox.Show(FindForm(), RecordConsistency.Refusal(why), Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information));
     }
 
     /// <summary>付帯機能のボタンは、対象を選んだときだけ押せる。</summary>
@@ -577,8 +602,8 @@ internal sealed class AppPermissionPanel : UserControl
     {
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
         var candidates = new Dictionary<string, Candidate>(StringComparer.OrdinalIgnoreCase);
-        // 許可範囲を保存したあとに画面を記録しなおしていれば、保存した値を使わず標準の状態
-        // （今の記録にあるアプリだけ許可）で出す。保存するまで実際の設定は変わらない（2026-12-16利用者合意）。
+        // 許可範囲を保存したあとに画面を記録しなおしていれば、今の記録に合わせなおして出す。人が変えたチェックは残し、
+        // 記録とぶつかるものだけ直す（2026-12-27利用者合意。もとは標準の状態に戻していた）。保存するまで実際の設定は変わらない。
         DateTime? recordedAt = null;
         // ストアアプリの起動口（個人用フォルダー）→ そのストアアプリ。以前の版は起動口を別のアプリとして保存していた。
         var aliasOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -593,6 +618,7 @@ internal sealed class AppPermissionPanel : UserControl
             var profile = RestoreStateStore.Load(path, name);
             if (profile == null) continue;
             recordedAt = profile.UpdatedAt;
+            _record = profile;
             _test = LaunchTestRecord.LoadFor(profile);
             _recordedAt = profile.UpdatedAt;
             for (int index = 0; index < profile.Entries.Count; index++)
@@ -655,21 +681,21 @@ internal sealed class AppPermissionPanel : UserControl
             if (!candidates.ContainsKey(app.Key) && IsStoreAppAlias(app.Key))
                 continue;
             if (!candidates.ContainsKey(app.Key))
-                candidates[app.Key] = new Candidate(app.Key, app.Name, app.Source, app.Key, AppCatalog.CategoryOf(app.Key));
+                candidates[app.Key] = new Candidate(app.Key, app.Name, app.Source == SourceRemembered ? SourcePast : app.Source, app.Key, AppCatalog.CategoryOf(app.Key));
         }
 
         // 以前の版で保存したもの（保存日時なし）は、設定全体の更新日時で比べる。
         DateTime? appsSavedAt = policy.AppsSavedAt ?? (policy.Apps.Count > 0 ? policy.UpdatedAt : null);
-        bool resetToStandard = recordedAt != null && appsSavedAt != null && recordedAt > appsSavedAt;
-        var saved = resetToStandard
-            ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
-            : policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
+        bool recordedAgain = recordedAt != null && appsSavedAt != null && recordedAt > appsSavedAt;
+        var saved = policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
         // 起動口のほうだけにチェックが入っていた保存は、ストアアプリの許可として引き継ぐ。
         foreach (var (alias, owner) in aliasOwners)
             if (saved.TryGetValue(alias, out bool aliasAllowed) && aliasAllowed)
                 saved[owner] = true;
         var remembered = candidates.Values.Where(c => c.Source == SourceRemembered).ToList();
-        // 保存済みの構成（記録しなおして標準の状態に戻すときも、構成は残す。構成はアプリの性質のため）。
+        if (recordedAgain)
+            saved = KeepHumanChanges(policy.Apps, saved, remembered.Select(c => c.Key).ToList());
+        // 保存済みの構成（記録しなおしたときも残す。構成はアプリの性質のため）。
         foreach (var app in policy.Apps)
             _composition[app.Key] = new AdminPolicy.AllowedApp
             {
@@ -688,9 +714,7 @@ internal sealed class AppPermissionPanel : UserControl
                 // （2026-12-21利用者合意）。以前の保存になかった基本の道具にも、最初からチェックが入る。
                 Checked = saved.TryGetValue(c.Key, out bool allowed)
                     ? allowed
-                    : AppCatalog.IsBasicTool(c.Key) ||
-                      (!AppCatalog.IsRestrictedTool(c.Key) &&
-                       remembered.Any(r => r.Key == c.Key || AppCatalog.IsSameProgram(r.Key, c.Key)))
+                    : StandardCheck(c.Key, remembered.Select(r => r.Key))
             };
             item.SubItems.Add(c.Category);
             item.SubItems.Add(DescribeSource(c.Source));
@@ -704,7 +728,19 @@ internal sealed class AppPermissionPanel : UserControl
         ShowDetail();
         _triedAt = policy.AppsTriedAt;
         // 保存してある内容。以前に確かめた印があれば、同じ内容の間は確かめ済みとする（記録しなおしたあとは確かめなおす）。
-        if (!resetToStandard && policy.Apps.Count > 0)
+        if (recordedAgain)
+        {
+            var old = policy.Apps.Where(a => a.Allowed).Select(a => a.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var now = _list.CheckedItems.Cast<ListViewItem>().ToList();
+            var plus = now.Where(i => !old.Contains(((Candidate)i.Tag!).Key)).Select(i => i.Text).ToList();
+            var minus = _list.Items.Cast<ListViewItem>().Where(i => !i.Checked && old.Contains(((Candidate)i.Tag!).Key)).Select(i => i.Text).ToList();
+            _reviewNote = "画面を記録しなおしたので、合わせなおしました（変えたチェックは残しています）。" +
+                (plus.Count > 0 ? "　足したもの：" + string.Join("、", plus) : "") +
+                (minus.Count > 0 ? "　外したもの：" + string.Join("、", minus) : "") +
+                (plus.Count + minus.Count == 0 ? "　変わったものはありません。" : "");
+            ExecutionLogger.Info("AppPermission: " + _reviewNote);
+        }
+        if (!recordedAgain && policy.Apps.Count > 0)
         {
             _savedContent = ContentOf(policy.Apps);
             if (policy.AppsTriedAt != null) _triedContent = _savedContent;
@@ -712,14 +748,38 @@ internal sealed class AppPermissionPanel : UserControl
 
         ExecutionLogger.Info(
             $"AppPermission: アプリ一覧 remembered={rememberedCount} total={candidates.Count} savedPolicy={policy.Apps.Count} " +
-            $"recordedAt={recordedAt:yyyy-MM-dd HH:mm:ss} appsSavedAt={appsSavedAt:yyyy-MM-dd HH:mm:ss} resetToStandard={resetToStandard}");
+            $"recordedAt={recordedAt:yyyy-MM-dd HH:mm:ss} appsSavedAt={appsSavedAt:yyyy-MM-dd HH:mm:ss} recordedAgain={recordedAgain}");
     }
 
-    private static string DescribeSource(string source) => source switch
+    /// <summary>人が触れていないときのチェック：基本の道具と、記録にあるもの（止めるものを除く）。</summary>
+    private static bool StandardCheck(string key, IEnumerable<string> remembered) =>
+        AppCatalog.IsBasicTool(key) ||
+        (!AppCatalog.IsRestrictedTool(key) &&
+         remembered.Any(r => r.Equals(key, StringComparison.OrdinalIgnoreCase) || AppCatalog.IsSameProgram(r, key)));
+
+    /// <summary>
+    /// 記録しなおしたとき：保存したチェックのうち、そのときの標準と違うもの（人が変えたもの）だけを残す。
+    /// 今の記録にあるアプリを外してあれば、記録に合わせて付けなおす。
+    /// </summary>
+    internal static Dictionary<string, bool> KeepHumanChanges(List<AdminPolicy.AllowedApp> apps, Dictionary<string, bool> saved, List<string> recorded)
+    {
+        var before = apps.Where(a => a.Source == SourceRemembered).Select(a => a.Key).ToList();
+        return saved.Where(s => s.Value != StandardCheck(s.Key, before) && (s.Value || !StandardCheck(s.Key, recorded) || AppCatalog.IsBasicTool(s.Key) &&
+                !recorded.Any(r => RecordConsistency.SameApp(r, s.Key))))
+            .ToDictionary(s => s.Key, s => s.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>起動テストで、記録どおりに開いたアプリの鍵。</summary>
+    internal static HashSet<string> LaunchedKeys(Profile? record, LaunchTestRecord? test) =>
+        (record?.Entries ?? new List<ProfileEntry>()).Where((_, i) => test?.Entries.Any(e => e.Index == i && e.Result == ReproductionFinalResults.Normal) == true)
+            .Select(KeyOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    internal static string DescribeSource(string source) => source switch
     {
         SourceRemembered => "記録した画面",
         SourceSystem => "Windows標準",
         SourceBasic => "基本の道具",
+        SourcePast => "前の記録",
         _ => "スタートメニュー"
     };
 
@@ -748,7 +808,7 @@ internal sealed class AppPermissionPanel : UserControl
         }
     }
 
-    private static string KeyOf(ProfileEntry entry)
+    internal static string KeyOf(ProfileEntry entry)
     {
         if (string.Equals(entry.LaunchKind, LaunchKinds.WindowsApp, StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(entry.AppUserModelId))

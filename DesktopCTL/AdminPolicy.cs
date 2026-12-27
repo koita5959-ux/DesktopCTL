@@ -67,6 +67,21 @@ internal sealed class AdminPolicy
     public List<Prohibition> RangeRows { get; set; } = new();
     /// <summary>入口だけ閉じる、別の Windows のドライブ。</summary>
     public List<string> RangeEntrances { get; set; } = new();
+    /// <summary>「仕事の範囲」を保存したときの、記録から入った場所とサイト。記録しなおしたときに、足した所・なくなった所を出す。</summary>
+    public List<string> RangeAutoPlaces { get; set; } = new();
+    /// <summary>「固定すると、こうなります」の文。場所は起動アカウントの画面でしか計算できないため、できたものを残す。</summary>
+    public string RangeSentence { get; set; } = string.Empty;
+    /// <summary>固定する前に、範囲だけを効かせて試している間 true（MainForm.RangeTest）。</summary>
+    public bool RangeTrial { get; set; }
+    /// <summary>今、範囲を効かせておくか。</summary>
+    [JsonIgnore]
+    public bool IsRangeActive => (StartupFixed || RangeTrial) && RangeSavedAt != null && !string.IsNullOrWhiteSpace(ManagedAccount);
+    /// <summary>フォルダーに書くものがあるか。</summary>
+    [JsonIgnore]
+    public bool HasPlaceRows => RangeRows.Any(r => r.Kind == Prohibition.KindPlace) || RangeEntrances.Count > 0;
+    /// <summary>「仕事の範囲」で、何か1つでも止めているか。</summary>
+    [JsonIgnore]
+    public bool HasRange => HasPlaceRows || !Range.CanSeeOtherSites || !Range.CanDownload || !Range.CanUseUsb || Range.DeniedApps.Count > 0;
     /// <summary>直近の保存での結果（画面に出す）。</summary>
     public List<string> RangeMessages { get; set; } = new();
     /// <summary>
@@ -291,6 +306,7 @@ internal sealed class AdminPolicy
             ExecutionLogger.Info("Release: 管理者の設定なし → 自動起動の登録だけ消す");
             StartupRegistration.ApplyCommon(false);
             ExecutionLogger.Info("Release: フォルダーの守り " + WorkRangeFixer.RemoveAll().Message);
+            ExecutionLogger.Info("Release: サイト・USB " + UserRangeFixer.RemoveAll().Message);
             WriteReleaseEvent(0, "管理者の設定がないため、自動起動の登録だけを消しました。");
             return 0;
         }
@@ -399,9 +415,15 @@ internal sealed class AdminPolicy
             InvestigationMode = false;
         // 固定中に調査用の許可だけを切り替えたときは、タスクバーに触れない。
         bool onlyInvestigation = StartupFixed && saved?.StartupFixed == true && saved.InvestigationMode != InvestigationMode;
+        // 試しは、範囲だけの保存（試しの始めと終わり）でしか続けない。固定・解除では必ず終わる。
+        if (!RangeOnly || StartupFixed)
+            RangeTrial = false;
         if (RangeOnly && saved != null && saved.StartupFixed == StartupFixed)
         {
-            Restriction = saved.Restriction;
+            // アプリの扱いが変わったときだけ、制限を書きなおす（タスクバーやサインインには触れない）。
+            Restriction = StartupFixed && AppContent(this) != AppContent(saved)
+                ? AppLockerRestriction.Reconcile(this, saved.Restriction)
+                : saved.Restriction;
             BootSignIn = saved.BootSignIn;
             TaskbarLayout = saved.TaskbarLayout;
             SharedFolder = saved.SharedFolder;
@@ -412,8 +434,8 @@ internal sealed class AdminPolicy
         }
         // フォルダーの守りは、共有フォルダーができたあとに揃える。
         RangeMessages = RangeLater && StartupFixed
-            ? new List<string> { "フォルダーの守りは、まだ効かせていません。" }
-            : WorkRangeFixer.Reconcile(this);
+            ? new List<string> { "仕事の範囲は、まだ効かせていません。" }
+            : WorkRangeFixer.Reconcile(this).Concat(UserRangeFixer.Reconcile(this)).ToList();
         RangeOnly = false;
         RangeLater = false;
         RestoreOriginals = false;
@@ -427,6 +449,9 @@ internal sealed class AdminPolicy
         SharedFolderFixer.WriteCopies(this, PolicyPath);
         SettingsCheck.Log("保存の直後", this);
     }
+
+    /// <summary>制限の書き込みに関わる、アプリの扱い。</summary>
+    private static string AppContent(AdminPolicy policy) => JsonSerializer.Serialize(new { policy.Apps, policy.Range.DeniedApps }, JsonOptions);
 
     /// <summary>範囲のほかの、Windows 側の設定を揃える。</summary>
     private void ReconcileWindows(AdminPolicy? saved, bool onlyInvestigation)

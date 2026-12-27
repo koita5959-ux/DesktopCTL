@@ -190,6 +190,6 @@ internal static class WindowsExceptions
         path.Equals(folder, StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
 
-    private static string ToRulePath(string windir, string fullPath) =>
+    internal static string ToRulePath(string windir, string fullPath) =>
         "%WINDIR%" + fullPath.Substring(windir.TrimEnd('\\').Length);
 }

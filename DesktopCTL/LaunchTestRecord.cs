@@ -16,6 +16,8 @@ internal sealed class LaunchTestRecord
     public DateTime RecordedAt { get; set; }
     public List<SeenProgram> Programs { get; set; } = new();
     public List<EntryResult> Entries { get; set; } = new();
+    /// <summary>「範囲を効かせて起動テスト」のとき、確かめた範囲を保存した日時（ふつうの起動テストでは null）。</summary>
+    public DateTime? RangeSavedAt { get; set; }
     /// <summary>記録にないアプリを、1つずつ自動で開いて確かめた結果（AppProbe）。</summary>
     public List<ProbeResult> Probes { get; set; } = new();
 
@@ -48,6 +50,8 @@ internal sealed class LaunchTestRecord
     }
 
     private static string FilePath => Path.Combine(AppPaths.DataDirectory, "launch_test.json");
+    // 範囲を効かせた結果は分ける（launch_test.json は関連チェックが使うため、上書きしない）。
+    private static string RangeFilePath => Path.Combine(AppPaths.DataDirectory, "launch_test_range.json");
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -58,19 +62,25 @@ internal sealed class LaunchTestRecord
 
     public void Save()
     {
-        string temp = FilePath + ".tmp";
+        string path = RangeSavedAt == null ? FilePath : RangeFilePath;
+        string temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(this, JsonOptions));
-        File.Move(temp, FilePath, overwrite: true);
+        File.Move(temp, path, overwrite: true);
     }
 
     /// <summary>今の記録で行ったテストの結果。無い・古い・読めないときは null。</summary>
-    public static LaunchTestRecord? LoadFor(Profile? record)
+    public static LaunchTestRecord? LoadFor(Profile? record) => LoadFor(record, FilePath);
+
+    /// <summary>今の記録で、範囲を効かせて行ったテストの結果。</summary>
+    public static LaunchTestRecord? LoadRangeFor(Profile? record) => LoadFor(record, RangeFilePath);
+
+    private static LaunchTestRecord? LoadFor(Profile? record, string path)
     {
-        if (record == null || !File.Exists(FilePath))
+        if (record == null || !File.Exists(path))
             return null;
         try
         {
-            var test = JsonSerializer.Deserialize<LaunchTestRecord>(File.ReadAllText(FilePath), JsonOptions);
+            var test = JsonSerializer.Deserialize<LaunchTestRecord>(File.ReadAllText(path), JsonOptions);
             return test?.RecordedAt == record.UpdatedAt ? test : null;
         }
         catch (Exception ex)

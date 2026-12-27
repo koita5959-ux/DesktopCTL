@@ -41,7 +41,13 @@ public partial class MainForm : Form
     private bool StopWhileRestoring()
     {
         if (!Program.IsRestoreRunning())
-            return false;
+        {
+            if (AdminPolicy.Load()?.RangeTrial != true)
+                return false;
+            // 前の試しが途中で終わっている。外すまで、記録・固定・保存は始めない。
+            BeginInvoke(async () => await OfferEndRangeTrialAsync());
+            return true;
+        }
         ExecutionLogger.Info("MainForm: 画面の再現を実行中のため始めない");
         MessageBox.Show(this, "画面の再現か「すべて閉じる」を実行中です。\n終わってから、もう一度行ってください。",
             Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -339,6 +345,7 @@ public partial class MainForm : Form
         }
 
         await WaitForDrivesAsync(profile);
+        await Task.Run(() => SkipForbidden(profile, policy));
         // 開発用：映らなくなったモニターを、窓を開く前に戻す（DisplayRecovery）。
         int recordedMonitors = profile.DisplayEnvironment?.Count ?? 0;
         var monitorState = await DisplayRecovery.CheckAsync("再現の前", recordedMonitors);
@@ -354,6 +361,22 @@ public partial class MainForm : Form
             await Task.Delay(5000);
             var bootedAt = DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
             await Task.Run(() => LogBlockedSince(bootedAt, "起動時の復元"));
+        }
+    }
+
+    /// <summary>
+    /// 固定中、仕事の範囲で「開けない」に決めた画面は開かない（開かない窓を待ち続けないため）。
+    /// 範囲を効かせた起動テストの間は、開けないことを確かめるため除かない。
+    /// </summary>
+    private static void SkipForbidden(Profile profile, AdminPolicy? policy)
+    {
+        if (policy is not { StartupFixed: true, RangeSavedAt: not null } ||
+            !string.Equals(policy.ManagedAccount, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
+            return;
+        foreach (var entry in profile.Entries.Where(e => e.IsActive && RecordConsistency.LevelOf(e, policy.RangeRows) == ProhibitionJudge.Level.Forbid))
+        {
+            entry.IsActive = false;
+            ExecutionLogger.Irregular("画面の再現 範囲のために開かない", "記録した画面がすべて開ける", $"{entry.ProcessName} {entry.FilePath}", "この画面だけ除いて再現する");
         }
     }
 
@@ -403,6 +426,7 @@ public partial class MainForm : Form
 
         ExecutionLogger.Info(
             $"RestoreOnDemand: 記録から{profile.Entries.Count}件を確認なしで再現 account={AccountRole.CurrentAccountName}");
+        await Task.Run(() => SkipForbidden(profile, AdminPolicy.Load()));
         if (await RestoreProfileAsync(profile, "元の画面に戻す") && _isAdminAccount)
             await RestoreElevatedAppsAsync(profile, "元の画面に戻す");
     }
@@ -490,8 +514,10 @@ public partial class MainForm : Form
                     var text = TaskbarLayoutFixer.Describe(AdminPolicy.Load());
                     if (text.Length > 0)
                         MessageBox.Show(this, text, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    if (DescribeRangeConflicts(AdminPolicy.Load(), LoadRecord()) is { } conflict)
-                        MessageBox.Show(this, conflict, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    if (DescribeRangeConflicts(AdminPolicy.Load(), LoadRecord()) is { } conflict &&
+                        MessageBox.Show(this, conflict + "\n\n「OK」を押すと、記録に合わせて、ぶつかっている決まりだけを外します。\n「キャンセル」を押すと、そのままにします（この画面は開きません）。",
+                            Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) == DialogResult.OK)
+                        await FitRangeToRecordAsync();
                 }
             }
         }

@@ -21,12 +21,21 @@ internal sealed class WorkRangePlan
     private readonly List<string> _apps;
 
     public IReadOnlyList<RecordedPlace> Recorded { get; }
+    /// <summary>記録した画面が見ているサイト。</summary>
+    public IReadOnlyList<RecordedSite> Sites { get; }
+    /// <summary>「使えない」にしたアプリの名前。</summary>
+    private readonly List<string> _denied;
 
-    public WorkRangePlan(PcLayout layout, WorkRange range, IReadOnlyList<RecordedPlace> recorded, IEnumerable<string> appFolders)
+    public sealed record RecordedSite(string Host, string Name);
+
+    public WorkRangePlan(PcLayout layout, WorkRange range, IReadOnlyList<RecordedPlace> recorded, IEnumerable<string> appFolders,
+        IReadOnlyList<RecordedSite>? sites = null, List<string>? denied = null)
     {
         _layout = layout;
         _range = range;
         Recorded = recorded;
+        Sites = sites ?? new List<RecordedSite>();
+        _denied = denied ?? new();
         // アプリの場所は、守りの中にあるときだけ関係する。
         _apps = appFolders.Where(a => layout.RefuseReason(a) == null &&
                 (layout.Elsewhere.Any(e => PcLayout.Same(e, a) || PcLayout.Contains(e, a)) ||
@@ -37,7 +46,10 @@ internal sealed class WorkRangePlan
     public static WorkRangePlan Create(AdminPolicy policy, Profile? record, WorkRange range, PcLayout? layout = null)
     {
         layout ??= PcLayout.Read();
-        return new WorkRangePlan(layout, range, RecordedPlaces(record, layout), AppFolders(policy, record));
+        return new WorkRangePlan(layout, range, RecordedPlaces(record, layout), AppFolders(policy, record),
+            (record?.Entries ?? new List<ProfileEntry>()).Where(e => RecordConsistency.Site(e) != null)
+                .Select(e => new RecordedSite(RecordConsistency.Site(e)!.IdnHost.ToLowerInvariant(), RecordConsistency.ScreenName(e))).ToList(),
+            range.DeniedApps.Select(d => AppCatalog.NameOf(d, policy.Apps)).Distinct().ToList());
     }
 
     /// <summary>保存の前に、書き込む行を今の記録・アプリの許可・PCの構成から作りなおす。</summary>
@@ -48,6 +60,7 @@ internal sealed class WorkRangePlan
         var plan = Create(policy, record, policy.Range);
         policy.RangeRows = plan.Rows();
         policy.RangeEntrances = plan.Entrances();
+        policy.RangeSentence = plan.Sentence();
         ExecutionLogger.Info($"WorkRange: 行を作りなおした 強さ={policy.Range.Strength} 行={policy.RangeRows.Count} 入口={policy.RangeEntrances.Count}");
         foreach (var row in policy.RangeRows)
             ExecutionLogger.Detail(() => $"WorkRange: 行 {row.Level} {row.Target} 例外=[{string.Join(" | ", row.Except)}]");
@@ -58,13 +71,11 @@ internal sealed class WorkRangePlan
         var result = new List<RecordedPlace>();
         foreach (var entry in record?.Entries ?? new List<ProfileEntry>())
         {
-            string path = AppPaths.ExpandUserPath(entry.FilePath).Replace('/', '\\');
             // 「PC」などの Windows の場所（::{…}）と、サイトは行にしない。
-            if (path.StartsWith("::", StringComparison.Ordinal) || !Path.IsPathFullyQualified(path))
+            if (RecordConsistency.LocalPath(entry) is not { } path)
                 continue;
             bool network = layout.RefuseReason(path) == PcLayout.ReasonNetwork;
-            bool isFolder = entry.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase) || path.Length <= 3 ||
-                            (!network && Directory.Exists(path));
+            bool isFolder = RecordConsistency.IsFolder(entry, path);
             string folder = isFolder ? path : Path.GetDirectoryName(path) ?? path;
             if (!network)
                 folder = FolderAcl.FinalPath(folder) ?? folder;
@@ -122,9 +133,21 @@ internal sealed class WorkRangePlan
     public List<AdminPolicy.Prohibition> Rows(Strength? strength = null)
     {
         var s = strength ?? _range.Strength;
-        return RangeBuilder.Places(s, Chosen(s), Recorded.Where(r => r.Reason == null).Select(r => r.Folder),
+        var rows = RangeBuilder.Places(s, Chosen(s), Recorded.Where(r => r.Reason == null).Select(r => r.Folder),
             _layout.Elsewhere, _layout.Desktop, _layout.Documents);
+        if (!_range.CanSeeOtherSites)
+            rows.Add(new AdminPolicy.Prohibition { Kind = AdminPolicy.Prohibition.KindOtherSites, Level = Level.Forbid, Except = AllowedSites() });
+        return rows;
     }
+
+    /// <summary>見てよいサイト（記録した画面のサイトと、足したサイト）。</summary>
+    public List<string> AllowedSites() =>
+        Sites.Select(s => s.Host).Concat(_range.AddedSites).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>記録から自動で入ったもの（場所とサイト）。記録しなおしたときに、前と比べる。</summary>
+    public List<string> AutoPlaces() =>
+        Recorded.Where(r => r.Reason == null).Select(r => r.Folder).Concat(Sites.Select(s => s.Host))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     /// <summary>入口だけ閉じる、別の Windows のドライブ。</summary>
     public List<string> Entrances(Strength? strength = null) =>
@@ -241,11 +264,16 @@ internal sealed class WorkRangePlan
             Strength.Strong => "ほかのドライブと、C の直下に作ったフォルダーは開けません。デスクトップ・ドキュメント・ピクチャは見るだけになります。",
             _ => "ほかの場所は、今までどおりです。"
         });
+        if (!_range.CanSeeOtherSites)
+            lines.Add(AllowedSites().Count is > 0 and var n ? $"見られるサイトは、決めた {n} か所だけです。" : "サイトは見られません。");
+        if (!_range.CanDownload) lines.Add("ファイルのダウンロードはできません。");
+        if (!_range.CanUseUsb) lines.Add("USBメモリーなどは使えません（PCを再起動してから効きます）。");
+        if (_denied.Count > 0) lines.Add("使えないアプリ：" + string.Join("、", _denied));
         var rows = Rows();
         var seeOnly = Recorded.Where(r => r.Reason == null && ProhibitionJudge.ForPlace(r.Folder, rows) == Level.ReadOnly).Select(r => r.Name).Distinct().ToList();
         if (seeOnly.Count > 0)
             lines.Add("記録した画面のうち、見るだけで開くもの：" + string.Join("、", seeOnly));
-        if (rows.Count > 0)
+        if (rows.Any(r => r.Kind == AdminPolicy.Prohibition.KindPlace))
             lines.Add("※「見るだけ」は、書き換え・追加・削除を止めるものです。中身をほかの場所へ写すことは止められません。");
         return string.Join("\n", lines);
     }

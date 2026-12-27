@@ -72,6 +72,7 @@ internal static class AppLockerRestriction
             string action = notApplyReason == null ? "apply" : "remove";
             string? userSid = null;
             var rows = new List<object>();
+            var denyRows = new List<object>();
             var windowsExceptions = new List<string>();
             var otherAccounts = new List<object>();
             if (action == "apply")
@@ -83,6 +84,7 @@ internal static class AppLockerRestriction
                 rows.AddRange(policy.Apps.Where(a => a.Allowed).SelectMany(a => ComponentRows(a, policy)));
                 if (policy.InvestigationMode && GitRow() is { } git)
                     rows.Add(git);
+                denyRows.AddRange(policy.Range.DeniedApps.Where(AppCatalog.CanDeny).Select(k => DenyRow(k, policy.Apps)));
                 ExecutionLogger.Info($"AppLocker: 調査用の許可={(policy.InvestigationMode ? "オン" : "オフ")}");
                 windowsExceptions = WindowsExceptions.Build(userSid, policy.InvestigationMode);
                 foreach (var name in AccountRole.ListOtherStandardAccounts(account!))
@@ -112,6 +114,7 @@ internal static class AppLockerRestriction
                     ? new List<string>()
                     : previous.AdminRuleIds.Concat(previous.Rules.Select(r => r.RuleId)).ToList(),
                 rows,
+                denyRows,
                 appIdServiceOriginalStart = previous?.AppIdServiceOriginalStart,
                 restoreService = policy.RestoreOriginals,
                 // 解除は、Windows が実際に反映するまで待つ。固定はエクスプローラーを止めた画面で待たせるため短くする。
@@ -291,6 +294,21 @@ internal static class AppLockerRestriction
         };
     }
 
+    /// <summary>「仕事の範囲」で「使えない」にした、許可がなくても動くアプリを止める行。相手は起動アカウントだけ。</summary>
+    private static object DenyRow(string key, List<AdminPolicy.AllowedApp> apps)
+    {
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string system = Path.Combine(windows, "System32"), other = Path.Combine(windows, "SysWOW64");
+        var paths = new List<string> { key };
+        if (AppCatalog.IsUnder(key, system)) paths.Add(other + key[system.Length..]);
+        else if (AppCatalog.IsUnder(key, other)) paths.Add(system + key[other.Length..]);
+        return new
+        {
+            key, name = "範囲 " + AppCatalog.NameOf(key, apps), path = key,
+            rulePaths = paths.Select(p => WindowsExceptions.ToRulePath(windows, p)).ToList()
+        };
+    }
+
     /// <summary>
     /// アプリの構成を通す行（2026-12-22利用者合意。案）。入口のフォルダーの中のものはそちらで通るため作らない。
     /// 制限を外せる道具・ユーザーの場所・Windows の中で止めている場所は、構成にあっても通さない。
@@ -363,6 +381,7 @@ internal static class AppLockerRestriction
                 otherAccounts = new List<object>(),
                 previousIds = new List<string>(),
                 rows = new List<object>(),
+                denyRows = new List<object>(),
                 appIdServiceOriginalStart = (string?)null,
                 resetService = true,
                 workDir = WorkDirectory

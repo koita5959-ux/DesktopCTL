@@ -57,6 +57,33 @@ internal static class AppCatalog
         "Microsoft.SecHealthUI_8wekyb3d8bbwe", "MicrosoftCorporationII.QuickAssist_8wekyb3d8bbwe"
     };
 
+    /// <summary>リモート デスクトップ接続（許可がなくても動く。入っていない Windows もある）。</summary>
+    public static readonly string RemoteDesktop = Path.Combine(Environment.SystemDirectory, "mstsc.exe");
+
+    /// <summary>Windows の画面や文字入力を動かしているため、「使えない」にできるものとして出さないもの。</summary>
+    private static readonly HashSet<string> NeverDeny = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer.exe", "ctfmon.exe", "TextInputHost.exe", "TabTip.exe", "osk.exe", "rundll32.exe", "dllhost.exe", "conhost.exe",
+        "svchost.exe", "sihost.exe", "taskhostw.exe", "RuntimeBroker.exe", "userinit.exe", "winlogon.exe", "LogonUI.exe", "consent.exe",
+        "dwm.exe", "fontdrvhost.exe", "schtasks.exe", "msiexec.exe", "smartscreen.exe", "splwow64.exe"
+    };
+
+    /// <summary>
+    /// 許可がなくても動く Windows の中のプログラムのうち、「仕事の範囲」で「使えない」にできるもの。
+    /// ストアアプリの形の Windows の部品は出さない（止める単位がパッケージごとで、スタートメニューや文字入力まで止まるため）。
+    /// </summary>
+    public static bool CanDeny(string key)
+    {
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        return IsUnder(key, windows) && !IsUnder(key, Path.Combine(windows, "Installer")) &&
+               !IsRestrictedTool(key) && !NeverDeny.Contains(Path.GetFileName(key));
+    }
+
+    /// <summary>「使えない」にしたものか。同じ名前なら、Windows の中の別の置き場所（SysWOW64 など）のものも止まる。</summary>
+    public static bool IsDenied(string path, IReadOnlyCollection<string>? denied) =>
+        denied is { Count: > 0 } && CanDeny(path) &&
+        denied.Any(d => CanDeny(d) && Path.GetFileName(d).Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
+
     /// <summary>ストアアプリの識別名（パッケージファミリー名!アプリID）なら、パッケージファミリー名を返す。</summary>
     public static string? FamilyOf(string? key)
     {
@@ -119,6 +146,11 @@ internal static class AppCatalog
         FamilyOf(key) is { } family
             ? RestrictedFamilies.Contains(family)
             : RestrictedExecutables.Contains(Path.GetFileName(key));
+
+    /// <summary>画面に出す名前。</summary>
+    public static string NameOf(string key, IEnumerable<AdminPolicy.AllowedApp> apps) =>
+        Path.GetFileName(key).Equals("mstsc.exe", StringComparison.OrdinalIgnoreCase) ? "リモート デスクトップ接続"
+        : apps.FirstOrDefault(a => a.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.Name ?? Path.GetFileNameWithoutExtension(key);
 
     public static string CategoryOf(string? key)
     {
@@ -220,6 +252,8 @@ internal static class AppCatalog
     /// <summary>一覧の1つが、固定中に使えるかと、その理由。</summary>
     public static (bool Usable, string Note) Judge(AdminPolicy policy, AdminPolicy.AllowedApp app)
     {
+        if (IsDenied(app.Key, policy.Range.DeniedApps))
+            return (false, "「仕事の範囲」で「使えない」にした");
         if (app.Allowed)
         {
             string? reason = policy.Restriction?.Skipped

@@ -9,12 +9,17 @@ namespace DesktopCTL;
 /// </summary>
 internal static class PermissionJudge
 {
-    public static bool Passes(string path, IReadOnlyCollection<AdminPolicy.AllowedApp> apps, AdminPolicy? policy)
+    public static bool Passes(string path, IReadOnlyCollection<AdminPolicy.AllowedApp> apps, AdminPolicy? policy,
+        IReadOnlyCollection<string>? denied = null)
     {
         // 1. DesktopCTL 本体
         string self = Environment.ProcessPath ?? Application.ExecutablePath;
         if (AppComposition.SamePath(path, self))
             return true;
+
+        // 1b. 「仕事の範囲」で使えないにしたもの。Windows は拒否を先に見る。
+        if (AppCatalog.IsDenied(path, denied ?? policy?.Range.DeniedApps))
+            return false;
 
         // 2. Windows の中（止めている場所を除く）
         if (AppCatalog.IsUnder(path, Environment.GetFolderPath(Environment.SpecialFolder.Windows)))

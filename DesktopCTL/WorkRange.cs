@@ -10,6 +10,14 @@ internal sealed class WorkRange
     public RangeBuilder.Strength Strength { get; set; }
     /// <summary>人が扱いを変えた場所と、足した場所（自動のものは入れない）。</summary>
     public List<RangePlace> Places { get; set; } = new();
+    /// <summary>見てよいサイトのうち、人が足したもの（ホスト名。記録した画面のサイトは入れない）。</summary>
+    public List<string> AddedSites { get; set; } = new();
+    /// <summary>記録した画面にないサイトを見る。</summary>
+    public bool CanSeeOtherSites { get; set; } = true;
+    public bool CanDownload { get; set; } = true;
+    public bool CanUseUsb { get; set; } = true;
+    /// <summary>許可がなくても動く Windows の中のアプリのうち、使えなくするもの（AllowedApp.Key と同じ形）。</summary>
+    public List<string> DeniedApps { get; set; } = new();
     /// <summary>入口だけ閉じるのをやめた、別の Windows のドライブ。</summary>
     public List<string> OpenWindowsDrives { get; set; } = new();
     /// <summary>保存したときにあった内蔵ドライブ。増えたら知らせる。</summary>

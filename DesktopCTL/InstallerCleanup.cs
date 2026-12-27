@@ -339,6 +339,13 @@ internal static class InstallerCleanup
             return ok ? message : throw new InvalidOperationException(message);
         });
 
+        // 2-2b. サイト・ダウンロード・USBメモリーの制限（仕事の範囲。印をたどって、今も書いた値のままのものだけ）
+        allOk &= Step(lines, "サイト・ダウンロード・USBメモリーの制限", () =>
+        {
+            var (ok, message) = UserRangeFixer.RemoveAll();
+            return ok ? message : throw new InvalidOperationException(message);
+        });
+
         // 2-3. システムログ記録の、管理者の権限で動く記録役（C:\Program Files に置いたもの）
         allOk &= Step(lines, "管理者の権限の記録役", AdminRecorder.Remove);
 

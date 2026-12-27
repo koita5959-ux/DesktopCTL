@@ -27,6 +27,11 @@ public partial class MainForm
         };
         if (record != null && policy?.AppsSavedAt is { } savedAt && record.UpdatedAt > savedAt)
             summary.Add("※アプリの許可を保存したあとに画面を記録しなおしています。アプリの許可を確かめて保存しなおしてください。");
+        summary.Add("仕事の範囲：" + (policy?.RangeSavedAt == null ? "決めていません（今までどおり）"
+            : !policy.HasRange ? "止めているものはありません"
+            : $"{policy.RangeSavedAt:yyyy/MM/dd HH:mm:ss} に保存" + (policy.IsRangeActive ? "" : "（固定したときに効きます）") + "\n" + policy.RangeSentence));
+        if (policy?.RangeTrial == true)
+            summary.Add("※試しの範囲が残っています。DesktopCTL を開きなおすと外せます。");
         foreach (var warning in policy?.Restriction?.Warnings ?? new List<string>())
             summary.Add("※" + warning);
         AddRow(page, Note(string.Join("\n", summary), gray: false));

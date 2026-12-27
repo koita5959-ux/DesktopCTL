@@ -182,7 +182,9 @@ internal static class SettingsCheck
             {
                 var (marks, written) = WorkRangeFixer.Count();
                 return marks == 0 ? "ない" : marks == written ? "そろっている" : $"{marks}か所のうち{written}か所";
-            }, Expected: isFixed && policy.RangeSavedAt != null && policy.RangeRows.Count + policy.RangeEntrances.Count > 0 ? "そろっている" : "ない");
+            }, Expected: policy.IsRangeActive && policy.HasPlaceRows ? "そろっている" : "ない");
+        yield return new Item("サイト・ダウンロード・USBの制限", () => UserRangeFixer.State(sid.Value),
+            Expected: policy.IsRangeActive && UserRangeFixer.Wanted(policy).Count > 0 ? "そろっている" : "ない");
 
         // ----- Windows の制限（AppLocker） -----
         var restriction = policy.Restriction;

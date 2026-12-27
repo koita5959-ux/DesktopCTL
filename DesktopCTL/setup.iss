@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.24.18"
+#define MyAppVersion "1.24.19"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -59,6 +59,9 @@ Source: "ご利用にあたって.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "restore.ico"; DestDir: "{app}"; DestName: "RestoreScreen.ico"; Flags: ignoreversion
 Source: "closeall.ico"; DestDir: "{app}"; DestName: "CloseAllScreen.ico"; Flags: ignoreversion
 Source: ".desktopctl-installation"; DestDir: "{app}"; Flags: ignoreversion
+; システムログ記録の、管理者の権限で動く記録役。C:\MyApps は利用者が書きかえられるため、管理者だけが書ける場所に置く
+; （中身は DesktopCTL.exe と同じ。同じファイルは1つ分しか入らないので、インストーラーは大きくならない）。
+Source: "publish\{#MyAppExeName}"; DestDir: "{commonpf}\DesktopCTL"; DestName: "DesktopCTLRecorder.exe"; Flags: ignoreversion
 
 [Dirs]
 ; 保存データ・ログはアプリホルダー内のdataへ書き込む（StartFormと同じ）。
@@ -71,6 +74,7 @@ Root: HKCU; Subkey: "Software\MediaHouse\DesktopCTL"; ValueType: string; ValueNa
 [UninstallDelete]
 ; アプリホルダーを丸ごと削除する。
 Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{commonpf}\DesktopCTL"
 
 [Icons]
 Name: "{commonprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -392,11 +396,13 @@ end;
 procedure KillAppBeforeWizard;
 begin
   KillProcessByName('{#MyAppExeName}');
+  KillProcessByName('DesktopCTLRecorder.exe');
 end;
 
 procedure KillAppFromUninstaller;
 begin
   KillProcessByName('{#MyAppExeName}');
+  KillProcessByName('DesktopCTLRecorder.exe');
 end;
 
 procedure DeleteDetectedDirectories;
@@ -1752,9 +1758,19 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
 begin
+  { 片付けの間にタスクが動かしなおしていると、置きかえられないため、直前にもう一度止める。 }
+  if CurStep = ssInstall then
+    KillProcessByName('DesktopCTLRecorder.exe');
   if CurStep = ssPostInstall then
   begin
+    { システムログ記録の、管理者の権限で動く記録役を登録する。失敗しても、ふだんの機能には影響しない。 }
+    if not Exec(ExpandConstant('{commonpf}\DesktopCTL\DesktopCTLRecorder.exe'),
+      '--install-recorder "' + ExpandConstant('{app}') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Code := -1;
+    InstallLog('記録役の登録 code=' + IntToStr(Code));
     InstallLog('インストール完了 action=' + SelectedAction + ' app=' + ExpandConstant('{app}') +
       ' dataExists=' + BoolText(DirExists(ExpandConstant('{app}\data'))) +
       ' snapshot=' + BoolText(FileExists(ExpandConstant('{app}\data\snapshot.json'))));

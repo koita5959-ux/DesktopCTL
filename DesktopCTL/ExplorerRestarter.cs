@@ -249,6 +249,7 @@ internal static class ExplorerRestarter
         {
             ReadPart("窓", () => DescribeWindows(pid));
             ReadPart("外から入った部品", () => DescribeOutsideModules(pid));
+            ReadPart("待っている相手", () => WaitChain.Describe(pid));
         });
         if (!read.Wait(2000))
             ExecutionLogger.Irregular($"Explorer 残った様子を読みきれない pid={pid}", "2秒以内", "終わらない", "読むのを待たずに先へ進む");

@@ -11,7 +11,7 @@ public partial class MainForm
         var btnStop = PageButton("終了", 110);
         var btnDelete = PageButton("削除", 110);
         AddRow(page, ButtonRow(btnStart, btnStop, btnDelete));
-        AddRow(page, Note("※窓の開閉と題名、動いたプログラム、エクスプローラーとモニターの状態、Windowsの記録を残します。入力した文字と画面の画像は残しません（題名には、メールの件名やファイル名が入ることがあります）。" +
+        AddRow(page, Note("※窓の開閉と題名、動いたプログラムとその指示（パスワードは伏せます）、エクスプローラーとモニターの状態、Windowsの記録を残します。入力した文字と画面の画像は残しません（題名には、メールの件名やファイル名が入ることがあります）。" +
                           "開始すると、この画面を閉じても、PCを再起動しても続きます。固定を解除しても続くので、要らなくなったら「終了」を押してください。"));
 
         void Update()
@@ -23,7 +23,8 @@ public partial class MainForm
             status.Text = state == null
                 ? "今：記録していません" + (files.Count > 0 ? $"（残っている記録 {size}）" : string.Empty)
                 : SystemLog.IsRunning()
-                    ? $"今：記録中（{state.StartedAt:MM/dd HH:mm} から、{state.Account}。記録 {size}）"
+                    ? $"今：記録中（{state.StartedAt:MM/dd HH:mm} から、{state.Account}。記録 {size}）" +
+                      (AdminRecorder.IsRunning() ? string.Empty : "\n管理者の権限の記録役が動いていません。一瞬で終わるプログラムなどは残りません。")
                     : $"今：記録が止まっています（{state.Account} のサインインで続きます。大きさの上限で止まったときは「終了」を押してください。記録 {size}）";
             status.ForeColor = state == null ? SystemColors.ControlText : Color.FromArgb(0xC0, 0x40, 0x00);
             btnStart.Enabled = state == null;

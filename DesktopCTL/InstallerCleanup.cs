@@ -339,6 +339,9 @@ internal static class InstallerCleanup
             return ok ? message : throw new InvalidOperationException(message);
         });
 
+        // 2-3. システムログ記録の、管理者の権限で動く記録役（C:\Program Files に置いたもの）
+        allOk &= Step(lines, "管理者の権限の記録役", AdminRecorder.Remove);
+
         // 3. 全アカウント共通の自動起動（DesktopCTL のショートカットだけ）
         bool startupWasOurs = false;
         allOk &= Step(lines, "PC起動時の自動起動", () =>
@@ -656,7 +659,7 @@ internal static class InstallerCleanup
             .Where(d => d.Length > 0)
             .ToList();
 
-    private static void AttachLog(List<string> dirs)
+    internal static void AttachLog(List<string> dirs)
     {
         // ログは対象のインストール先へ続けて書く。なければ一時フォルダーへ。
         foreach (var dir in dirs)

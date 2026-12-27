@@ -338,6 +338,7 @@ public partial class MainForm : Form
             return;
         }
 
+        await WaitForDrivesAsync(profile);
         // 開発用：映らなくなったモニターを、窓を開く前に戻す（DisplayRecovery）。
         int recordedMonitors = profile.DisplayEnvironment?.Count ?? 0;
         var monitorState = await DisplayRecovery.CheckAsync("再現の前", recordedMonitors);
@@ -354,6 +355,33 @@ public partial class MainForm : Form
             var bootedAt = DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
             await Task.Run(() => LogBlockedSince(bootedAt, "起動時の復元"));
         }
+    }
+
+    /// <summary>
+    /// 記録したファイルとアプリのあるドライブ（ネットワークの場所も）が使えるようになるまで待つ（2026-12-27利用者合意）。
+    /// サインインの直後は、ネットワークのドライブがまだつながっていないことがあるため。つながらなくても、15秒で先へ進む。
+    /// </summary>
+    private static async Task WaitForDrivesAsync(Profile profile)
+    {
+        var waiting = profile.Entries.Where(e => e.IsActive)
+            .SelectMany(e => new[] { e.FilePath, e.ProcessPath })
+            .Select(p => p != null && Path.IsPathFullyQualified(p) ? Path.GetPathRoot(p) : null)
+            .Where(r => !string.IsNullOrEmpty(r)).Select(r => r!.ToUpperInvariant()).Distinct().ToList();
+        string all = string.Join(" ", waiting);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        // つながらない相手への問い合わせは長く戻らないことがあるため、1か所ずつ別に調べ、待つ時間は全体で区切る。
+        var checks = waiting.ToDictionary(r => r, r => Task.Run(async () =>
+        {
+            while (sw.ElapsedMilliseconds < 15000 && !Directory.Exists(r))
+                await Task.Delay(500);
+        }));
+        await Task.WhenAny(Task.WhenAll(checks.Values), Task.Delay(15000));
+        long ms = sw.ElapsedMilliseconds;
+        waiting.RemoveAll(r => checks[r].IsCompleted && ms < 15000);
+        if (waiting.Count > 0)
+            ExecutionLogger.Irregular("ドライブ 使えるようにならない", "15秒以内に使える", string.Join(" ", waiting), "待つのをやめて再現へ進む（そこにあるファイルは開けないことがある）");
+        else
+            ExecutionLogger.Info($"RestoreOnStartup: 使うドライブを確かめた [{all}] ms={ms}");
     }
 
     /// <summary>

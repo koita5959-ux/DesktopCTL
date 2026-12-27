@@ -64,6 +64,16 @@ static class Program
     {
         var args = Environment.GetCommandLineArgs();
 
+        // C:\Program Files に置いた、管理者の権限の記録役（AdminRecorder 参照）。ここからは記録と登録だけを行い、画面は開かない。
+        if (AdminRecorder.IsInstalledCopy)
+        {
+            if (args.Length >= 3 && args[1] == AdminRecorder.Argument)
+                Environment.ExitCode = AdminRecorder.Run(args);
+            else if (args.Length >= 3 && args[1] == AdminRecorder.InstallArgument)
+                Environment.ExitCode = AdminRecorder.RunInstall(args);
+            return;
+        }
+
         // ブラウザー等の読み取り役として自分自身を子プロセスで起動したときの入口
         // （StartFormと同じ仕組み）。親と同じログへ書き込み、通常の起動処理・多重起動
         // 判定は行わない。多重起動判定より前に置かないと、常駐中の親に弾かれる。

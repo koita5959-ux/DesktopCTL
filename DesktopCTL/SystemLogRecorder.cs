@@ -44,10 +44,7 @@ internal sealed class SystemLogRecorder
     private DateTime _policyTime;
     private AdminPolicy? _policy;
     private Dictionary<string, string>? _settings;
-    private readonly Dictionary<string, string> _accounts = new();
     private (ulong Idle, ulong Total) _cpu;
-    private Dictionary<string, long> _cursors = new();
-    private readonly Dictionary<string, int> _failedLogs = new();
 
     private sealed class WindowState
     {
@@ -102,7 +99,6 @@ internal sealed class SystemLogRecorder
                       $"記録の開始={_state.StartedAt:yyyy-MM-dd HH:mm:ss} os={Environment.OSVersion.Version} " +
                       $"PCの起動={DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64):yyyy-MM-dd HH:mm:ss} ===");
         WriteSignInGap();
-        LoadCursors();
 
         using var context = new ApplicationContext();
         using var watcher = new SessionWatcher(this);
@@ -118,8 +114,11 @@ internal sealed class SystemLogRecorder
             finally { context.ExitThread(); }
         }) { IsBackground = true };
         poll.Start();
+        var copier = new EventLogCopier(EventLogs, SystemLog.CursorPath, Write);
+        // 管理者の権限の記録役（AdminRecorder）が残した続きも、同じ間隔で写す。
+        copier.AfterRound = AdminRecorder.CopyLogs;
         // Windows の記録は読むのに時間がかかることがあるため、窓やエクスプローラーの監視と分ける。
-        var events = new Thread(EventLoop) { IsBackground = true };
+        var events = new Thread(() => copier.Loop(_stop)) { IsBackground = true };
         events.Start();
         Application.Run(context);
 
@@ -496,150 +495,6 @@ internal sealed class SystemLogRecorder
         ("Microsoft-Windows-AppXDeploymentServer/Operational", Problems)
     };
 
-    private void EventLoop()
-    {
-        do
-        {
-            foreach (var (log, filter) in EventLogs)
-            {
-                int failed = _failedLogs.GetValueOrDefault(log);
-                if (failed >= 10) continue;
-                try
-                {
-                    CopyEvents(log, filter);
-                    _failedLogs.Remove(log);
-                }
-                catch (Exception ex)
-                {
-                    // 一時的な失敗かもしれないので、続けて10回失敗するまでは読みなおす。
-                    _failedLogs[log] = failed + 1;
-                    if (failed is 0 or 9)
-                        Irregular("Windows", $"Windows の記録を読めなかった log={log}", "読める", ex.Message,
-                            failed == 9 ? "10回続いたため、以後は読まない" : "次の回にまた読む");
-                }
-            }
-            SaveCursors();
-        } while (!_stop.WaitOne(3000));
-    }
-
-    private void CopyEvents(string log, string filter)
-    {
-        long newest = EdgeRecordId(log, newest: true);
-        if (!_cursors.TryGetValue(log, out long last))
-        {
-            // 新しい記録は、始めたときから。
-            _cursors[log] = newest;
-            return;
-        }
-        if (newest == last) return;
-        if (newest < last)
-        {
-            Write("Windows", $"もとの記録が消されて、番号が最初に戻った log={log}", warn: true);
-            last = 0;
-        }
-        else if (EdgeRecordId(log, newest: false) > last + 1)
-        {
-            Irregular("Windows", $"写す前に、もとの記録の古い分が消えていた log={log}", "すべて写せる", "一部が抜けた", "残っている分から写す");
-        }
-
-        string select = $"EventRecordID>{last}" + (filter.Length > 0 ? $" and ({filter})" : string.Empty);
-        using var reader = new EventLogReader(new EventLogQuery(log, PathType.LogName, $"*[System[{select}]]"));
-        while (reader.ReadEvent() is { } record)
-        {
-            using (record)
-            {
-                if (record.RecordId is { } id && id > last)
-                    last = id;
-                WriteEvent(log, record);
-                _cursors[log] = last;
-            }
-        }
-        _cursors[log] = Math.Max(last, newest);
-    }
-
-    private static long EdgeRecordId(string log, bool newest)
-    {
-        using var reader = new EventLogReader(new EventLogQuery(log, PathType.LogName) { ReverseDirection = newest });
-        using var record = reader.ReadEvent();
-        return record?.RecordId ?? 0;
-    }
-
-    private void WriteEvent(string log, EventRecord record)
-    {
-        // 突き合わせのため、写した時刻ではなく、起きた時刻で書く。
-        var at = record.TimeCreated ?? DateTime.Now;
-        if (log.StartsWith("Microsoft-Windows-AppLocker/", StringComparison.Ordinal))
-        {
-            var data = XDocument.Parse(record.ToXml()).Descendants().ToLookup(e => e.Name.LocalName, e => e.Value);
-            string? target = data["Package"].FirstOrDefault() ?? data["FullFilePath"].FirstOrDefault(s => s.Length > 0) ?? data["FilePath"].FirstOrDefault();
-            bool stopped = record.Id is 8004 or 8007 or 8022 or 8025;
-            // 記録だけのモードで、止まるはずだったもの（実際には動いている）。
-            bool wouldStop = record.Id is 8003 or 8006 or 8021 or 8024;
-            if (target != null)
-            {
-                // どの行で通したか・止めたか。許可と禁止を見直すときの元になる。
-                string? rule = data["RuleName"].FirstOrDefault();
-                Write("制限", $"{(stopped ? "止めた" : wouldStop ? "止まるはず（記録だけのモード）" : "通した")} {target} id={record.Id} " +
-                              $"pid={data["TargetProcessId"].FirstOrDefault() ?? "-"} だれ={AccountOf(data["TargetUser"].FirstOrDefault())} " +
-                              $"ルール={(string.IsNullOrWhiteSpace(rule) || rule == "-" ? "なし（どの許可にも当たらない）" : rule)}", stopped || wouldStop, at);
-                return;
-            }
-        }
-        string? text = null;
-        try { text = record.FormatDescription(); }
-        catch { }
-        if (string.IsNullOrWhiteSpace(text))
-            text = "値=[" + string.Join(", ", record.Properties.Select(p => p.Value?.ToString())) + "]";
-        string name = log.StartsWith("Microsoft-Windows-", StringComparison.Ordinal) ? log["Microsoft-Windows-".Length..] : $"{log}/{record.ProviderName}";
-        Write("Windows", $"{name} id={record.Id} {OneLine(text, 500)}", record.Level is 1 or 2 or 3, at);
-    }
-
-    /// <summary>識別子（SID）をアカウントの名前にする。分からなければ識別子のまま。</summary>
-    private string AccountOf(string? sid)
-    {
-        if (string.IsNullOrEmpty(sid)) return "-";
-        if (_accounts.TryGetValue(sid, out var known)) return known;
-        string name = sid;
-        try { name = Path.GetFileName(new SecurityIdentifier(sid).Translate(typeof(NTAccount)).Value); }
-        catch (Exception ex) when (ex is IdentityNotMappedException or ArgumentException or SystemException) { }
-        return _accounts[sid] = name;
-    }
-
-    private void LoadCursors()
-    {
-        try
-        {
-            if (File.Exists(SystemLog.CursorPath))
-                _cursors = JsonSerializer.Deserialize<Dictionary<string, long>>(File.ReadAllText(SystemLog.CursorPath)) ?? new();
-        }
-        catch (Exception ex)
-        {
-            Write("Windows", $"前に読み終わった位置が分からないため、今から写す {ex.Message}", warn: true);
-        }
-    }
-
-    private void SaveCursors()
-    {
-        try
-        {
-            string temp = SystemLog.CursorPath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(_cursors));
-            File.Move(temp, SystemLog.CursorPath, overwrite: true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // 3秒ごとに試すため、続いている間は1回だけ書く。
-            if (!_cursorSaveFailed)
-                Irregular("Windows", "どこまで写したかを保存できない", "保存できる", ex.Message, "次の回にまた試す（この間に記録役が止まると、写しが重なることがある）");
-            _cursorSaveFailed = true;
-            return;
-        }
-        if (_cursorSaveFailed)
-            Write("Windows", "どこまで写したかを、また保存できた");
-        _cursorSaveFailed = false;
-    }
-
-    private bool _cursorSaveFailed;
 
     // ===== 書く =====
 
@@ -684,7 +539,7 @@ internal sealed class SystemLogRecorder
         }
     }
 
-    private static string OneLine(string text, int max)
+    internal static string OneLine(string text, int max)
     {
         text = text.Replace("\r", string.Empty).Replace('\n', ' ').Trim();
         return text.Length <= max ? text : text[..max] + "…";

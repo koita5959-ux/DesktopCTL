@@ -87,6 +87,7 @@ internal static class SystemLog
             key.SetValue(RunValueName, $"\"{ExePath}\" {Argument}", RegistryValueKind.String);
         ExecutionLogger.Info($"SystemLog: 開始 account={state.Account} file={state.FileName}");
         Launch();
+        AdminRecorder.Launch();
     }
 
     /// <summary>終わらせる。記録役が最後の内容を書き終えるまで少し待つ（最長10秒）。</summary>
@@ -96,9 +97,11 @@ internal static class SystemLog
             return;
         File.Delete(StatePath);
         RemoveAutoStart();
-        for (int i = 0; i < 50 && IsRunning(); i++)
+        for (int i = 0; i < 50 && (IsRunning() || AdminRecorder.IsRunning()); i++)
             await Task.Delay(200);
-        ExecutionLogger.Info($"SystemLog: 終了 reason={reason} stillRunning={IsRunning()}");
+        // 管理者の権限の記録の、最後の分まで写す。
+        AdminRecorder.CopyLogs();
+        ExecutionLogger.Info($"SystemLog: 終了 reason={reason} stillRunning={IsRunning()} 管理者の権限の記録役={AdminRecorder.IsRunning()}");
     }
 
     /// <summary>記録中なのに記録役が動いていなければ起動する（更新のあとや、PC起動時の再現が先に始まったとき）。</summary>
@@ -107,6 +110,8 @@ internal static class SystemLog
         try
         {
             var state = Current();
+            if (state != null)
+                AdminRecorder.Launch();
             if (state != null && !IsRunning() &&
                 string.Equals(state.Account, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
                 Launch();

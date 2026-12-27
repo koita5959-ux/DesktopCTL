@@ -176,6 +176,14 @@ internal static class SettingsCheck
         yield return new Item("タスクバーのピン留め", () => ReadPins(sid.Value),
             Note: $"次のサインインで作り直すため、固定の直後は違っていてよい。指定した数={policy.TaskbarLayout?.Pins.Count ?? 0}");
 
+        // ----- 仕事の範囲 -----（1秒おきの見張りでは見ない。休んでいるドライブを起こし続けるため）
+        if (!watching)
+            yield return new Item("フォルダーの守り", () =>
+            {
+                var (marks, written) = WorkRangeFixer.Count();
+                return marks == 0 ? "ない" : marks == written ? "そろっている" : $"{marks}か所のうち{written}か所";
+            }, Expected: isFixed && policy.RangeSavedAt != null && policy.RangeRows.Count + policy.RangeEntrances.Count > 0 ? "そろっている" : "ない");
+
         // ----- Windows の制限（AppLocker） -----
         var restriction = policy.Restriction;
         foreach (var (type, label) in new[] { ("Exe", "実行ファイル"), ("Appx", "ストアアプリ") })

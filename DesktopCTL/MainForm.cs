@@ -194,6 +194,8 @@ public partial class MainForm : Form
                                string.Equals(policy.ManagedAccount, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
         if (restartExplorer)
         {
+            // 範囲は、エクスプローラーが戻ってから効かせる（ApplyRangeAsync）。
+            policy.RangeLater = policy.RangeSavedAt != null;
             ExecutionLogger.Info($"{purpose}: エクスプローラーを終わらせて保存し、起動しなおす");
             var (saved, result) = await ExplorerRestarter.AroundAsync(() => SavePolicyCoreAsync(policy, purpose));
             ExecutionLogger.Info($"{purpose}: 保存={saved} エクスプローラー={result}");
@@ -213,6 +215,8 @@ public partial class MainForm : Form
             }
             if (result == ExplorerRestartResult.TaskbarNotReady)
                 ShowTaskbarNotReady(saved ? "設定の保存は済んでいます。" : "設定は保存していません。");
+            if (saved && policy.RangeSavedAt != null)
+                await ApplyRangeAsync(purpose);
             return saved;
         }
         return await SavePolicyCoreAsync(policy, purpose);
@@ -266,6 +270,9 @@ public partial class MainForm : Form
     {
         try
         {
+            // 範囲の行は、起動アカウントのフォルダーの場所を使って作るため、管理者のアカウントの画面では作りなおさない。
+            if (!_isAdminAccount)
+                await Task.Run(() => WorkRangePlan.Refresh(policy, LoadRecord()));
             if (AccountRole.IsElevated())
             {
                 policy.Save();
@@ -455,6 +462,8 @@ public partial class MainForm : Form
                     var text = TaskbarLayoutFixer.Describe(AdminPolicy.Load());
                     if (text.Length > 0)
                         MessageBox.Show(this, text, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (DescribeRangeConflicts(AdminPolicy.Load(), LoadRecord()) is { } conflict)
+                        MessageBox.Show(this, conflict, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
         }

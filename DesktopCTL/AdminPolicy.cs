@@ -1,6 +1,7 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DesktopCTL;
 
@@ -56,6 +57,24 @@ internal sealed class AdminPolicy
     public string? SharedAccountPassword { get; set; }
     /// <summary>利用者のアカウントの共有フォルダーと共有用のアカウントの結果（SharedFolderFixer）。</summary>
     public SharedFolderState? SharedFolder { get; set; }
+
+    // ----- 仕事の範囲（docs/企画_仕事の範囲/設計企画書.md。2026-12-27利用者合意） -----
+    /// <summary>人が決めた範囲。これが正。</summary>
+    public WorkRange Range { get; set; } = new();
+    /// <summary>「仕事の範囲」を保存した日時。一度も保存していなければ null で、何も書かない。</summary>
+    public DateTime? RangeSavedAt { get; set; }
+    /// <summary>Range と記録から計算した行（WorkRangePlan）。保存のたびに作りなおし、判定と書き込みが同じものを使う。</summary>
+    public List<Prohibition> RangeRows { get; set; } = new();
+    /// <summary>入口だけ閉じる、別の Windows のドライブ。</summary>
+    public List<string> RangeEntrances { get; set; } = new();
+    /// <summary>直近の保存での結果（画面に出す）。</summary>
+    public List<string> RangeMessages { get; set; } = new();
+    /// <summary>
+    /// その保存の間だけの指示で、ファイルには残さない。RangeOnly＝範囲だけを揃え、ほかの設定には触れない。
+    /// RangeLater＝範囲はこのあとの保存で効かせる（ファイルが多いと時間がかかるため、エクスプローラーを終わらせている間は書かない）。
+    /// </summary>
+    public bool RangeOnly { get; set; }
+    public bool RangeLater { get; set; }
 
     /// <summary>1行のJSON（補助役へ渡す形）。</summary>
     public string ToSingleLineJson() =>
@@ -205,6 +224,19 @@ internal sealed class AdminPolicy
         public string Condition { get; set; } = string.Empty;
     }
 
+    /// <summary>禁止の1行（判定は ProhibitionJudge、組み立ては RangeBuilder）。</summary>
+    public sealed class Prohibition
+    {
+        public const string KindPlace = "place", KindSite = "site", KindOtherSites = "otherSites";
+        public string Kind { get; set; } = string.Empty;
+        /// <summary>フォルダーの場所／ホスト名。otherSites は空。</summary>
+        public string Target { get; set; } = string.Empty;
+        [JsonConverter(typeof(JsonStringEnumConverter))]
+        public ProhibitionJudge.Level Level { get; set; }
+        /// <summary>例外で使える場所／見てよいサイト。</summary>
+        public List<string> Except { get; set; } = new();
+    }
+
     public sealed class SkippedApp
     {
         public string Key { get; set; } = string.Empty;
@@ -258,6 +290,7 @@ internal sealed class AdminPolicy
         {
             ExecutionLogger.Info("Release: 管理者の設定なし → 自動起動の登録だけ消す");
             StartupRegistration.ApplyCommon(false);
+            ExecutionLogger.Info("Release: フォルダーの守り " + WorkRangeFixer.RemoveAll().Message);
             WriteReleaseEvent(0, "管理者の設定がないため、自動起動の登録だけを消しました。");
             return 0;
         }
@@ -366,13 +399,23 @@ internal sealed class AdminPolicy
             InvestigationMode = false;
         // 固定中に調査用の許可だけを切り替えたときは、タスクバーに触れない。
         bool onlyInvestigation = StartupFixed && saved?.StartupFixed == true && saved.InvestigationMode != InvestigationMode;
-        Restriction = AppLockerRestriction.Reconcile(this, saved?.Restriction);
-        // 自動サインインと起動するOSを揃える。固定する前の値は保存済みのファイルから引き継ぐ。
-        BootSignIn = BootSignInFixer.Reconcile(this, saved?.BootSignIn);
-        // タスクバーの並びを記録から作り直す（段階A）。admin の権限を整えた後に admin\taskbar へ書く。
-        TaskbarLayout = onlyInvestigation ? saved!.TaskbarLayout : TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
-        // 利用者のアカウントの共有フォルダーと共有用のアカウントをそろえる。結果は保存済みのファイルから引き継ぐ。
-        SharedFolder = SharedFolderFixer.Reconcile(this, saved?.SharedFolder);
+        if (RangeOnly && saved != null && saved.StartupFixed == StartupFixed)
+        {
+            Restriction = saved.Restriction;
+            BootSignIn = saved.BootSignIn;
+            TaskbarLayout = saved.TaskbarLayout;
+            SharedFolder = saved.SharedFolder;
+        }
+        else
+        {
+            ReconcileWindows(saved, onlyInvestigation);
+        }
+        // フォルダーの守りは、共有フォルダーができたあとに揃える。
+        RangeMessages = RangeLater && StartupFixed
+            ? new List<string> { "フォルダーの守りは、まだ効かせていません。" }
+            : WorkRangeFixer.Reconcile(this);
+        RangeOnly = false;
+        RangeLater = false;
         RestoreOriginals = false;
         UpdatedAt = DateTime.Now;
         UpdatedBy = WindowsIdentity.GetCurrent().Name;
@@ -383,6 +426,18 @@ internal sealed class AdminPolicy
         // 閲覧用のフォルダーへ、保存した設定と画面の記録の写しを置く。
         SharedFolderFixer.WriteCopies(this, PolicyPath);
         SettingsCheck.Log("保存の直後", this);
+    }
+
+    /// <summary>範囲のほかの、Windows 側の設定を揃える。</summary>
+    private void ReconcileWindows(AdminPolicy? saved, bool onlyInvestigation)
+    {
+        Restriction = AppLockerRestriction.Reconcile(this, saved?.Restriction);
+        // 自動サインインと起動するOSを揃える。固定する前の値は保存済みのファイルから引き継ぐ。
+        BootSignIn = BootSignInFixer.Reconcile(this, saved?.BootSignIn);
+        // タスクバーの並びを記録から作り直す（段階A）。admin の権限を整えた後に admin\taskbar へ書く。
+        TaskbarLayout = onlyInvestigation ? saved!.TaskbarLayout : TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
+        // 利用者のアカウントの共有フォルダーと共有用のアカウントをそろえる。結果は保存済みのファイルから引き継ぐ。
+        SharedFolder = SharedFolderFixer.Reconcile(this, saved?.SharedFolder);
     }
 
     private static void EnsureProtectedDirectory()

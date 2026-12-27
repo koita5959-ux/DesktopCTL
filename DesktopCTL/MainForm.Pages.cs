@@ -104,6 +104,7 @@ public partial class MainForm
             _pages.Add(("テストの準備", BuildTestPage));
             _pages.Add(("画面の記録", BuildRecordPage));
             _pages.Add(("アプリの許可", () => new AppPermissionPanel(p => SavePolicyAsync(p, "アプリの許可"))));
+            _pages.Add(("仕事の範囲", BuildWorkRangePage));
             _pages.Add(("起動の固定", BuildFixPage));
             string? designated = DesignatedAccount.Read();
             _lblAccount.Text = string.Equals(designated, account, StringComparison.OrdinalIgnoreCase)
@@ -445,6 +446,9 @@ public partial class MainForm
                         : $"（このアカウント {currentAccount} は固定する予定のアカウントではないため、固定できません）"),
             "記録した画面：" + (record == null ? "なし" : $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件"),
             "アプリの許可：" + (policy == null || policy.Apps.Count == 0 ? "未設定" : $"{allowedCount} 件を許可"),
+            "仕事の範囲：" + (policy?.RangeSavedAt == null ? "未設定（フォルダーは今までどおり）"
+                : policy.RangeRows.Count + policy.RangeEntrances.Count == 0 ? "守りなし"
+                : $"保存済み（{policy.RangeSavedAt:yyyy/MM/dd HH:mm}）" + (isFixed ? "　" + string.Join(" ", policy.RangeMessages.Take(1)) : "")),
             "PC起動時の自動起動：" + (StartupRegistration.IsCommonRegistered ? "登録あり" : "登録なし"),
             "自動サインイン：" + (policy?.BootSignIn?.SignInApplied == true ? $"{policy.BootSignIn.SignInAccount} で設定済み" : "設定なし"),
             "起動するOS：" + (policy?.BootSignIn?.BootApplied == true ? "このWindowsに固定（選択画面なし）" : "固定なし"),
@@ -508,6 +512,12 @@ public partial class MainForm
             {
                 MessageBox.Show(this, "固定するには、画面の記録が必要です。",
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (DescribeRangeConflicts(policy, record) is { } rangeConflict)
+            {
+                MessageBox.Show(this, "このままでは固定できません。\n\n" + rangeConflict,
+                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             // PC起動時に自動でサインインするため、パスワードがあれば空にする。消したパスワードは戻せないので確かめる。
@@ -637,11 +647,13 @@ public partial class MainForm
             var saved = AdminPolicy.Load();
             // Windows の制限が外れたことまで確かめられたときだけ「解除しました」と出す（2026-12-22）。
             string head = startupFixed ? "固定しました。"
-                : AppLockerRestriction.IsReleased(saved) ? "解除しました。"
-                : "解除しきれていません。Windowsの制限がまだ残っています。";
+                : !AppLockerRestriction.IsReleased(saved) ? "解除しきれていません。Windowsの制限がまだ残っています。"
+                : WorkRangeFixer.ReadMarks().Count > 0 ? "解除しきれていません。フォルダーの守りがまだ残っています。"
+                : "解除しました。";
             string text = (head + "\n\n" +
                 BootSignInFixer.Describe(saved) + "\n\n" + TaskbarLayoutFixer.Describe(saved) + "\n\n" +
-                AppLockerRestriction.Describe(saved) + "\n\n" + SharedFolderFixer.Describe(saved)).TrimEnd();
+                AppLockerRestriction.Describe(saved) + "\n\n" +
+                (WorkRangeFixer.Describe(saved) is { Length: > 0 } range ? range + "\n\n" : "") + SharedFolderFixer.Describe(saved)).TrimEnd();
             // 解除では、タスクバーの見た目に触れない。元の状態で使うときはプロファイルの初期化を案内する（2026-12-18利用者合意）。
             if (!startupFixed)
             {

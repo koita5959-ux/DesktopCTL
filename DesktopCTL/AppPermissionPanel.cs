@@ -343,7 +343,7 @@ internal sealed class AppPermissionPanel : UserControl
             1 when !tested => "次にすること：先に、左の「画面の記録」で「起動テスト」を済ませてください。済むと「関連チェック」を押せるようになります。",
             1 => "次にすること：チェックを見直したら、「関連チェック」を押してください。",
             2 => "次にすること：確かめました。「保存」を押してください。",
-            _ => "保存してあります。次は左の「起動の固定」へ進んでください。"
+            _ => "保存してあります。次は左の「仕事の範囲」へ進んでください。"
         };
         string unready = UnreadyNote();
         if (unready.Length > 0) _lblNext.Text += "\n" + unready;

@@ -1,0 +1,259 @@
+using Level = DesktopCTL.ProhibitionJudge.Level;
+using Strength = DesktopCTL.RangeBuilder.Strength;
+
+namespace DesktopCTL;
+
+/// <summary>
+/// 「仕事の範囲」の計算（docs/企画_仕事の範囲/設計企画書.md）。人が決めたこと（WorkRange）と、画面の記録・アプリの許可・
+/// PCの構成から、場所の一覧と、書き込む行を毎回作りなおす。画面・保存・固定・記録しなおしが同じものを使う。
+/// 自分のフォルダーの場所を使うため、起動アカウントの画面で呼ぶ（書き込みは管理者が行い、ここで作った行をそのまま使う）。
+/// </summary>
+internal sealed class WorkRangePlan
+{
+    /// <summary>記録した画面が使う場所。</summary>
+    public sealed record RecordedPlace(string Folder, string Name, string App, string? Reason);
+
+    /// <summary>「仕事で使う場所」の1行。Reason があれば、決められない場所。</summary>
+    public sealed record Item(string Path, Level Level, string From, bool Added, bool Changed, bool IsApp, string? Reason);
+
+    private readonly PcLayout _layout;
+    private readonly WorkRange _range;
+    private readonly List<string> _apps;
+
+    public IReadOnlyList<RecordedPlace> Recorded { get; }
+
+    public WorkRangePlan(PcLayout layout, WorkRange range, IReadOnlyList<RecordedPlace> recorded, IEnumerable<string> appFolders)
+    {
+        _layout = layout;
+        _range = range;
+        Recorded = recorded;
+        // アプリの場所は、守りの中にあるときだけ関係する。
+        _apps = appFolders.Where(a => layout.RefuseReason(a) == null &&
+                (layout.Elsewhere.Any(e => PcLayout.Same(e, a) || PcLayout.Contains(e, a)) ||
+                 range.Places.Any(p => PcLayout.Same(p.Path, a) || PcLayout.Contains(p.Path, a))))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static WorkRangePlan Create(AdminPolicy policy, Profile? record, WorkRange range, PcLayout? layout = null)
+    {
+        layout ??= PcLayout.Read();
+        return new WorkRangePlan(layout, range, RecordedPlaces(record, layout), AppFolders(policy, record));
+    }
+
+    /// <summary>保存の前に、書き込む行を今の記録・アプリの許可・PCの構成から作りなおす。</summary>
+    public static void Refresh(AdminPolicy policy, Profile? record)
+    {
+        if (policy.RangeSavedAt == null)
+            return;
+        var plan = Create(policy, record, policy.Range);
+        policy.RangeRows = plan.Rows();
+        policy.RangeEntrances = plan.Entrances();
+        ExecutionLogger.Info($"WorkRange: 行を作りなおした 強さ={policy.Range.Strength} 行={policy.RangeRows.Count} 入口={policy.RangeEntrances.Count}");
+        foreach (var row in policy.RangeRows)
+            ExecutionLogger.Detail(() => $"WorkRange: 行 {row.Level} {row.Target} 例外=[{string.Join(" | ", row.Except)}]");
+    }
+
+    private static List<RecordedPlace> RecordedPlaces(Profile? record, PcLayout layout)
+    {
+        var result = new List<RecordedPlace>();
+        foreach (var entry in record?.Entries ?? new List<ProfileEntry>())
+        {
+            string path = AppPaths.ExpandUserPath(entry.FilePath).Replace('/', '\\');
+            // 「PC」などの Windows の場所（::{…}）と、サイトは行にしない。
+            if (path.StartsWith("::", StringComparison.Ordinal) || !Path.IsPathFullyQualified(path))
+                continue;
+            bool network = layout.RefuseReason(path) == PcLayout.ReasonNetwork;
+            bool isFolder = entry.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase) || path.Length <= 3 ||
+                            (!network && Directory.Exists(path));
+            string folder = isFolder ? path : Path.GetDirectoryName(path) ?? path;
+            if (!network)
+                folder = FolderAcl.FinalPath(folder) ?? folder;
+            string app = entry.ApplicationName.Length > 0 ? entry.ApplicationName : entry.ProcessName;
+            result.Add(new RecordedPlace(folder.Length > 3 ? folder.TrimEnd('\\') : folder,
+                isFolder ? "フォルダーの窓" : Path.GetFileName(path), app, layout.RefuseReason(folder)));
+        }
+        return result;
+    }
+
+    private static List<string> AppFolders(AdminPolicy policy, Profile? record)
+    {
+        var folders = new List<string>();
+        void Add(string? file, bool isFolder = false)
+        {
+            string path = AppPaths.ExpandUserPath(file);
+            if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal))
+                return;
+            string? folder = isFolder ? path : AppComposition.SafeFolder(path) ?? Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(folder))
+                folders.Add(FolderAcl.FinalPath(folder) ?? folder);
+        }
+        foreach (var app in policy.Apps.Where(a => a.Allowed))
+        {
+            Add(app.Key);
+            foreach (var part in app.Components)
+                Add(part.Path, part.Kind == AppComposition.KindFolder);
+        }
+        foreach (var entry in record?.Entries ?? new List<ProfileEntry>())
+            Add(entry.ProcessPath);
+        return folders;
+    }
+
+    // ===== 計算 =====
+
+    /// <summary>人が決めた扱い。アプリの場所はいつも使える。別のドライブへ移した自分のフォルダーは、強さに合わせる。</summary>
+    private Dictionary<string, Level> Chosen(Strength strength)
+    {
+        var chosen = new Dictionary<string, Level>(StringComparer.OrdinalIgnoreCase);
+        void Own(string path, Level level)
+        {
+            if (_layout.Elsewhere.Any(e => PcLayout.Same(e, path) || PcLayout.Contains(e, path)))
+                chosen[path] = level;
+        }
+        foreach (var path in _layout.OwnFolders) Own(path, Level.None);
+        foreach (var path in _layout.Documents) Own(path, strength == Strength.Strong ? Level.ReadOnly : Level.None);
+        if (_layout.Desktop.Length > 0) Own(_layout.Desktop, strength >= Strength.Medium ? Level.ReadOnly : Level.None);
+        foreach (var r in Recorded.Where(r => r.Reason == null && chosen.ContainsKey(r.Folder)))
+            chosen[r.Folder] = Level.None;
+        foreach (var place in _range.Places) chosen[place.Path] = place.Level;
+        foreach (var app in _apps) chosen[app] = Level.None;
+        return chosen;
+    }
+
+    public List<AdminPolicy.Prohibition> Rows(Strength? strength = null)
+    {
+        var s = strength ?? _range.Strength;
+        return RangeBuilder.Places(s, Chosen(s), Recorded.Where(r => r.Reason == null).Select(r => r.Folder),
+            _layout.Elsewhere, _layout.Desktop, _layout.Documents);
+    }
+
+    /// <summary>入口だけ閉じる、別の Windows のドライブ。</summary>
+    public List<string> Entrances(Strength? strength = null) =>
+        (strength ?? _range.Strength) >= Strength.Medium
+            ? _layout.OtherWindows.Where(w => !_range.OpenWindowsDrives.Contains(w, StringComparer.OrdinalIgnoreCase)).ToList()
+            : new List<string>();
+
+    /// <summary>記録した画面のうち、この範囲では開けなくなるもの。</summary>
+    public List<RecordedPlace> Conflicts()
+    {
+        var rows = Rows();
+        return Recorded.Where(r => r.Reason == null && ProhibitionJudge.ForPlace(r.Folder, rows) == Level.Forbid).ToList();
+    }
+
+    /// <summary>「記録に合わせる」：ぶつかった、人が決めた禁止だけを外す。</summary>
+    public static void FitToRecord(WorkRange range, IEnumerable<RecordedPlace> conflicts)
+    {
+        foreach (var c in conflicts)
+            range.Places.RemoveAll(p => p.Level == Level.Forbid && (PcLayout.Same(p.Path, c.Folder) || PcLayout.Contains(p.Path, c.Folder)));
+    }
+
+    // ===== 画面に出すもの =====
+
+    public static string Word(Level level) => level switch
+    {
+        Level.ReadOnly => "見るだけ",
+        Level.Forbid => "開けない",
+        _ => "使える"
+    };
+
+    public List<Item> Items()
+    {
+        var rows = Rows();
+        var items = new List<Item>();
+        RangePlace? Human(string path) => _range.Places.FirstOrDefault(p => PcLayout.Same(p.Path, path));
+        foreach (var group in Recorded.GroupBy(r => r.Folder, StringComparer.OrdinalIgnoreCase))
+        {
+            string from = $"記録した画面（{string.Join("、", group.Select(r => r.Name).Distinct())}）";
+            if (group.Key.Length == 3 && group.First().Reason == null)
+                from += $"　※{group.Key[..1]} ドライブ全体が使えます";
+            items.Add(new Item(group.Key, ProhibitionJudge.ForPlace(group.Key, rows), from + (Human(group.Key) != null ? "・変更した" : ""),
+                false, Human(group.Key) != null, _apps.Contains(group.Key, StringComparer.OrdinalIgnoreCase), group.First().Reason));
+        }
+        foreach (var app in _apps.Where(a => !items.Any(i => PcLayout.Same(i.Path, a))))
+            items.Add(new Item(app, Level.None, "許可したアプリの場所（変えられません）", false, false, true, null));
+        foreach (var place in _range.Places.Where(p => !items.Any(i => PcLayout.Same(i.Path, p.Path))))
+            items.Add(new Item(place.Path, ProhibitionJudge.ForPlace(place.Path, rows), "足した場所", true, false, false, null));
+        return items;
+    }
+
+    /// <summary>「このPCではどうなるか」の1行。Paths が空なら、変えられない行。</summary>
+    public sealed record PcRow(string Name, string Found, List<string> Paths, bool IsWindowsDrive, Func<Strength, (string Text, Level? Level)> Show);
+
+    public List<PcRow> PcRows()
+    {
+        var result = new List<PcRow>();
+        static (string, Level?) Gray(string text) => (text, null);
+        result.Add(new PcRow($"Windows とアプリ（{_layout.SystemDrive[..2]}）", "この Windows", new(), false, _ => Gray("今までどおり")));
+
+        bool Inside(string folder, string path) => PcLayout.Same(folder, path) || PcLayout.Contains(folder, path);
+        foreach (var place in _layout.Elsewhere)
+        {
+            bool hasApp = _apps.Any(a => Inside(place, a));
+            bool hasRecord = Recorded.Any(r => r.Reason == null && Inside(place, r.Folder));
+            string found = hasApp && hasRecord ? "許可したアプリと、記録した画面の場所がある"
+                : hasApp ? "許可したアプリの場所がある"
+                : hasRecord ? "記録した画面のファイルがある"
+                : place.Length == 3 ? "そのほか" : "C の直下に作ったフォルダー";
+            result.Add(new PcRow(_layout.DisplayName(place), found, new() { place }, false, s =>
+            {
+                var level = ProhibitionJudge.ForPlace(place, Rows(s));
+                bool changed = _range.Places.Any(p => PcLayout.Same(p.Path, place));
+                if (changed) return ($"{Word(level)}（変えた）", level);
+                if (level == Level.None || !(hasApp || hasRecord)) return (Word(level), level);
+                string only = hasApp && hasRecord ? "仕事とアプリの場所だけ使える" : hasApp ? "アプリの場所だけ使える" : "そのフォルダーだけ使える";
+                return (only, Level.None);
+            }));
+        }
+        foreach (var root in _layout.OtherWindows)
+            result.Add(new PcRow($"別の Windows（{_layout.Labels.GetValueOrDefault(root)} {root[..2]}）", "別の Windows", new() { root }, true, s =>
+                s < Strength.Medium ? Gray("今までどおり")
+                : Entrances(s).Contains(root) ? ("入口だけ閉じる", Level.ReadOnly) : ("使える（変えた）", Level.None)));
+        foreach (var root in _layout.OtherFormats)
+            result.Add(new PcRow(_layout.DisplayName(root), "NTFS ではないドライブ", new(), false, _ => Gray("ここでは決められない")));
+        foreach (var net in Recorded.Where(r => r.Reason == PcLayout.ReasonNetwork).Select(r => Path.GetPathRoot(r.Folder) ?? r.Folder).Distinct(StringComparer.OrdinalIgnoreCase))
+            result.Add(new PcRow(net, "ネットワーク", new(), false, _ => Gray("ここでは決められない")));
+        void Own(string name, List<string> paths) => result.Add(new PcRow(name, "自分のフォルダー", paths, false, s =>
+        {
+            var rows = Rows(s);
+            var level = paths.Max(p => ProhibitionJudge.ForPlace(p, rows));
+            return (Word(level) + (_range.Places.Any(p => paths.Any(x => PcLayout.Same(x, p.Path))) ? "（変えた）" : ""), level);
+        }));
+        if (_layout.Desktop.Length > 0)
+            Own("デスクトップ", new() { _layout.Desktop });
+        if (_layout.Documents.Count > 0)
+            Own("ドキュメント・ピクチャ", _layout.Documents);
+        result.Add(new PcRow("ダウンロード", "自分のフォルダー", new(), false, _ => Gray("今までどおり")));
+        return result;
+    }
+
+    /// <summary>「固定すると、こうなります」の文。</summary>
+    public string Sentence()
+    {
+        var items = Items().Where(i => i.Reason == null && !i.IsApp).ToList();
+        string Names(Level level) => string.Join("、", items.Where(i => i.Level == level).Select(i => i.Path));
+        var lines = new List<string>();
+        if (Names(Level.None) is { Length: > 0 } usable) lines.Add("仕事で使う場所：" + usable);
+        if (Names(Level.ReadOnly) is { Length: > 0 } readOnly) lines.Add("見るだけの場所：" + readOnly);
+        if (Names(Level.Forbid) is { Length: > 0 } forbid) lines.Add("開けない場所：" + forbid);
+        lines.Add(_range.Strength switch
+        {
+            Strength.Weak => "ほかのドライブと、C の直下に作ったフォルダーは、見るだけになります。",
+            Strength.Medium => "ほかのドライブと、C の直下に作ったフォルダーは開けません。デスクトップは見るだけになります。",
+            Strength.Strong => "ほかのドライブと、C の直下に作ったフォルダーは開けません。デスクトップ・ドキュメント・ピクチャは見るだけになります。",
+            _ => "ほかの場所は、今までどおりです。"
+        });
+        var rows = Rows();
+        var seeOnly = Recorded.Where(r => r.Reason == null && ProhibitionJudge.ForPlace(r.Folder, rows) == Level.ReadOnly).Select(r => r.Name).Distinct().ToList();
+        if (seeOnly.Count > 0)
+            lines.Add("記録した画面のうち、見るだけで開くもの：" + string.Join("、", seeOnly));
+        if (rows.Count > 0)
+            lines.Add("※「見るだけ」は、書き換え・追加・削除を止めるものです。中身をほかの場所へ写すことは止められません。");
+        return string.Join("\n", lines);
+    }
+
+    public List<string> NewDrives() =>
+        _range.KnownDrives.Count == 0 ? new() : _layout.DataDrives.Where(d => !_range.KnownDrives.Contains(d, StringComparer.OrdinalIgnoreCase)).ToList();
+
+    public string? RefuseReason(string path) => _layout.RefuseReason(path);
+    public bool IsAppPlace(string path) => _apps.Any(a => PcLayout.Same(a, path));
+    public List<string> DataDrives => _layout.DataDrives;
+}

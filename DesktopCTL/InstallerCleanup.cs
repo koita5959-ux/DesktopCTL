@@ -332,6 +332,13 @@ internal static class InstallerCleanup
         lines.Add((!appLockerOk ? "× " : appLockerLeftover ? "△ " : "○ ") + "Windows の制限：" + appLockerMessage);
         allOk &= appLockerOk;
 
+        // 2-2. フォルダーの守り（仕事の範囲。印をたどって、DesktopCTL が書いた行だけ）
+        allOk &= Step(lines, "フォルダーの守り", () =>
+        {
+            var (ok, message) = WorkRangeFixer.RemoveAll();
+            return ok ? message : throw new InvalidOperationException(message);
+        });
+
         // 3. 全アカウント共通の自動起動（DesktopCTL のショートカットだけ）
         bool startupWasOurs = false;
         allOk &= Step(lines, "PC起動時の自動起動", () =>

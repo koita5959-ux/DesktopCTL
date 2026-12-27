@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32;
 
 namespace DesktopCTL;
@@ -153,6 +155,23 @@ internal sealed class PcLayout
 
     public static bool Same(string a, string b) =>
         a.TrimEnd('\\').Equals(b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// ネットワークのドライブ名（S:\…）を \\ で始まる書き方にそろえる。ほかの場所はそのまま返す。
+    /// 相手の機器へは問い合わせない（つながらない相手で待たされないため）。
+    /// </summary>
+    public static string NetworkPath(string path)
+    {
+        if (path.Length < 3 || path[1] != ':' || path[2] != '\\')
+            return path;
+        var name = new StringBuilder(1024);
+        int length = name.Capacity;
+        return WNetGetConnection(path[..2], name, ref length) == 0 && name.Length > 0
+            ? (name.ToString().TrimEnd('\\') + path[2..]).TrimEnd('\\') : path;
+    }
+
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode, EntryPoint = "WNetGetConnectionW")]
+    private static extern int WNetGetConnection(string local, StringBuilder remote, ref int length);
 
     /// <summary>folder の中に path があるか（同じ場所は含まない）。</summary>
     public static bool Contains(string folder, string path) =>

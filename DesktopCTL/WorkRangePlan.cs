@@ -125,7 +125,8 @@ internal sealed class WorkRangePlan
         if (_layout.Desktop.Length > 0) Own(_layout.Desktop, strength >= Strength.Medium ? Level.ReadOnly : Level.None);
         foreach (var r in Recorded.Where(r => r.Reason == null && chosen.ContainsKey(r.Folder)))
             chosen[r.Folder] = Level.None;
-        foreach (var place in _range.Places) chosen[place.Path] = place.Level;
+        // ネットワークの場所は一覧に出すだけで、守りの計算には入れない。
+        foreach (var place in _range.Places.Where(p => !IsNetwork(p.Path))) chosen[place.Path] = place.Level;
         foreach (var app in _apps) chosen[app] = Level.None;
         return chosen;
     }
@@ -183,8 +184,33 @@ internal sealed class WorkRangePlan
         var rows = Rows();
         var items = new List<Item>();
         RangePlace? Human(string path) => _range.Places.FirstOrDefault(p => PcLayout.Same(p.Path, path));
+        // ネットワークの場所は、足した場所が記録の場所の上なら1行にまとめる（扱いは決められず、どちらも使えるため）。
+        // 中に入って見えなくなった場所も WorkRange には残し、上の場所をやめたときに元へ戻るようにする。
+        var recordedNetwork = Recorded.Where(r => r.Reason == PcLayout.ReasonNetwork)
+            .Select(r => (Path: PcLayout.NetworkPath(r.Folder), r.Folder)).Distinct().ToList();
+        var network = _range.Places.Select(p => p.Path).Where(IsNetwork).ToList();
+        var wide = network.Where(p => !network.Any(n => PcLayout.Contains(n, p)) &&
+            !recordedNetwork.Any(r => PcLayout.Same(r.Path, p) || PcLayout.Contains(r.Path, p))).ToList();
+        void AddWide(string path)
+        {
+            if (items.Any(i => PcLayout.Same(i.Path, path))) return;
+            var inside = recordedNetwork.Where(r => PcLayout.Contains(path, r.Path))
+                .Select(r => Path.GetFileName(r.Folder.TrimEnd('\\')) is { Length: > 0 } name ? name : r.Folder).Distinct().ToList();
+            items.Add(new Item(path, Level.None, inside.Count > 0 ? $"広げた場所（元の記録：{string.Join("、", inside)}）" : "足した場所",
+                inside.Count == 0, inside.Count > 0, false, PcLayout.ReasonNetwork));
+        }
         foreach (var group in Recorded.GroupBy(r => r.Folder, StringComparer.OrdinalIgnoreCase))
         {
+            if (group.First().Reason == PcLayout.ReasonNetwork)
+            {
+                if (wide.FirstOrDefault(w => PcLayout.Contains(w, PcLayout.NetworkPath(group.Key))) is { } upper)
+                {
+                    AddWide(upper);
+                    continue;
+                }
+                items.Add(new Item(group.Key, Level.None, $"記録した画面（{string.Join("、", group.Select(r => r.Name).Distinct())}）", false, false, false, PcLayout.ReasonNetwork));
+                continue;
+            }
             string from = $"記録した画面（{string.Join("、", group.Select(r => r.Name).Distinct())}）";
             if (group.Key.Length == 3 && group.First().Reason == null)
                 from += $"　※{group.Key[..1]} ドライブ全体が使えます";
@@ -193,9 +219,21 @@ internal sealed class WorkRangePlan
         }
         foreach (var app in _apps.Where(a => !items.Any(i => PcLayout.Same(i.Path, a))))
             items.Add(new Item(app, Level.None, "許可したアプリの場所（変えられません）", false, false, true, null));
-        foreach (var place in _range.Places.Where(p => !items.Any(i => PcLayout.Same(i.Path, p.Path))))
+        foreach (var path in wide)
+            AddWide(path);
+        foreach (var place in _range.Places.Where(p => !IsNetwork(p.Path) && !items.Any(i => PcLayout.Same(i.Path, p.Path))))
             items.Add(new Item(place.Path, ProhibitionJudge.ForPlace(place.Path, rows), "足した場所", true, false, false, null));
         return items;
+    }
+
+    private bool IsNetwork(string path) => _layout.RefuseReason(path) == PcLayout.ReasonNetwork;
+
+    /// <summary>ネットワークの場所を、すでに使える場所として含んでいる行。なければ null。</summary>
+    public Item? NetworkItemOver(string path)
+    {
+        string target = PcLayout.NetworkPath(path);
+        return Items().FirstOrDefault(i => i.Reason == PcLayout.ReasonNetwork &&
+            (PcLayout.Same(PcLayout.NetworkPath(i.Path), target) || PcLayout.Contains(PcLayout.NetworkPath(i.Path), target)));
     }
 
     /// <summary>「このPCではどうなるか」の1行。Paths が空なら、変えられない行。</summary>
@@ -232,7 +270,7 @@ internal sealed class WorkRangePlan
                 : Entrances(s).Contains(root) ? ("入口だけ閉じる", Level.ReadOnly) : ("使える（変えた）", Level.None)));
         foreach (var root in _layout.OtherFormats)
             result.Add(new PcRow(_layout.DisplayName(root), "NTFS ではないドライブ", new(), false, _ => Gray("ここでは決められない")));
-        foreach (var net in Recorded.Where(r => r.Reason == PcLayout.ReasonNetwork).Select(r => Path.GetPathRoot(r.Folder) ?? r.Folder).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var net in Items().Where(i => i.Reason == PcLayout.ReasonNetwork).Select(i => Path.GetPathRoot(i.Path) ?? i.Path).Distinct(StringComparer.OrdinalIgnoreCase))
             result.Add(new PcRow(net, "ネットワーク", new(), false, _ => Gray("ここでは決められない")));
         void Own(string name, List<string> paths) => result.Add(new PcRow(name, "自分のフォルダー", paths, false, s =>
         {

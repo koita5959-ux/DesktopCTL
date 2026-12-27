@@ -142,7 +142,8 @@ public partial class MainForm
             bool can = item is { Reason: null, IsApp: false };
             foreach (var b in levelButtons) b.Enabled = can && item!.Level != (Level)b.Tag!;
             btnReset.Text = item?.Added == true ? "外す" : "元に戻す";
-            btnReset.Enabled = can && (item!.Added || item.Changed);
+            // ネットワークの場所は扱いを決められないが、足したものを外す・広げたものを戻すことはできる。
+            btnReset.Enabled = (can || item?.Reason == PcLayout.ReasonNetwork) && (item!.Added || item.Changed);
         }
 
         void Fill()
@@ -363,6 +364,11 @@ public partial class MainForm
             var conflicts = Plan(range).Conflicts();
             Try(r => FitToRecord(r, conflicts, record), "記録に合わせる", this);
         };
+        void SelectPlace(string path)
+        {
+            foreach (ListViewItem row in list.Items)
+                if (row.Tag is WorkRangePlan.Item i && PcLayout.Same(i.Path, path)) { row.Selected = true; row.EnsureVisible(); }
+        }
         btnAdd.Click += (_, _) =>
         {
             using var dialog = new FolderBrowserDialog { Description = "扱いを決めるフォルダーを選んでください", UseDescriptionForTitle = true, ShowNewFolderButton = false };
@@ -370,8 +376,25 @@ public partial class MainForm
             string path = FolderAcl.FinalPath(dialog.SelectedPath) ?? dialog.SelectedPath;
             var plan = Plan(range);
             string? reason = plan.RefuseReason(path);
+            bool network = reason == PcLayout.ReasonNetwork;
+            if (network)
+            {
+                // 扱いは貸している側で決まるが、使う場所として足せる（2026-12-28利用者合意）。
+                path = PcLayout.NetworkPath(dialog.SelectedPath);
+                if (plan.NetworkItemOver(path) is { } over)
+                {
+                    ExecutionLogger.Info($"WorkRange: 場所を足す 選んだ場所={dialog.SelectedPath} すでに使える場所={over.Path}");
+                    SelectPlace(over.Path);
+                    MessageBox.Show(this, $"この場所は、足さなくてもすでに使えます。\n{path}\n\n" +
+                        $"一覧の次の場所に入っています。\n{over.Path}", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    list.Focus();
+                    return;
+                }
+                reason = null;
+            }
             if (reason == null && plan.IsAppPlace(path))
                 reason = "許可したアプリの場所のため、いつも使えます";
+            ExecutionLogger.Info($"WorkRange: 場所を足す 選んだ場所={dialog.SelectedPath} path={path} ネットワーク={network} 断った理由={reason ?? "なし"}");
             if (reason != null)
             {
                 MessageBox.Show(this, $"この場所は選べません。\n{path}\n\n{reason}。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -379,8 +402,7 @@ public partial class MainForm
             }
             // 足したばかりの場所は「使える」。下のボタンで変える。
             if (!range.Places.Any(p => PcLayout.Same(p.Path, path)) && Try(r => Set(r, path, Level.None), "場所を足す", this))
-                foreach (ListViewItem row in list.Items)
-                    if (row.Tag is WorkRangePlan.Item i && PcLayout.Same(i.Path, path)) { row.Selected = true; row.EnsureVisible(); }
+                SelectPlace(path);
             list.Focus();
         };
         btnPc.Click += (_, _) =>

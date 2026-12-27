@@ -356,6 +356,12 @@ internal sealed class AppPermissionPanel : UserControl
         if (unready.Length > 0) _lblNext.Text += "\n" + unready;
         _btnTry.Enabled = any && tested && !_saving;
         _btnSave.Enabled = tried && !saved && !_saving;
+        // 関連チェックが済んだら「保存」を薄青にして、次に押すものを示す（2026-12-27利用者の依頼）。
+        bool guideToSave = _btnSave.Enabled;
+        _btnSave.FlatStyle = guideToSave ? FlatStyle.Flat : FlatStyle.Standard;
+        _btnSave.FlatAppearance.BorderColor = Color.FromArgb(0x00, 0x67, 0xC0);
+        _btnSave.BackColor = guideToSave ? Color.FromArgb(0xCC, 0xE4, 0xF7) : SystemColors.Control;
+        _btnSave.UseVisualStyleBackColor = !guideToSave;
     }
 
     /// <summary>記録した画面が使うアプリは、外せないようにする（外す前に、同じ理由の文を出す。2026-12-27利用者合意）。</summary>

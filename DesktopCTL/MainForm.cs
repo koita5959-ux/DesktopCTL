@@ -243,8 +243,8 @@ public partial class MainForm : Form
     }
 
     private void ShowTaskbarNotReady(string saved) =>
-        MessageBox.Show(this, "タスクバーが戻っていません。\n" + saved + "\n\nPCを再起動してください。",
-            Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        ShowInFront("タスクバーが戻っていません。\n" + saved + "\n\nPCを再起動してください。",
+            MessageBoxButtons.OK, MessageBoxIcon.Warning, "taskbar not ready");
 
     /// <summary>
     /// 固定したがタスクバーが戻らなかったとき、固定を取り消して、もう一度固定するよう知らせる
@@ -264,12 +264,12 @@ public partial class MainForm : Form
                       AppLockerRestriction.IsReleased(AdminPolicy.Load());
         bool ready = await ExplorerRestarter.RestartAsync();
         ExecutionLogger.Info($"{purpose}: 固定の取り消し undone={undone} タスクバー={ready}");
-        MessageBox.Show(this,
+        ShowInFront(
             undone
                 ? "固定が安定しなかったため、固定を取り消しました。\n（タスクバーが戻りませんでした）\n\n" +
                   (ready ? "もう一度「固定する」を押してください。" : "PCを再起動してから、もう一度「固定する」を押してください。")
                 : "固定が安定しなかったため取り消そうとしましたが、取り消しきれていません。\n\n「解除する」を押してください。",
-            Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBoxButtons.OK, MessageBoxIcon.Warning, "fix undone");
     }
 
     private async Task<bool> SavePolicyCoreAsync(AdminPolicy policy, string purpose)
@@ -289,24 +289,24 @@ public partial class MainForm : Form
             var helper = await GetSessionHelperAsync(purpose);
             if (helper == null)
             {
-                MessageBox.Show(this, "管理者の許可が得られなかったため、保存していません。",
-                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ShowInFront("管理者の許可が得られなかったため、保存していません。",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning, "policy not permitted");
                 return false;
             }
 
             var ok = await Task.Run(() => helper.SavePolicy(policy));
             if (!ok)
             {
-                MessageBox.Show(this, "保存できませんでした。ログを確認してください。",
-                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ShowInFront("保存できませんでした。ログを確認してください。",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error, "policy not saved");
             }
             return ok;
         }
         catch (Exception ex)
         {
             ExecutionLogger.Error($"{purpose}: 管理者の設定の保存に失敗", ex);
-            MessageBox.Show(this, "保存できませんでした。\n" + ex.Message,
-                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ShowInFront("保存できませんでした。\n" + ex.Message,
+                MessageBoxButtons.OK, MessageBoxIcon.Error, "policy save error");
             return false;
         }
     }
@@ -418,9 +418,8 @@ public partial class MainForm : Form
         if (profile == null || profile.Entries.Count == 0)
         {
             ExecutionLogger.Info("RestoreOnDemand: 記録なし → 知らせて終わる");
-            ActivateSelfForUserAction("no record");
-            MessageBox.Show("記録した画面がないため、元の画面に戻せません。\n先に、DesktopCTL の「管理者指定起動」から画面を記録してください。",
-                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ShowInFront("記録した画面がないため、元の画面に戻せません。\n先に、DesktopCTL の「管理者指定起動」から画面を記録してください。",
+                MessageBoxButtons.OK, MessageBoxIcon.Information, "no record", fromBackground: true);
             return;
         }
 
@@ -500,8 +499,7 @@ public partial class MainForm : Form
 
             RestoreStateStore.Save(AppPaths.SnapshotPath, profile);
             ExecutionLogger.Info($"画面の記録を保存 path={AppPaths.SnapshotPath} entries={profile.Entries.Count}");
-            MessageBox.Show(this, $"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。", Program.DisplayName,
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ShowInFront($"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。", MessageBoxButtons.OK, MessageBoxIcon.Information, "record saved");
 
             // 固定中なら、タスクバーの並びも新しい記録から作り直す（段階A。次の起動から反映）。
             // 作り直しは管理者の権限が要るため、管理者の設定を保存しなおして行う。
@@ -524,8 +522,7 @@ public partial class MainForm : Form
         catch (Exception ex)
         {
             ExecutionLogger.Error("画面の記録の保存に失敗", ex);
-            MessageBox.Show(this, "記録の保存に失敗しました: " + ex.Message, Program.DisplayName,
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ShowInFront("記録の保存に失敗しました: " + ex.Message, MessageBoxButtons.OK, MessageBoxIcon.Error, "record save failed");
         }
         finally
         {
@@ -545,28 +542,27 @@ public partial class MainForm : Form
         var captureResult = await RunCaptureWithProgressAsync("記録中", purpose);
         if (captureResult == null)
         {
-            MessageBox.Show(
+            ShowInFront(
                 $"画面の状況を記録できなかったため、{purpose}を中止しました。",
-                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBoxButtons.OK, MessageBoxIcon.Warning, $"{purpose} capture failed");
             return null;
         }
 
         if (captureResult.Entries.Count == 0)
         {
             ExecutionLogger.Warn($"{purpose}: 記録できた項目が0件 targetWindows={captureResult.TargetWindowCount}");
-            MessageBox.Show(
+            ShowInFront(
                 $"記録できるアプリのウインドウが見つからなかったため、{purpose}を中止しました。",
-                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBoxButtons.OK, MessageBoxIcon.Warning, $"{purpose} capture empty");
             return null;
         }
 
         var notice = BuildCaptureNotice(captureResult);
         if (!string.IsNullOrEmpty(notice))
         {
-            ActivateSelfForUserAction($"{purpose} capture notice");
-            var answer = MessageBox.Show(
+            var answer = ShowInFront(
                 notice + "\n\nこの記録のまま" + purpose + "を続けますか？\n（はい：継続　いいえ：中止）",
-                Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, $"{purpose} capture notice");
             ExecutionLogger.Info($"{purpose}: 記録の知らせ answer={answer}");
             if (answer != DialogResult.Yes)
                 return null;
@@ -729,16 +725,13 @@ public partial class MainForm : Form
         if (same)
             return true;
 
-        ActivateSelfForUserAction("display environment mismatch");
-        var answer = MessageBox.Show(
+        var answer = ShowInFront(
             "記録したときと画面の環境が違います。\n" +
             "窓が画面からはみ出したり、別のモニターに置かれたりすることがあります。\n\n" +
             "記録したとき：\n" + DisplayEnvironment.Describe(profile.DisplayEnvironment) + "\n\n" +
             "今：\n" + DisplayEnvironment.Describe(current) + "\n\n" +
             "復元を続けますか？\n（はい：継続　いいえ：中止）",
-            Program.DisplayName,
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning);
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, "display environment mismatch", fromBackground: true);
         bool proceed = answer == DialogResult.Yes;
         ExecutionLogger.Info($"Display environment notice closed proceed={proceed}");
         return proceed;
@@ -848,15 +841,12 @@ public partial class MainForm : Form
                 Invoke(() =>
                 {
                     HideExecutionDisplay();
-                    ActivateSelfForUserAction("step1 no window abort");
                     ExecutionLogger.Info(
                         $"Step 1 no window abort notice shown apps=[{string.Join(", ", applicationNames)}]");
-                    MessageBox.Show(
+                    ShowInFront(
                         "次のアプリのウインドウが表示されませんでした。復元を中止します。\n\n" +
                         string.Join("\n", applicationNames.Select(name => "・" + name)),
-                        Program.DisplayName,
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning, "step1 no window abort", fromBackground: true);
                     ExecutionLogger.Info("Step 1 no window abort notice closed");
                 });
                 return Task.CompletedTask;
@@ -868,14 +858,11 @@ public partial class MainForm : Form
                 Invoke(() =>
                 {
                     HideExecutionDisplay();
-                    ActivateSelfForUserAction("office suite coexistence");
                     ExecutionLogger.Info("Office suite coexistence notice shown");
-                    var answer = MessageBox.Show(
+                    var answer = ShowInFront(
                         "MS OfficeとLibreOfficeを同時に使うと、アプリ側が不規則な動きになるため、お勧めできません。\n\n" +
                         "復元を続けますか？\n（はい：継続　いいえ：中止）",
-                        Program.DisplayName,
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning);
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, "office suite coexistence", fromBackground: true);
                     proceed = answer == DialogResult.Yes;
                     ExecutionLogger.Info($"Office suite coexistence notice closed proceed={proceed}");
                     if (proceed)
@@ -913,9 +900,8 @@ public partial class MainForm : Form
         {
             FinishExecutionDisplay("execution error");
             ExecutionLogger.Error($"{purpose}: 実行中にエラー", ex);
-            ActivateSelfForUserAction("execution error");
-            MessageBox.Show($"復元中にエラーが発生しました：\n{ex.Message}",
-                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ShowInFront($"復元中にエラーが発生しました：\n{ex.Message}",
+                MessageBoxButtons.OK, MessageBoxIcon.Error, "execution error", fromBackground: true);
         }
         finally
         {
@@ -930,12 +916,9 @@ public partial class MainForm : Form
         if (executionResult != null &&
             (executionResult.TargetFailures.Count > 0 || executionResult.Notices.Count > 0))
         {
-            ActivateSelfForUserAction("execution result notices");
-            MessageBox.Show(
+            ShowInFront(
                 BuildExecutionResultMessage(executionResult),
-                Program.DisplayName,
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
+                MessageBoxButtons.OK, MessageBoxIcon.Warning, "execution result notices", fromBackground: true);
         }
     }
 
@@ -1029,6 +1012,17 @@ public partial class MainForm : Form
         bool foreground = WindowHelper.TryActivateWindowForInput(target.Handle);
         ExecutionLogger.Info($"Foreground forced for {context} result={foreground} handle=0x{target.Handle.ToInt64():X}");
         return foreground;
+    }
+
+    /// <summary>
+    /// 作業のあとの知らせ。手前に出すところは MessageBox（FrontNotice.cs）が行う。
+    /// fromBackground＝画面を出さずに動く処理（再現など）からの知らせ。見えない窓を持ち主にする。
+    /// </summary>
+    private DialogResult ShowInFront(string text, MessageBoxButtons buttons, MessageBoxIcon icon, string context, bool fromBackground = false)
+    {
+        ExecutionLogger.Info($"Notice: {context}");
+        if (fromBackground) ActivateSelfForUserAction(context);
+        return MessageBox.Show(fromBackground && !_startupMode ? _anchor : this, text, Program.DisplayName, buttons, icon);
     }
 
     private void ReturnSelfToBackground()

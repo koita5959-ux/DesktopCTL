@@ -156,10 +156,16 @@ public partial class MainForm
             foreach (var item in plan.Items())
             {
                 var row = new ListViewItem(layout.DisplayName(item.Path)) { Tag = item, UseItemStyleForSubItems = false };
-                row.SubItems.Add(item.Reason != null ? "―" : WorkRangePlan.Word(item.Level), item.Reason != null ? UndecidedColor : LevelColor(item.Level),
+                // 変えられない場所でも、使えるものはグレーの「使える」と出す（「―」では使えないように見える。2026-12-27利用者の案）。
+                // アプリの場所も変えられないため、同じグレーにする。
+                bool asBefore = PcLayout.StaysAsBefore(item.Reason);
+                bool fixedApp = item is { Reason: null, IsApp: true };
+                row.SubItems.Add(asBefore ? WorkRangePlan.Word(Level.None) : item.Reason != null ? "―" : WorkRangePlan.Word(item.Level),
+                    item.Reason != null || fixedApp ? UndecidedColor : LevelColor(item.Level),
                     list.BackColor, new Font(Font, FontStyle.Bold));
-                row.SubItems.Add(item.Reason != null ? $"{item.From}　※{item.Reason}" : item.From);
-                if (item.Reason != null) row.ForeColor = UndecidedColor;
+                row.SubItems.Add(item.Reason != null ? $"※{item.Reason}　{item.From}"
+                    : fixedApp && plan.Recorded.Any(r => PcLayout.Same(r.Folder, item.Path)) ? $"※許可したアプリの場所のため変えられません　{item.From}" : item.From);
+                if (item.Reason != null && !asBefore) row.ForeColor = UndecidedColor;
                 if (item.Path == keep) row.Selected = true;
                 list.Items.Add(row);
             }

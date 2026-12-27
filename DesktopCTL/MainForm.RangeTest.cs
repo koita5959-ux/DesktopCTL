@@ -89,8 +89,10 @@ public partial class MainForm
             using (var form = new RangeTrialForm(rows, active.RangeMessages, !active.Range.CanUseUsb, active.Range.DeniedApps.Count > 0) { Font = Font, Icon = Icon })
             {
                 form.FormClosed += (_, _) => done.TrySetResult();
-                form.Show();
-                form.Activate();
+                // 本体を後ろに、結果の画面をその手前に出す（2026-12-27利用者の指示）。
+                WindowState = FormWindowState.Normal;
+                form.Show(this);
+                FrontOrder.HoldBriefly(form, RangeTestPurpose);
                 await done.Task;
             }
             ExecutionLogger.Info($"{RangeTestPurpose}: 試しを終える sec={(DateTime.Now - startedAt).TotalSeconds:F0}");
@@ -121,7 +123,7 @@ public partial class MainForm
                 _content.Enabled = _nav.Enabled = true;
                 RefreshPage();
                 if (message != null)
-                    MessageBox.Show(this, message, Program.DisplayName, MessageBoxButtons.OK, icon);
+                    ShowInFront(message, MessageBoxButtons.OK, icon, RangeTestPurpose);
             }
             else
             {

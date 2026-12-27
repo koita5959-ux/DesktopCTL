@@ -251,8 +251,10 @@ internal sealed class WorkRangePlan
     /// <summary>「固定すると、こうなります」の文。</summary>
     public string Sentence()
     {
-        var items = Items().Where(i => i.Reason == null && !i.IsApp).ToList();
-        string Names(Level level) => string.Join("、", items.Where(i => i.Level == level).Select(i => i.Path));
+        // 記録した画面の場所は、アプリの場所と同じでも出す（出さないと、使えなくなると読める。2026-12-27）。
+        // 共有フォルダーなど、変えられないが使える場所も、同じ「仕事で使う場所」に入れる。
+        var items = Items().Where(i => PcLayout.StaysAsBefore(i.Reason) || i.Reason == null && (!i.IsApp || Recorded.Any(r => PcLayout.Same(r.Folder, i.Path)))).ToList();
+        string Names(Level level) => string.Join("、", items.Where(i => (i.Reason != null ? Level.None : i.Level) == level).Select(i => i.Path));
         var lines = new List<string>();
         if (Names(Level.None) is { Length: > 0 } usable) lines.Add("仕事で使う場所：" + usable);
         if (Names(Level.ReadOnly) is { Length: > 0 } readOnly) lines.Add("見るだけの場所：" + readOnly);

@@ -213,6 +213,8 @@ internal sealed class AppTrialForm : Form
             bool refused = AppComposition.RefuseReason(r.Path, _policy) != null;
             string value = refused ? NoApp
                 : chosen.TryGetValue(r.Path, out var kept) && kept != null ? kept
+                // 更新用のプログラムは仕事に要らないため、最初は加えない（2026-12-27利用者合意）。
+                : IsUpdater(r.Path) ? NoApp
                 : r.App != null && r.App.Key.Contains('\\') ? Label(r.App) : NoApp;
             int i = _grid.Rows.Add(value, r.Path, r.From, r.Judge);
             _grid.Rows[i].Tag = r.Path;
@@ -224,8 +226,11 @@ internal sealed class AppTrialForm : Form
         var notYet = unconfirmed.Where(a => failed.All(p => p.Key != a.Key)).Select(a => a.Name).Distinct().ToList();
         Unconfirmed = unconfirmed.Select(a => a.Name).Distinct().ToList();
         bool launched = Test?.Entries.Count > 0;
-        string head = rows.Count > 0 ? $"今のチェックでは、次の {rows.Count} 件が止まります。" +
-                "\nアプリの一部として使えるようにするものは「加えるアプリ」を選んでください。「（加えない）」のものは止まります。" +
+        // 意味が分からない利用者は、そのまま進む。それでよいときは、先頭にそう書く（2026-12-27利用者合意）。
+        bool canGoOn = rows.Count > 0 && launched && notYet.Count == 0;
+        string head = rows.Count > 0 ? (canGoOn ? "分からなければ、このまま「確認を終える」を押してください。\n\n" : "") +
+                $"今のチェックでは、次の {rows.Count} 件が止まります。" +
+                "\n「加えるアプリ」に名前があるものは、そのアプリと一緒に使えるようにします。「（加えない）」のものは止まります。変えたいときだけ選びなおしてください。" +
                 (rows.Any(r => AppComposition.RefuseReason(r.Path, _policy) != null)
                     ? "\n「加えられない」のものは止まったままですが、許可したアプリは開きます（その部品を使う機能だけが使えないことがあります）。" : "") +
                 (rows.Any(r => r.Path.Contains(@"\GitKrakenCLI\", StringComparison.OrdinalIgnoreCase))
@@ -242,7 +247,7 @@ internal sealed class AppTrialForm : Form
                     "\nこのまま進められます。固定したあとに開けないときは、もう一度ここで確かめてください。";
         _btnProbe.Enabled = unconfirmed.Count > 0;
         _lblGuide.Text = head;
-        _lblStatus.Text = blocked.Error ?? "よければ「確認を終える」を押してください。";
+        _lblStatus.Text = blocked.Error ?? (canGoOn ? "" : "よければ「確認を終える」を押してください。");
         ExecutionLogger.Info($"AppTrial: 判定 passes={passes} stops={rows.Count} probes={Test?.Probes.Count ?? 0} unconfirmed=[{string.Join(", ", Unconfirmed)}] " +
                              $"[{string.Join(", ", rows.Select(r => (r.App?.Name ?? "-") + "=" + r.Path))}]");
     }
@@ -286,6 +291,13 @@ internal sealed class AppTrialForm : Form
         ExecutionLogger.Info($"AppTrial: 確認を終えた 構成に加える [{string.Join(", ", Accepted.Select(a => a.AppKey + "<=" + a.Path))}]");
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    /// <summary>更新用のプログラムか（GoogleUpdater の updater.exe、MicrosoftEdgeUpdate.exe など。名前の終わりで見る）。</summary>
+    private static bool IsUpdater(string path)
+    {
+        string name = Path.GetFileNameWithoutExtension(path);
+        return name.EndsWith("updater", StringComparison.OrdinalIgnoreCase) || name.EndsWith("update", StringComparison.OrdinalIgnoreCase);
     }
 
     private string JudgeText(string path) =>

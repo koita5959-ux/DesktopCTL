@@ -14,6 +14,9 @@ internal sealed class PcLayout
     public const string ReasonSystem = "PCやアプリが動かなくなるため選べません";
     public const string ReasonOtherWindows = "別の Windows のドライブのため選べません";
 
+    /// <summary>扱いは決められないが、DesktopCTL が何も制限しないため、今までどおり使える場所か。</summary>
+    public static bool StaysAsBefore(string? reason) => reason is ReasonNetwork or ReasonFormat or ReasonShared or ReasonSystem;
+
     /// <summary>C の直下にあっても、利用者が作ったものではないフォルダー。</summary>
     private static readonly string[] WindowsMade =
         { "Windows", "Windows.old", "Program Files", "Program Files (x86)", "ProgramData", "Users", "PerfLogs", "Recovery", "ESD", "inetpub", "boot" };

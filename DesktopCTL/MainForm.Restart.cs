@@ -130,7 +130,8 @@ public partial class MainForm
                 ActivateSelfForUserAction("close all remaining");
             else
                 Activate();
-            var answer = MessageBox.Show(_closeAllMode ? null : this,
+            // 確認を出しているアプリの画面を隠さないよう、この知らせだけは「常に手前」にしない。
+            var answer = System.Windows.Forms.MessageBox.Show(_closeAllMode ? null : this,
                 $"まだ閉じていないウィンドウがあるため、{notDone}。\n\n" + list + "\n\n" +
                 (confirming
                     ? "この知らせは開いたままで、確認の出ているアプリに答えてください。答えたら「再試行」を押してください。\n\n"

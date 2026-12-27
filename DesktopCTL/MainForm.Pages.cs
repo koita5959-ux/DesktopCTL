@@ -269,6 +269,7 @@ public partial class MainForm
     private static Label Note(string text, bool gray = true) => new()
     {
         Text = text,
+        UseMnemonic = false, // 場所の名前の「&」を消さない
         AutoSize = true,
         MaximumSize = new Size(760, 0),
         ForeColor = gray ? SystemColors.GrayText : SystemColors.ControlText,
@@ -748,7 +749,7 @@ public partial class MainForm
         }
         ShowInvestigationMark();
         if (result != null)
-            MessageBox.Show(this, result, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ShowInFront(result, MessageBoxButtons.OK, MessageBoxIcon.Information, "fix result");
         RefreshPage();
     }
 

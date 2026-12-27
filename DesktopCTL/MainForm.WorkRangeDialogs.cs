@@ -30,7 +30,7 @@ public partial class MainForm
     /// <summary>知らせの枠。</summary>
     private static Label NoticeLabel() => new()
     {
-        AutoSize = true, MaximumSize = new Size(760, 0), Padding = new Padding(10, 8, 10, 8), Margin = new Padding(0, 0, 0, 8),
+        UseMnemonic = false, AutoSize = true, MaximumSize = new Size(760, 0), Padding = new Padding(10, 8, 10, 8), Margin = new Padding(0, 0, 0, 8),
         BackColor = NoticeColor, BorderStyle = BorderStyle.FixedSingle, Visible = false
     };
 

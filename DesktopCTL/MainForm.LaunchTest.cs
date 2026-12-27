@@ -120,7 +120,7 @@ public partial class MainForm
                 Activate();
                 RefreshPage();
                 if (message != null)
-                    MessageBox.Show(this, message, Program.DisplayName, MessageBoxButtons.OK, icon);
+                    ShowInFront(message, MessageBoxButtons.OK, icon, LaunchTestPurpose);
             }
         }
     }

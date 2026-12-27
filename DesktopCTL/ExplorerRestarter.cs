@@ -38,7 +38,7 @@ internal static class ExplorerRestarter
     public static async Task<(bool Saved, ExplorerRestartResult Result)> AroundAsync(Func<Task<bool>> save)
     {
         int session = Process.GetCurrentProcess().SessionId;
-        if (!await Task.Run(() => Exit(session)))
+        if (!await Task.Run(() => Exit(session, beforeSave: true)))
         {
             // 残っている間は、起動しなおしを繰り返してもタスクバーが戻らない（2026-12-24 実機。約84秒待たせた）。
             // 1回だけ起動し、PCの再起動を促す。
@@ -88,11 +88,12 @@ internal static class ExplorerRestarter
     }
 
     /// <returns>前のエクスプローラーが終わりきったか。</returns>
-    private static bool Exit(int session)
+    private static bool Exit(int session, bool beforeSave = false)
     {
         Stage = "エクスプローラーを終わらせています（タスクバーが消えます）";
         try
         {
+            CloseFolderWindows(session);
             // 終わらせるもの。Windows が自動で起動しなおした新しいものと分けるため、先に控える。
             var targets = Remaining(session).ToHashSet();
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
@@ -133,12 +134,108 @@ internal static class ExplorerRestarter
                 return false;
             }
             ExecutionLogger.Info($"Explorer: 終わらせた session={session} tray={(tray != IntPtr.Zero)} ms={sw.ElapsedMilliseconds} 強制的に止めた数={killed}");
+            if (beforeSave && killed > 0)
+                ExitRestarted(session);
             return true;
         }
         catch (Exception ex)
         {
             ExecutionLogger.Error("Explorer: 終わらせられなかった", ex);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 開いているフォルダーの窓を、ふつうの閉じ方で閉じる（2026-12-27利用者合意）。別に動くフォルダーの窓には
+    /// 終了の合図が届かず、必ず10秒待って強制的に止めることになっていたため。閉じきらなくても先へ進む。
+    /// </summary>
+    private static void CloseFolderWindows(int session)
+    {
+        var windows = FolderWindows(session);
+        if (windows.Count == 0)
+            return;
+        int count = windows.Count;
+        foreach (var hWnd in windows)
+            PostMessage(hWnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        var sw = Stopwatch.StartNew();
+        while (windows.Count > 0 && sw.ElapsedMilliseconds < 3000)
+        {
+            Thread.Sleep(100);
+            windows = FolderWindows(session);
+        }
+        if (windows.Count > 0)
+            ExecutionLogger.Irregular("Explorer フォルダーの窓が閉じない", "3秒以内に閉じる",
+                $"{count}個のうち{windows.Count}個が残っている", "そのまま終了の合図へ進む");
+        else
+            ExecutionLogger.Info($"Explorer: フォルダーの窓を閉じた count={count} ms={sw.ElapsedMilliseconds}");
+    }
+
+    private static List<IntPtr> FolderWindows(int session)
+    {
+        var pids = Explorers(session).Select(p => (uint)p.Id).ToHashSet();
+        var found = new List<IntPtr>();
+        NativeMethods.EnumWindows((hWnd, _) =>
+        {
+            NativeMethods.GetWindowThreadProcessId(hWnd, out uint owner);
+            if (!pids.Contains(owner) || !NativeMethods.IsWindowVisible(hWnd))
+                return true;
+            var cls = new StringBuilder(256);
+            NativeMethods.GetClassName(hWnd, cls, cls.Capacity);
+            if (cls.ToString() is "CabinetWClass" or "ExploreWClass")
+                found.Add(hWnd);
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    /// <summary>
+    /// 強制的に止めると、Windows がすぐに新しいエクスプローラーを起動する。動いたまま保存すると、タスクバーの並びが
+    /// 当たらない（2026-12-27 標準_A 実機：「すべて閉じる」が出なかった）ため、新しいほうも終わらせてから保存へ進む。
+    /// うまく終わらなくても保存は止めない（前のものは終わりきっているため）。
+    /// </summary>
+    private static void ExitRestarted(int session)
+    {
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 3000 && Explorers(session).Count == 0)
+                Thread.Sleep(100);
+            if (Explorers(session).Count == 0)
+            {
+                ExecutionLogger.Info("Explorer: Windows による起動しなおしはなかった");
+                return;
+            }
+            // 立ち上げの途中で合図を送ると終わらないことがあるため、タスクバーが応答するまで待つ。
+            if (!WaitTaskbarReady())
+            {
+                ExecutionLogger.Irregular("Explorer Windows が起動しなおしたものを終わらせられない", "タスクバーが応答する",
+                    "応答しない", "動いたまま保存へ進む（タスクバーの並びが当たらないことがある）");
+                return;
+            }
+            sw.Restart();
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            bool sent = tray != IntPtr.Zero && PostMessage(tray, WmExitExplorer, IntPtr.Zero, IntPtr.Zero);
+            while (sw.ElapsedMilliseconds < 10000 && Remaining(session).Count > 0)
+                Thread.Sleep(250);
+            var remains = Remaining(session);
+            if (remains.Count == 0)
+            {
+                ExecutionLogger.Info($"Explorer: Windows が起動しなおしたものを終わらせた ms={sw.ElapsedMilliseconds}");
+                return;
+            }
+            ExecutionLogger.Irregular("Explorer Windows が起動しなおしたものが合図で終わらない", "10秒以内に自分で終わる",
+                $"pids=[{string.Join(", ", remains)}] 合図={(sent ? "送れた" : "送れない")}",
+                "様子を書き出して強制的に止め、保存へ進む（タスクバーの並びが当たらないことがある）");
+            foreach (var p in Explorers(session))
+            {
+                WriteRemains(p.Id);
+                p.Kill();
+                p.WaitForExit(3000);
+            }
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("Explorer: Windows が起動しなおしたものを終わらせられなかった（保存へ進む）", ex);
         }
     }
 

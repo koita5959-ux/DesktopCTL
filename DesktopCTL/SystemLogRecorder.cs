@@ -600,7 +600,7 @@ internal sealed class SystemLogRecorder
     }
 
     /// <summary>このサインインの時刻（読めなければ null）。</summary>
-    private static DateTime? SignInTime(int session)
+    internal static DateTime? SignInTime(int session)
     {
         if (!WTSQuerySessionInformation(IntPtr.Zero, session, 24 /* WTSSessionInfo */, out var buffer, out int bytes))
             return null;

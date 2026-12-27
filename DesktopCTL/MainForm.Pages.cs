@@ -768,7 +768,10 @@ public partial class MainForm
         {
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
             if (startupFixed)
+            {
                 InvestigationChoice.Clear();
+                Watcher.EnsureRunning();
+            }
             var saved = AdminPolicy.Load();
             // Windows の制限が外れたことまで確かめられたときだけ「解除しました」と出す（2026-12-22）。
             string head = startupFixed ? "固定しました。"
@@ -821,6 +824,40 @@ public partial class MainForm
         var list = AddRow(page, EntryList(), fill: true);
         if (record != null)
             FillEntryList(list, record.Entries);
+
+        // 固定中の知らせの控え。撮り忘れても、同じ知らせをもう一度出して撮れる（2026-12-28利用者合意）。
+        var notices = NoticeLog.Read().Where(n => n.Account.Equals(AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase)).ToList();
+        AddRow(page, Heading($"お知らせの記録（{notices.Count} 件）"));
+        var noticeList = AddRow(page, NoticeList(notices));
+        noticeList.Dock = DockStyle.Top;
+        noticeList.Height = 140;
+        var btnAgain = PageButton("選んだお知らせをもう一度出す", 230);
+        btnAgain.Enabled = false;
+        noticeList.SelectedIndexChanged += (_, _) => btnAgain.Enabled = noticeList.SelectedItems.Count == 1;
+        void Again()
+        {
+            if (noticeList.SelectedItems.Count != 1) return;
+            using var form = new NoticeForm((NoticeLog.Entry)noticeList.SelectedItems[0].Tag!, quiet: false);
+            form.ShowDialog(this);
+        }
+        btnAgain.Click += (_, _) => Again();
+        noticeList.DoubleClick += (_, _) => Again();
+        AddRow(page, ButtonRow(btnAgain));
         return page;
+    }
+
+    /// <summary>お知らせの記録の一覧（利用者の「記録の状況」と、管理者の「設定状況」）。</summary>
+    private static ListView NoticeList(IEnumerable<NoticeLog.Entry> notices)
+    {
+        var list = new ListView { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
+        list.Columns.Add("日時", 130);
+        list.Columns.Add("内容", 120);
+        list.Columns.Add("アプリ・画面", 200);
+        list.Columns.Add("理由", 320);
+        list.Columns.Add("アカウント", 100);
+        list.Columns.Add("場所", 320);
+        foreach (var n in notices)
+            list.Items.Add(new ListViewItem(new[] { $"{n.At:yyyy/MM/dd HH:mm}", n.Kind, n.Name, n.Reason.Replace("\n", " "), n.Account, n.Target }) { Tag = n });
+        return list;
     }
 }

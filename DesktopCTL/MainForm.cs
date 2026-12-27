@@ -352,8 +352,10 @@ public partial class MainForm : Form
         ExecutionLogger.Info($"RestoreOnStartup: 記録から{profile.Entries.Count}件を確認なしで復元");
         // 開発中の記録：再起動後の再現で動いたものと、PCを起動してから止められたもの。
         using var observer = ExecutionLogger.DetailEnabled ? new AppObserver() : null;
+        var restoreStarted = DateTime.Now;
         if (await RestoreProfileAsync(profile, "起動時の復元") && _isAdminAccount)
             await RestoreElevatedAppsAsync(profile, "起動時の復元");
+        await Task.Run(() => NoteUnopenedScreens(profile, restoreStarted));
         await DisplayRecovery.CheckAsync("再現の後", recordedMonitors, monitorState);
         await Task.Run(() => SettingsCheck.Log("再現の後", policy));
         if (observer != null)
@@ -361,6 +363,25 @@ public partial class MainForm : Form
             await Task.Delay(5000);
             var bootedAt = DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
             await Task.Run(() => LogBlockedSince(bootedAt, "起動時の復元"));
+        }
+    }
+
+    /// <summary>起動時の再現で開けなかった画面を、お知らせの記録に残す（知らせは、再現の処理が自分で出す）。</summary>
+    private static void NoteUnopenedScreens(Profile profile, DateTime startedAt)
+    {
+        if (!HasNewReproductionResult(startedAt)) return;
+        foreach (var r in ReproductionProgressService.LoadLatestResults(RestoreStateStore.SnapshotProfileName)
+                     .Where(r => r.Result == ReproductionFinalResults.Failed))
+        {
+            var entry = profile.Entries.ElementAtOrDefault(r.ProfileEntryIndex);
+            string app = entry == null ? "記録した画面" : entry.ApplicationName.Length > 0 ? entry.ApplicationName : entry.ProcessName;
+            NoticeLog.Add(new NoticeLog.Entry
+            {
+                At = DateTime.Now, Kind = NoticeLog.KindScreen, Name = app,
+                Reason = "PCを起動したときに、記録した画面を開けませんでした。" + (string.IsNullOrWhiteSpace(r.Summary) ? "" : "\n" + r.Summary),
+                Fix = "タスクバーの「元の画面に戻す」で開くか確かめてください。開かないときは、ファイルの場所が変わっていないかを確かめ、画面を記録しなおしてください。",
+                Target = entry?.FilePath ?? string.Empty, WindowTitle = entry?.CapturedWindowTitle ?? string.Empty
+            });
         }
     }
 

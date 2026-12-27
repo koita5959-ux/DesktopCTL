@@ -70,6 +70,9 @@ public partial class MainForm
         blockedList.Columns.Add("場所", 360);
         var blockedTab = AddStatusTab(tabs, "実際に止まったもの（読み取り中）", blockedList);
 
+        var notices = NoticeLog.Read();
+        AddStatusTab(tabs, $"お知らせの記録（{notices.Count}）", NoticeList(notices));
+
         var blocked = new BlockedAppLog.Result(new(), null);
 
         string BuildReport()
@@ -92,6 +95,9 @@ public partial class MainForm
                 foreach (var x in rows)
                     sb.AppendLine($"・{x.App.Name}｜{x.Category}｜{x.Result.Note}");
             }
+            sb.AppendLine().AppendLine($"■ お知らせの記録（{notices.Count} 件）");
+            foreach (var n in notices)
+                sb.AppendLine($"・{n.At:yyyy/MM/dd HH:mm:ss}｜{n.Account}｜{n.Kind}｜{n.Name}｜{n.Reason.Replace("\n", " ")}｜{n.Target}");
             sb.AppendLine().AppendLine($"■ 実際に止まったもの（{blocked.Items.Count} 件。以前の設定で止まったものも含む）");
             if (blocked.Error != null)
                 sb.AppendLine("※" + blocked.Error);
@@ -119,6 +125,7 @@ public partial class MainForm
         };
         AddRow(page, ButtonRow(btnCopy));
         AddRow(page, Note("※この画面は見るだけです。使えるアプリを変えるときは、利用者のアカウントで「管理者指定起動」し、「アプリの許可」で保存してください。" +
+                          "「お知らせの記録」は、固定中に利用者の画面へ出したお知らせの控えです。" +
                           "「実際に止まったもの」は Windows に残っている記録で、以前の設定で止まったものも含みます。" +
                           "コピーした文章には、開いていたファイルの場所や Web ページの題名も入ります。"));
 

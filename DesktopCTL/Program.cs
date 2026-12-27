@@ -150,6 +150,13 @@ static class Program
             return;
         }
 
+        // 見守り役（Watcher 参照）。固定中だけ裏で動き、アプリが止まったことを知らせる。多重起動判定は自分の印で行う。
+        if (args.Length >= 2 && args[1] == Watcher.Argument)
+        {
+            Watcher.Run();
+            return;
+        }
+
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] version={typeof(Program).Assembly.GetName().Version} ===");
         ExecutionLogger.Detail(() => $"環境 account={AccountRole.CurrentAccountName} elevated={AccountRole.IsElevated()} os={Environment.OSVersion.Version} " +
@@ -167,6 +174,8 @@ static class Program
 
         // 記録中なら、記録役が動いていることを確かめる（PC起動時の再現を、できるだけ始めから残すため）。
         SystemLog.EnsureRunning();
+        // 固定中のアカウントなら、見守り役も動かす（PC起動時と、落ちていたとき）。
+        Watcher.EnsureRunning();
 
         bool startup = args.Any(a => a.Equals(StartupRegistration.StartupArgument, StringComparison.OrdinalIgnoreCase));
         if (!startup && args.Any(a => a.Equals(StartupRegistration.RestoreArgument, StringComparison.OrdinalIgnoreCase) ||
@@ -228,6 +237,11 @@ static class Program
                     if (pid == targetId && NativeMethods.IsWindowVisible(candidate) &&
                         NativeMethods.GetWindowTextLength(candidate) > 0)
                     {
+                        // 見守り役の知らせも同じ名前のプログラムの窓なので、本体の画面と取り違えない。
+                        var title = new System.Text.StringBuilder(256);
+                        NativeMethods.GetWindowText(candidate, title, title.Capacity);
+                        if (title.ToString() == NoticeForm.Caption)
+                            return true;
                         hWnd = candidate;
                         return false;
                     }

@@ -106,7 +106,7 @@ internal static class BlockedAppLog
             : "Windows の記録の一部を読めませんでした（" + string.Join(" / ", errors.Distinct()) + "）。");
     }
 
-    private static string NameOf(string target, bool isPackage, AdminPolicy? policy)
+    internal static string NameOf(string target, bool isPackage, AdminPolicy? policy)
     {
         if (isPackage)
         {

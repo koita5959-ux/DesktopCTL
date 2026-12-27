@@ -126,6 +126,7 @@ Inno Setup: C:\Program Files (x86)\Inno Setup 6\ISCC.exe（build-test-installer.
 画面の記録:           C:\MyApps\DesktopCTL\data\snapshot.json
 画面状況記録:         C:\MyApps\DesktopCTL\data\window_snapshot\window_snapshot_*.json
 再現進行記録:         C:\MyApps\DesktopCTL\data\reproduction_progress\reproduction_progress_*.json
+お知らせの記録:       C:\MyApps\DesktopCTL\data\notices.jsonl（見守り役。新しい500件）
 管理者の設定:         C:\MyApps\DesktopCTL\admin\policy.json（起動アカウント・アプリの許可・起動の固定）
 自動起動:             %ProgramData%\Microsoft\Windows\Start Menu\Programs\StartUp\DesktopCTL.lnk（--startup 付き。固定中だけ置く）
 テスト用セットアップ: \\192.168.0.123\home\adminterml1\app\DesktopCTL_app\builds\DesktopCTL_v{version}_setup.exe
@@ -143,7 +144,7 @@ Inno Setup: C:\Program Files (x86)\Inno Setup 6\ISCC.exe（build-test-installer.
 
 - そのまま移植したもの: `AcrobatDocumentCapturer`、`AdobeDocumentCapturer`、`AdobeRecentDocumentCapturer`、`AppLaunchProfileStore`、`BrowserUrlCapturer`、`CaptureProgressInfo`、`CaptureTimeout`、`ChromeProfileDetector`、`ChromiumHistoryUrlCapturer`、`CloseWindowsProgress`、`CommandLineParser`、`DisplayEnvironment`、`ExecutionOverlayStatusForm`、`FileDialogHistoryCapturer`、`FileInUseChecker`、`FreeCadDocumentCapturer`、`LegacyBrowserUrlCapturer`、`LibreOfficeDocumentCapturer`、`MicrosoftOfficeDocumentCapturer`、`Models`、`NotepadOpenFileCapturer`、`NotepadSessionCapturer`、`OfficeDocumentWindow`、`OneNoteSectionCapturer`、`OptionSettings`、`PhotosFileInfoCapturer`、`ProfileExecutor`、`ProfileService`、`RecentAppListDocumentCapturer`、`RecentDocumentCapturer`、`ReproductionProgressService`、`StillnessProbe`、`TabConsolidator`、`TabProbeWorker`、`UserActionRequiredDialog`、`VisualStudioCodeActiveTabCapturer`、`VisualStudioCodeWorkspaceCapturer`、`WaitWeights`、`WindowClassifier`、`WindowHelper`、`WindowSnapshotRecorder`、`WindowsApplicationSupport`、`app_launch_library.json`
 - DesktopCTL向けに変えたもの: `AppPaths`（DesktopCTLのdata）、`ExecutionLogger`（current.log方式、書式はStartFormと同じ）、`ScreenCapturer`（記録から除く自アプリ名を `DesktopCTL` にする）、`ChromiumHistoryUrlCapturer`・`WindowsApplicationSupport`・`ProfileExecutor`の名前文字列やコメント各1か所。移植元に由来するコメントは移植元と同じに保つ
-- DesktopCTL固有のもの: `Program`、`MainForm`、`MainForm.Pages`、`AccountRole`、`AdminPolicy`、`AdminHelper`、`AppPermissionPanel`、`StartupRegistration`、`RestoreStateStore`
+- DesktopCTL固有のもの: `Program`、`MainForm`、`MainForm.Pages`、`AccountRole`、`AdminPolicy`、`AdminHelper`、`AppPermissionPanel`、`StartupRegistration`、`RestoreStateStore`、`Watcher`、`NoticeForm`、`NoticeLog`
 
 StartFormの修正を取り込むときは、そのまま移植したファイルを同じ手順（コピー→名前空間置換）で入れ直し、DesktopCTL向けに変えたものだけ差分を確認する。そのまま移植したファイルへDesktopCTL独自の修正を加えない（次の取り込みで消えるうえ、両アプリの比較検証が成り立たなくなる）。DesktopCTLで見つけた記録・再生の不具合は、StartForm側の課題として報告し、どちらから直すかをユーザーと確認する。
 
@@ -157,13 +158,14 @@ StartFormは公開済みで独自に更新が進むため、StartForm側の改�
 
 ## 9. DesktopCTL固有の流れ
 
-- 画面（`MainForm`）: 普通のアプリの画面として開く（トレイ常駐はしない）。管理者のアカウントでは「利用アカウント」と「設定状況」（見るだけ。固定した画面・使えるアプリ・使えないアプリ・実際に止まったもの、報告用のコピー。v1.24）。利用者のアカウントでは「記録の状況」だけで、上部の「管理者指定起動」で管理者のパスワードが通れば、同じ画面のまま「テストの準備」「画面の記録」「アプリの許可」「仕事の範囲」「起動の固定」の5メニューを使える。二重起動はせず、2つ目の起動は開いている画面を前に出す。
+- 画面（`MainForm`）: 普通のアプリの画面として開く（時計の横のアイコンは出さない。裏で動き続けるのは、固定中の見守り役と、記録中の記録役だけ）。管理者のアカウントでは「利用アカウント」と「設定状況」（見るだけ。固定した画面・使えるアプリ・使えないアプリ・実際に止まったもの・お知らせの記録、報告用のコピー。v1.24）。利用者のアカウントでは「記録の状況」（お知らせの記録を含む）だけで、上部の「管理者指定起動」で管理者のパスワードが通れば、同じ画面のまま「テストの準備」「画面の記録」「アプリの許可」「仕事の範囲」「起動の固定」の5メニューを使える。二重起動はせず、2つ目の起動は開いている画面を前に出す。
 - 画面の記録: 今の画面を記録し、唯一の記録 `snapshot.json` として保存する（記録しなおすと置き換わる）。記録の開始時にログをアーカイブする。
 - アプリの許可: 上部で起動アカウントを1つ選び、そのアカウントが使ってよいアプリを指定して、アカウントと一緒に保存する。起動アカウントの候補はサインイン画面に出るアカウント（無効でない・AdministratorsかUsersに属する・サインイン画面で隠されていない）。アプリの候補は、記録にあるアプリ、スタートメニューのアプリ、ストアアプリ、Windowsのシステム機能。分け方は `AppCatalog` に集め、基本の道具（画面の切り取り・メモ帳・電卓・フォト・文字入力の部品）は最初から許可、止めるもの（設定・ストア・コマンドなど）は記録にあっても最初は許可しない。業務アプリは補助部品も一緒に通す（v1.24）。カテゴリー別の表示と、列見出しでの並べ替えができる。アプリの許可を保存したあとに画面を記録しなおすと、次に開いたとき見直しとして出し、保存で確定する（`appsSavedAt` と記録の日時で判定）。人がチェックを変えたアプリはそのまま残し、記録した画面とぶつかるものだけを直して知らせる。記録した画面に必要なアプリは外せない（`RecordConsistency`。v1.24.19）。許可しないアプリは、起動の固定中に AppLocker で実際に止める。
 - 設定の手順（鉄則。2026-12-16利用者決定、`ご利用にあたって.txt` に記載）: 1 ユーザーの切り替えで利用者のアカウントにサインインし画面を準備 → 2 その場で管理者指定起動して画面を記録 → 3 アプリの許可で起動アカウントとアプリを保存 → 4 起動の固定。画面の準備と記録は必ず利用者のアカウントで行う（ブラウザーのプロフィール・サインイン状態・ファイルの場所はWindowsのアカウントごとに別で、管理者のアカウントで記録すると利用者のアカウントでは同じように開けない。プロフィールの移植はサインイン状態が移らないため採らない）。
 - 仕事の範囲（2026-12-27利用者合意。`docs/企画_仕事の範囲` の全部。v1.24.19）: 仕事で使う場所の「ほか」を、なし・弱い・中・強いで守る。人が決めたことだけを `policy.json` に覚え、記録とアプリから分かる場所は毎回計算しなおす（`WorkRangePlan`）。固定で起動アカウントを相手にした Windows のアクセス権を書き、解除・初期化・アンインストールで自分が書いた行だけを外す（`WorkRangeFixer`・`FolderAcl`。印は HKLM の `Marks\Places`）。例外の中では持ち主のふつうの権利を戻す（ないと置きかえ方式の保存が拒まれる）。別の Windows のドライブには、中へ受け継ぐ行を決して書かない。記録した画面が開けなくなる変更は、変えた瞬間に拒む。記録にないサイト・ダウンロード・USBメモリーは、起動アカウントの管理の設定に書いて止める（`UserRangeFixer`。印は HKLM の `Marks\UserRange`。会社などの管理の設定がすでにあれば、その組には触れない）。許可がなくても動く Windows の道具は、AppLocker の拒否の行で止める（スタートメニューなどを支えるストアアプリの部品は、止めると Windows が使えなくなるため対象にしない）。「範囲を効かせて起動テスト」は、固定する前に範囲だけを効かせて記録した画面を開きなおし、「試しを終える」で外す（`MainForm.RangeTest`。残っている間は記録・固定を始めない）。
 - 起動の固定: `policy.json` の固定を立て、全アカウント共通のスタートアップに `--startup` 付きのショートカットを置く（解除で消す）。あわせて `BootSignInFixer` が、起動アカウントのパスワードを空に（画面で確認を取ったアカウントだけ）して自動サインインを設定し、起動するOSをこのWindows・選択画面の待ち時間0にする。固定する前の値は `policy.json` に残す。「解除する」は、かけたものを外すだけにし、固定する前の自動サインインと制限のサービスの起動方法へは戻さず、エクスプローラーも起動しなおさない（PCの再起動を案内する）。固定する前の値へ戻すのは、アンインストールの前と、固定が安定せず取り消すときだけ（2026-12-25利用者合意）。解除ではタスクバーの見た目には触れない（見直すのは記録・アプリの許可の保存・固定の流れの中だけ。2026-12-22利用者決定）。制限はWindowsが実際に反映したことまで確かめてから「解除しました」と出す。
 - PC起動時（`--startup`）: 画面を出さず、固定中かつ起動アカウントのときだけ `snapshot.json` を確認なしで再現して閉じる。それ以外は何もせず閉じる。管理者として動いていたアプリの再現は、起動アカウントが管理者のときだけ、管理者の許可を1回だけ求めて行う。インストール直後の自動起動は `--installed` 付き。
+- 見守り役（2026-12-28利用者合意、`Watcher`。`docs/仕様書_見守り役_v1.md`。実機で試して見直す）: 固定中の、固定したアカウントの間だけ、自分自身を `--watch` で起動して裏で動く。アプリが止まって Windows が窓を出したときに、理由と管理者が直す所を知らせ（`NoticeForm`）、`notices.jsonl` に残す（`NoticeLog`）。**知らせるだけで、止めない・閉じない・消さない。** 止めるのは Windows の役目とし、見守り役が落ちても守りが弱まらない形を保つ。窓が出ずに裏で止まっただけのものは `current.log` に残すだけにする。固定の解除に自分で気づいて終わる。システムログ記録（10章）とは分ける。
 - 管理者の設定（`policy.json`）は、管理者の画面が書き、利用者のアカウントは読むだけ。置き場所はアプリのフォルダー内の `admin` で、親の権限を引き継がず Administrators・SYSTEM だけが書き込める（Usersは読むだけ）。利用者も書き換えられる `data` の中には置かない（`data` ごと名前を変えられると設定がないことにされるため）。利用者のアカウントからの保存や管理者のアプリの起動は、管理者の許可を得た補助役（`AdminHelper`、自分自身を `--admin-helper` で昇格起動）が行う。
 
 ## 10. ログと記録

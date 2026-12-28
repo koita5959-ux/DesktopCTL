@@ -50,6 +50,8 @@ internal sealed class AppPermissionPanel : UserControl
     private List<string> _unconfirmed = new();
     /// <summary>記録しなおしたあとに開いたとき、チェックがどう変わったか（なければ空）。</summary>
     private string _reviewNote = string.Empty;
+    /// <summary>いま画面に出している内容のもとの設定。</summary>
+    private AdminPolicy _policyShown = new();
     private Profile? _record;
     /// <summary>今の記録で行った起動テストの結果（なければ null）。</summary>
     private LaunchTestRecord? _test;
@@ -150,7 +152,7 @@ internal sealed class AppPermissionPanel : UserControl
         _list.Columns.Add("カテゴリー", 150);
         _list.Columns.Add("見つけた場所", 110);
         _list.Columns.Add("実行ファイル", 380);
-        _list.Columns.Add("許可の範囲", 160);
+        _list.Columns.Add("許可の範囲", 280);
         _list.ColumnClick += (s, e) => SortBy(e.Column);
         _list.ItemCheck += (s, e) => RefuseIfRecorded(e);
         _list.ItemChecked += (s, e) => { UpdateCount(); QueueUpdateSteps(); };
@@ -317,6 +319,19 @@ internal sealed class AppPermissionPanel : UserControl
         });
     }
 
+    /// <summary>許可してあり、「仕事の範囲」で「使えない」にもしていないか（Windows は「使えない」を先に見るため、両方あれば止まる）。</summary>
+    private static bool AllowedNow(AdminPolicy policy, AdminPolicy.AllowedApp app) =>
+        app.Allowed && !AppCatalog.IsDenied(app.Key, policy.Range.DeniedApps);
+
+    /// <summary>
+    /// 「許可の範囲」の列。「仕事の範囲」と同じ見方で出す（2026-12-28 利用者の指摘。2つの画面で言うことが食い違わないように）。
+    /// </summary>
+    private string ScopeText(string key) =>
+        AppCatalog.IsDenied(key, _policyShown.Range.DeniedApps) ? "「仕事の範囲」で「使えない」に決めてある"
+        : AppCatalog.IsUnder(key, Environment.GetFolderPath(Environment.SpecialFolder.Windows)) &&
+          AppCatalog.Judge(_policyShown, new AdminPolicy.AllowedApp { Key = key }).Usable ? "許可がなくても動く（止めるのは「仕事の範囲」）"
+        : AppComposition.Describe(_composition.GetValueOrDefault(key), key);
+
     /// <summary>
     /// 起動テストがまだでも保存してよいか。前に保存した許可に、アプリを足すだけのときに限る（2026-12-28利用者合意。
     /// 画面を記録しなおすと、起動テストをするまで1つも足せなかった）。外すときと、最初の保存は、これまでどおり確かめてから。
@@ -325,7 +340,7 @@ internal sealed class AppPermissionPanel : UserControl
     {
         if (_test is { Entries.Count: > 0 } || AdminPolicy.Load() is not { AppsSavedAt: not null } policy) return false;
         var after = apps.Where(a => a.Allowed).ToList();
-        var before = policy.Apps.Where(a => a.Allowed).ToList();
+        var before = policy.Apps.Where(a => AllowedNow(policy, a)).ToList();
         return after.Any(a => !before.Any(b => b.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase))) &&
                before.All(b => after.FirstOrDefault(a => a.Key.Equals(b.Key, StringComparison.OrdinalIgnoreCase)) is { } kept
                    ? b.Components.All(c => kept.Components.Any(k => AppComposition.SamePath(k.Path, c.Path)))
@@ -546,7 +561,7 @@ internal sealed class AppPermissionPanel : UserControl
         {
             var c = (Candidate)item.Tag!;
             if (key.Length == 0 || c.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
-                item.SubItems[ColumnScope].Text = AppComposition.Describe(_composition.GetValueOrDefault(c.Key), c.Key);
+                item.SubItems[ColumnScope].Text = ScopeText(c.Key);
         }
     }
 
@@ -620,8 +635,8 @@ internal sealed class AppPermissionPanel : UserControl
 
     private void LoadApps()
     {
-        var policy = AdminPolicy.Load() ?? new AdminPolicy();
-        var candidates = new Dictionary<string, Candidate>(StringComparer.OrdinalIgnoreCase);
+        var policy = _policyShown = AdminPolicy.Load() ?? new AdminPolicy();
+        var candidates =new Dictionary<string, Candidate>(StringComparer.OrdinalIgnoreCase);
         // 許可範囲を保存したあとに画面を記録しなおしていれば、今の記録に合わせなおして出す。人が変えたチェックは残し、
         // 記録とぶつかるものだけ直す（2026-12-27利用者合意。もとは標準の状態に戻していた）。保存するまで実際の設定は変わらない。
         DateTime? recordedAt = null;
@@ -707,7 +722,7 @@ internal sealed class AppPermissionPanel : UserControl
         // 以前の版で保存したもの（保存日時なし）は、設定全体の更新日時で比べる。
         DateTime? appsSavedAt = policy.AppsSavedAt ?? (policy.Apps.Count > 0 ? policy.UpdatedAt : null);
         bool recordedAgain = recordedAt != null && appsSavedAt != null && recordedAt > appsSavedAt;
-        var saved = policy.Apps.ToDictionary(a => a.Key, a => a.Allowed, StringComparer.OrdinalIgnoreCase);
+        var saved = policy.Apps.ToDictionary(a => a.Key, a => AllowedNow(policy, a), StringComparer.OrdinalIgnoreCase);
         // 起動口のほうだけにチェックが入っていた保存は、ストアアプリの許可として引き継ぐ。
         foreach (var (alias, owner) in aliasOwners)
             if (saved.TryGetValue(alias, out bool aliasAllowed) && aliasAllowed)
@@ -739,7 +754,7 @@ internal sealed class AppPermissionPanel : UserControl
             item.SubItems.Add(c.Category);
             item.SubItems.Add(DescribeSource(c.Source));
             item.SubItems.Add(c.DisplayPath);
-            item.SubItems.Add(AppComposition.Describe(_composition.GetValueOrDefault(c.Key), c.Key));
+            item.SubItems.Add(ScopeText(c.Key));
             _list.Items.Add(item);
         }
         _list.EndUpdate();
@@ -750,7 +765,7 @@ internal sealed class AppPermissionPanel : UserControl
         // 保存してある内容。以前に確かめた印があれば、同じ内容の間は確かめ済みとする（記録しなおしたあとは確かめなおす）。
         if (recordedAgain)
         {
-            var old = policy.Apps.Where(a => a.Allowed).Select(a => a.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var old = policy.Apps.Where(a => AllowedNow(policy, a)).Select(a => a.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var now = _list.CheckedItems.Cast<ListViewItem>().ToList();
             var plus = now.Where(i => !old.Contains(((Candidate)i.Tag!).Key)).Select(i => i.Text).ToList();
             var minus = _list.Items.Cast<ListViewItem>().Where(i => !i.Checked && old.Contains(((Candidate)i.Tag!).Key)).Select(i => i.Text).ToList();
@@ -762,7 +777,7 @@ internal sealed class AppPermissionPanel : UserControl
         }
         if (!recordedAgain && policy.Apps.Count > 0)
         {
-            _savedContent = ContentOf(policy.Apps);
+            _savedContent = ContentOf(policy.Apps.Where(a => AllowedNow(policy, a)));
             if (policy.AppsTriedAt != null) _triedContent = _savedContent;
         }
 
@@ -1030,11 +1045,13 @@ internal sealed class AppPermissionPanel : UserControl
             return; // 確かめた内容と違う（ボタンは押せない状態のため、念のための確認）。
 
         // 保存の前に、変わることと、起動して確かめたかを見せて確認する（2026-12-22利用者合意：保存は利用者の確認必須）。
-        var before = policy.Apps.Where(a => a.Allowed).Select(a => a.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var before = policy.Apps.Where(a => AllowedNow(policy, a)).Select(a => a.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var after = apps.Where(a => a.Allowed).ToList();
+        // チェックを入れたものは、「仕事の範囲」の「使えない」も一緒に外す。残すと、許可したのに止まったままになる。
+        var lifted = after.Where(a => AppCatalog.IsDenied(a.Key, policy.Range.DeniedApps)).ToList();
         var plus = after.Where(a => !before.Contains(a.Key)).Select(a => a.Name).ToList();
         // 一覧に出していない古い起動口の行（v1.24.14 までの保存）は、使えなくなるものに数えない。
-        var minus = policy.Apps.Where(a => a.Allowed && !after.Any(x => x.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase)) &&
+        var minus = policy.Apps.Where(a => AllowedNow(policy, a) && !after.Any(x => x.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase)) &&
                 !(IsStoreAppAlias(a.Key) && !apps.Any(x => x.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase))))
             .Select(a => a.Name).ToList();
         var changedComposition = after.Where(a =>
@@ -1046,6 +1063,7 @@ internal sealed class AppPermissionPanel : UserControl
         string confirm = $"{_currentAccount} のアプリの許可を保存します。\n\n" +
                          (plus.Count > 0 ? "＋ 使えるようになる：" + string.Join("、", plus) + "\n" : "") +
                          (minus.Count > 0 ? "－ 使えなくなる：" + string.Join("、", minus) + "\n" : "") +
+                         (lifted.Count > 0 ? "※ 「仕事の範囲」の「使えない」も外れる：" + string.Join("、", lifted.Select(a => a.Name)) + "\n" : "") +
                          (changedComposition.Count > 0 ? "※ 構成が変わる：" + string.Join("、", changedComposition) + "\n" : "") +
                          (plus.Count + minus.Count + changedComposition.Count == 0 ? "許可するアプリは変わりません。\n" : "") +
                          (adds ? "\n今の記録では、まだ「起動テスト」と「関連チェック」をしていません。足したアプリが固定中に開けないときは、両方を済ませて保存しなおしてください。"
@@ -1065,9 +1083,19 @@ internal sealed class AppPermissionPanel : UserControl
         policy.Apps = apps;
         policy.AppsSavedAt = DateTime.Now;
         policy.AppsTriedAt = _triedAt;
+        if (lifted.Count > 0)
+        {
+            foreach (var a in lifted)
+                policy.Range.DeniedApps.RemoveAll(d => AppCatalog.IsDenied(a.Key, new[] { d }));
+            // 範囲が変わった印（範囲を効かせた起動テストの、やりなおしの目印）。記録しなおしの見直しがまだなら、その印は残す。
+            if (policy.RangeSavedAt != null && !SetupProgress.NeedsReview(policy, _record, SetupProgress.Range)) policy.RangeSavedAt = DateTime.Now;
+            ExecutionLogger.Info($"AppPermission: 「仕事の範囲」の「使えない」も外す [{string.Join(", ", lifted.Select(a => a.Key))}]");
+        }
 
         if (await _savePolicy(policy))
         {
+            _policyShown = AdminPolicy.Load() ?? policy;
+            RefreshScope(string.Empty);
             _savedContent = _triedContent = ContentOf(apps);
             if (adds) ExecutionLogger.Info($"AppPermission: 起動テストの前に、足すだけの保存をした [{string.Join(", ", plus)}]");
             foreach (var a in apps.Where(a => a.Allowed))

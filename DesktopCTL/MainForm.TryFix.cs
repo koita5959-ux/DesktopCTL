@@ -76,8 +76,29 @@ public partial class MainForm
 
     // ===== 画面 =====
 
+    /// <summary>「試して直す」に出している内容の、もとのファイルの時刻。</summary>
+    private (DateTime Notices, DateTime Policy) _tryShown;
+
+    private static (DateTime Notices, DateTime Policy) TryFiles() =>
+        (File.GetLastWriteTimeUtc(NoticeLog.FilePath), File.GetLastWriteTimeUtc(AdminPolicy.PolicyPath));
+
+    /// <summary>お知らせの OK などで前に出たとき、開いたままの「試して直す」と左の印を、今の内容にする（2026-12-28 利用者の依頼）。</summary>
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        if (_isAdminAccount || !CanManage || _isBusy || _trialForm != null || !CanFocus) return;
+        BeginInvoke(() =>
+        {
+            // 質問や確認の窓を出している間（CanFocus が false）は触らない。
+            if (IsDisposed || _isBusy || !CanFocus || !_content.Enabled || _tryShown == TryFiles()) return;
+            if (_currentPage >= 0 && _currentPage < _pages.Count && _pages[_currentPage].Title == TryFixTitle) RefreshPage();
+            else { _tryShown = TryFiles(); UpdateReviewMarks(); }
+        });
+    }
+
     private Control BuildTryFixPage()
     {
+        _tryShown = TryFiles();
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
         var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
@@ -128,6 +149,7 @@ public partial class MainForm
         var items = latest == null ? new List<FixItem>() : FixItem.FromTrial(latest, policy, record);
         FixItem.ApplyAnswers(items, trials);
         var open = items.Where(i => i.Decided == null).ToList();
+        var handled = HandledList.Build(policy, record, PcLayout.Read(), trials);
         // 自動で動いただけのものしか残っていなければ、結果を開きなおさせるほどのことではない。
         if (latest != null && _tryClosed != latest.StartedAt && (open.Any(i => !i.Auto) || _tryJustEnded == latest.StartedAt))
             BuildResult(latest);
@@ -146,11 +168,11 @@ public partial class MainForm
             notice.Text = (trial.Interrupted ? "この試しは、途中で終わりました（PCの再起動やサインアウトなど）。そこまでの結果です。\n" : "") +
                 (asks > 0 ? head + $"直すか決めるもの {asks}件\n上から順に、1つずつ聞きます。分からないものは「あとで決める」で進めます。"
                 : stopped + troubled == 0 ? head + "止まったもの 0件・困った 0件\nこの試しでは、止まったものも、困ったこともありませんでした。試していない操作のことは、まだ分かりません。"
-                : head + $"止まったもの {stopped}件・困った {troubled}件\nどれも、もう決めてあります。変えるときは、行を選んで「選んだものを決めなおす」を押してください。");
+                : head + $"止まったもの {stopped}件・困った {troubled}件\nどれも、もう決めてあります。変えるときは、下の「これまでの扱い」で行を選んで「選んだものを決めなおす」を押してください。");
             AddRow(page, notice);
 
             var lists = new List<ListView>();
-            var btnOne = PageButton("選んだものを決めなおす", 190);
+            var btnOne = PageButton("選んだものだけ決める", 190);
             btnOne.Enabled = false;
             FixItem? Selected() => lists.SelectMany(l => l.SelectedItems.Cast<ListViewItem>()).FirstOrDefault()?.Tag as FixItem;
             void ItemList(string title, string column, List<FixItem> rows)
@@ -180,8 +202,9 @@ public partial class MainForm
                 lists.Add(list);
                 AddRow(page, list);
             }
-            ItemList("使おうとして、止まったもの", "起きたこと", items.Where(i => i.Kind != FixItem.ItemKind.Used).ToList());
-            ItemList("記録した画面にないのに、使えたもの", "使えたもの", items.Where(i => i.Kind == FixItem.ItemKind.Used).ToList());
+            // 上には、まだ決めていないものだけを出す。決めたものは「これまでの扱い」に出る。
+            ItemList("使おうとして、止まったもの", "起きたこと", open.Where(i => i.Kind != FixItem.ItemKind.Used).ToList());
+            ItemList("記録した画面にないのに、使えたもの", "使えたもの", open.Where(i => i.Kind == FixItem.ItemKind.Used).ToList());
             if (lists.Count > 0)
             {
                 btnOne.Click += async (_, _) => { if (Selected() is { } one) await DecideAsync(trial, new() { one }, single: true); };
@@ -228,31 +251,35 @@ public partial class MainForm
         {
             var fresh = NewNotices(policy, trials);
             var lastFix = trials.LastOrDefault(t => t.Fixes.Count > 0);
-            bool retry = lastFix is { Undone: false } && !(latest?.StartedAt > lastFix.FixedAt);
+            // 直したあとに、ほかの画面で変えていれば、その直しを確かめるようには勧めない。
+            var standing = handled.Where(h => !h.Stale && lastFix?.Fixes.Any(f => f.Target.Equals(h.Key, StringComparison.OrdinalIgnoreCase)) == true && h.At == lastFix?.FixedAt).ToList();
+            bool retry = lastFix is { Undone: false } && standing.Count > 0 && !(latest?.StartedAt > lastFix.FixedAt);
             AddRow(page, new StepBar(retry ? 3 : 0));
             int count = fresh.Sum(i => i.Times.Count);
-            notice.Text = (retry ? "直しました。もう一度試して、開けるか確かめてください。" : fresh.Count > 0 ? $"まだ決めていないお知らせが {count}件あります。" : "新しいお知らせはありません。") +
+            notice.Text = (retry ? $"{lastFix!.FixedAt:MM/dd HH:mm} に {string.Join("、", standing.Select(h => h.What).Distinct())} を直しました。もう一度試して、直ったか確かめてください。"
+                    : fresh.Count > 0 ? $"まだ決めていないお知らせが {count}件あります。" : "対応が必要なお知らせはありません。") +
                 (fresh.Count > 0 ? (retry ? $"\nほかに、まだ決めていないお知らせが {count}件あります。" : $"\nまとめると {fresh.Count}種類です。このまま直すことも、もう一度試してから直すこともできます。")
                     : retry ? "" : "\n「試しを始める」を押して、いつもの仕事をひと通り行うと、止まったものをここで直せます。");
             AddRow(page, notice);
             if (fresh.Count > 0)
             {
-                AddRow(page, Heading("新しいお知らせ"));
-                var list = TryList(("起きたこと", 290), ("回数", 50), ("最後", 95), ("分かっていること", 310));
+                AddRow(page, Heading($"対応が必要なもの（{fresh.Count}種類）"));
+                var list = TryList(("起きたこと", 215), ("何か", 220), ("理由", 185), ("回数", 45), ("最後", 90));
                 foreach (var i in fresh)
                 {
-                    var row = new ListViewItem(i.Title) { UseItemStyleForSubItems = false, ForeColor = i.Auto ? UndecidedColor : ForbidColor };
+                    var row = new ListViewItem(i.Title) { UseItemStyleForSubItems = false, ForeColor = i.Auto ? UndecidedColor : ForbidColor, Tag = DetailOf(i) };
                     if (!i.Auto) row.Font = new Font(Font, FontStyle.Bold);
                     var color = i.Auto ? UndecidedColor : SystemColors.ControlText;
+                    row.SubItems.Add(AboutOf(i), color, list.BackColor, Font);
+                    row.SubItems.Add(i.Known, color, list.BackColor, Font);
                     row.SubItems.Add($"{i.Times.Count}回", color, list.BackColor, Font);
                     row.SubItems.Add($"{i.Last:MM/dd HH:mm}", color, list.BackColor, Font);
-                    row.SubItems.Add(i.Known, color, list.BackColor, Font);
                     list.Items.Add(row);
                 }
                 FitHeight(list, 8);
                 AddRow(page, list);
+                AddDetail(list, row => (string)row.Tag!);
             }
-            AddDecided();
             AddHistory();
             AddRow(page, Note("「試しを始める」を押すと、この画面は閉じて、管理者の操作はできなくなります。いつもの仕事をひと通り行ってください。"));
             var buttons = new List<Button>();
@@ -271,48 +298,65 @@ public partial class MainForm
             Bottom(btnUndo, buttons.ToArray());
         }
 
-        // 「使わない」と決めたものは質問に出ないため、考えが変わったときの入口をここに置く。
-        void AddDecided()
+        // 決めたことを1件ずつ出す。「使わない」と決めたものもここに入り、考えが変わったときの入口（決めなおす）を兼ねる。
+        // 今の設定と合わなくなったものはグレーにする（2026-12-28 利用者の依頼）。
+        void AddHistory()
         {
-            var decided = DecidedNotices(policy);
-            if (decided.Count == 0) return;
-            AddRow(page, Heading("「使わない」と決めたもの"));
-            var list = TryList(("名前", 340), ("分かっていること", 405));
-            foreach (var i in decided)
-                list.Items.Add(new ListViewItem(new[] { i.Name, i.Reason!.Short }) { Tag = i });
-            FitHeight(list, 4);
+            AddRow(page, Heading("これまでの扱い"));
+            var list = TryList(("日時", 90), ("何を", 185), ("決めたこと", 200), ("今の状態", 185), ("きっかけ", 95));
+            foreach (var h in handled)
+                list.Items.Add(new ListViewItem(new[] { $"{h.At:MM/dd HH:mm}", h.What, h.Decision, h.Now, h.From }) { Tag = h, ForeColor = h.Stale ? UndecidedColor : SystemColors.ControlText });
+            if (list.Items.Count == 0) list.Items.Add(new ListViewItem(new[] { "―", "まだありません" }) { ForeColor = UndecidedColor });
+            FitHeight(list, 8);
             AddRow(page, list);
+            AddDetail(list, row => (row.Tag as HandledRow)?.Detail ?? string.Empty);
+            if (handled.Any(h => h.Stale))
+                AddRow(page, Note("※グレーの行は、決めたあとに「アプリの許可」「仕事の範囲」「画面の記録」などで変わり、今の設定と合わなくなったものです。"));
+
+            // 決めなおせるのは、今もその決まりが生きているもの。
+            var again = DecidedNotices(policy).Select(i => (Trial: (TrialRecord?)null, Item: i))
+                .Concat(items.Where(i => i.Decided != null).Select(i => (Trial: latest, Item: i))).ToList();
             var btnAgain = PageButton("選んだものを決めなおす", 190);
             btnAgain.Enabled = false;
-            async Task Again() { if (list.SelectedItems.Count > 0) await DecideAsync(null, new() { (FixItem)list.SelectedItems[0].Tag! }, single: true); }
-            list.SelectedIndexChanged += (_, _) => btnAgain.Enabled = list.SelectedItems.Count > 0;
+            (TrialRecord? Trial, FixItem Item)? Selected() =>
+                list.SelectedItems.Count > 0 && list.SelectedItems[0].Tag is HandledRow { Stale: false, Key.Length: > 0 } h &&
+                again.FindIndex(a => a.Item.Key.Equals(h.Key, StringComparison.OrdinalIgnoreCase)) is >= 0 and var at ? again[at] : null;
+            async Task Again() { if (Selected() is { } one) await DecideAsync(one.Trial, new() { one.Item }, single: true); }
+            list.SelectedIndexChanged += (_, _) => btnAgain.Enabled = Selected() != null;
             list.DoubleClick += async (_, _) => await Again();
             btnAgain.Click += async (_, _) => await Again();
             AddRow(page, ButtonRow(btnAgain));
         }
 
-        void AddHistory()
+        // 一覧の列に入りきらない分を、選んだ行について下に出す。
+        void AddDetail(ListView list, Func<ListViewItem, string> text)
         {
-            AddRow(page, Heading("これまでの試し"));
-            var list = TryList(("日時", 235), ("止まった・困った", 135), ("結果", 375));
-            foreach (var t in trials.Where(t => t.EndedAt != null).Reverse())
+            var box = AddRow(page, new Label
             {
-                var (stopped, troubled) = Counts(t);
-                int n = stopped + troubled;
-                var row = new ListViewItem(t.FromNotices ? $"{t.StartedAt:MM/dd HH:mm}（お知らせから）" : $"{t.StartedAt:MM/dd HH:mm}（{t.Minutes}分）") { UseItemStyleForSubItems = false };
-                row.SubItems.Add(t.FromNotices ? "―" : $"{n}件", t.FromNotices ? UndecidedColor : n == 0 ? UsableColor : ForbidColor, list.BackColor, new Font(Font, FontStyle.Bold));
-                row.SubItems.Add((t.Interrupted ? "途中で終わりました　" : "") +
-                    (t.Undone ? "直したあと、元に戻しました" : t.Fixes.Count > 0 ? $"{t.Fixes.Count}つ直しました" : t.Answers.Count > 0 ? "決めました（変えたものはありません）" : n == 0 ? "止まりませんでした" : "まだ決めていません"));
-                list.Items.Add(row);
-            }
-            if (list.Items.Count == 0) list.Items.Add(new ListViewItem("まだ試していません") { ForeColor = UndecidedColor });
-            FitHeight(list, 4);
-            AddRow(page, list);
+                AutoSize = true, MinimumSize = new Size(770, 0), MaximumSize = new Size(770, 0), BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle,
+                Padding = new Padding(8, 6, 8, 6), Margin = new Padding(0, 0, 0, 8), UseMnemonic = false
+            });
+            const string guide = "行を選ぶと、ここに詳しい内容が出ます。";
+            box.Text = guide;
+            list.SelectedIndexChanged += (_, _) => box.Text = list.SelectedItems.Count > 0 && text(list.SelectedItems[0]) is { Length: > 0 } detail ? detail : guide;
         }
     }
 
+    private static string AboutOf(FixItem i) =>
+        i.Kind == FixItem.ItemKind.Screen ? "記録した画面" : i.Target.Length > 0 ? HandledList.About(i.Target) : "どのアプリかは分かりません";
+
+    /// <summary>「対応が必要なもの」で選んだ1つの、詳しい内容。</summary>
+    private static string DetailOf(FixItem i) =>
+        $"{i.Title}\n何か：{AboutOf(i)}\n理由：{i.Reason?.Reason ?? i.Known}" + (i.Auto ? "サインインのすぐあとに、自動で動こうとしたものです。" : "") +
+        $"\n起きた時刻：{string.Join("、", i.Times.OrderByDescending(t => t).Take(5).Select(t => $"{t:MM/dd HH:mm:ss}"))}" + (i.Times.Count > 5 ? $" ほか（全部で{i.Times.Count}回）" : "") +
+        (i.Target.Length > 0 ? $"\n場所：{i.Target}" : "") +
+        "\nどうするか：" + (i.Auto ? "仕事で使っていなければ、このままで構いません。「お知らせから直す」を押すと、「使わない」として下の「これまでの扱い」へ移ります。"
+            : i.Reason?.CanUse == true ? "「お知らせから直す」を押して、使えるようにするか、使わないかを決めます。"
+            : i.Reason?.PlaceNote is { } place ? $"使えるようにはできません（{place}）。「お知らせから直す」で確認済みにします。"
+            : "「お知らせから直す」を押すと、できることを見られます。");
+
     /// <summary>止まったものの種類の数と、「困った」の数（自動で動いただけのものは数えない）。</summary>
-    private static (int Stopped, int Troubled) Counts(TrialRecord t) =>
+    internal static (int Stopped, int Troubled) Counts(TrialRecord t) =>
         (t.Stopped.Where(n => n.Kind != NoticeLog.KindScreen).GroupBy(n => n.Target.Length > 0 ? n.Target : n.WindowTitle, StringComparer.OrdinalIgnoreCase).Count(g => !g.All(n => n.Auto)), t.Troubles.Count);
 
     private static ListView TryList(params (string Title, int Width)[] columns)

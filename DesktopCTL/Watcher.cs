@@ -22,8 +22,11 @@ internal sealed class Watcher
     /// <summary>止まった記録1つ。</summary>
     internal sealed record Block(DateTime At, string Target, bool IsPackage);
 
-    /// <summary>Windows が出した窓。At は、窓を出したプログラムが始まった時刻か、窓に気づいた時刻。</summary>
-    internal sealed record Dialog(DateTime At, string Process, string Class, string Title);
+    /// <summary>
+    /// Windows が出した窓。At は、窓を出したプログラムが始まった時刻か、窓に気づいた時刻。
+    /// ByHand は、窓が出る直前に人の操作があったか（人が開こうとしたものと見る）。
+    /// </summary>
+    internal sealed record Dialog(DateTime At, string Process, string Class, string Title, bool ByHand = false);
 
     private static readonly (string Log, string Ids)[] Logs =
     {
@@ -42,12 +45,14 @@ internal sealed class Watcher
     private readonly List<(Dialog Dialog, DateTime SeenAt)> _pending = new();
     private HashSet<(IntPtr, int)> _windows = new();
     private readonly HashSet<string> _shown = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Queue<NoticeLog.Entry> _queue = new();
+    private readonly List<NoticeLog.Entry> _queue = new();
+    /// <summary>いま出ている知らせ（見回りと画面の両方から触るため、使うときは lock する）。</summary>
+    private readonly List<string> _open = new();
+    private const int MaxOpen = 5;
     private AdminPolicy _policy;
     private DateTime _policyTime;
     private bool _firstScan = true;
     private Control? _ui;
-    private NoticeForm? _form;
 
     // ===== 入口 =====
 
@@ -227,9 +232,12 @@ internal sealed class Watcher
             var seen = DateTime.Now;
             // 知らせのために始まるプログラムなら、始まった時刻のほうが、止まった時刻に近い（見守り役より先に出ていた窓も合わせられる）。
             bool useStart = cls == ProxyClass && began is { } b && (_firstScan || seen - b < TimeSpan.FromSeconds(5));
-            var dialog = new Dialog(useStart ? began!.Value : seen, name, cls, SystemLogRecorder.OneLine(text.ToString(), 200));
+            // 見守り役より先に出ていた窓は、人の操作で出たものか分からない（サインイン直後の自動の起動が多い）。
+            double input = SecondsSinceInput();
+            bool byHand = !_firstScan && input is >= 0 and <= 3;
+            var dialog = new Dialog(useStart ? began!.Value : seen, name, cls, SystemLogRecorder.OneLine(text.ToString(), 200), byHand);
             _pending.Add((dialog, seen));
-            ExecutionLogger.Detail(() => $"Watcher: 窓に気づいた {name}「{dialog.Title}」 class={cls} 基準の時刻={dialog.At:HH:mm:ss.fff}");
+            ExecutionLogger.Detail(() => $"Watcher: 窓に気づいた {name}「{dialog.Title}」 class={cls} 基準の時刻={dialog.At:HH:mm:ss.fff} 最後の操作からの秒={input:F1} 人の操作={byHand}");
             return true;
         }, IntPtr.Zero);
         _windows = now;
@@ -332,49 +340,85 @@ internal sealed class Watcher
             At = block?.At ?? dialog.At, Kind = block != null ? NoticeLog.KindApp : NoticeLog.KindMessage,
             Name = name, Reason = reason.Reason, Fix = reason.Fix, Target = block?.Target ?? string.Empty, WindowTitle = dialog.Title
         };
-        if (block != null && block.At - _signedIn < TimeSpan.FromSeconds(60))
+        if (block != null && !dialog.ByHand && block.At - _signedIn < TimeSpan.FromSeconds(60))
         {
             entry.Reason += "\nサインインのすぐあとに、自動で動こうとしたものです。";
             entry.Auto = true;
         }
         // 「試して直す」で「使わない」「このまま」に決めたもの。自動で動いただけなら窓を出さず、そうでなければ短い知らせにする。
         entry.Decided = block != null && reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave);
-        entry.Shown = !(entry.Decided && entry.Auto) && _shown.Add(KeyOf(entry.Target, entry.WindowTitle));
+        // 人が開こうとしたものは毎回知らせる（2026-12-28 利用者の指摘。2回目から何も出ず、止まった理由が分からなかった）。
+        // 同じ知らせがまだ出ているか待っている間と、自動で動いたものの2回目からは、記録だけにする。
+        string key = KeyOf(entry.Target, entry.WindowTitle);
+        bool first = _shown.Add(key);
+        bool waiting = _queue.Any(q => KeyOf(q.Target, q.WindowTitle).Equals(key, StringComparison.OrdinalIgnoreCase));
+        lock (_open) waiting |= _open.Contains(key, StringComparer.OrdinalIgnoreCase);
+        entry.Shown = !(entry.Decided && entry.Auto) && !waiting && (first || dialog.ByHand);
         NoticeLog.Add(entry);
-        ExecutionLogger.Info($"Watcher: {(entry.Shown ? "知らせる" : entry.Decided && entry.Auto ? "記録だけ（このままに決めてある）" : "記録だけ（このサインインで知らせ済み）")} {name} target={entry.Target} 窓=「{dialog.Title}」 " +
-                             $"止まった時刻={block?.At:HH:mm:ss.fff} 窓の時刻={dialog.At:HH:mm:ss.fff}");
-        if (entry.Shown) _queue.Enqueue(entry);
+        string how = entry.Shown ? "知らせる"
+            : entry.Decided && entry.Auto ? "記録だけ（このままに決めてある）"
+            : waiting ? "記録だけ（同じ知らせが出ている）" : "記録だけ（このサインインで知らせ済み）";
+        ExecutionLogger.Info($"Watcher: {how} {name} target={entry.Target} 窓=「{dialog.Title}」 " +
+                             $"止まった時刻={block?.At:HH:mm:ss.fff} 窓の時刻={dialog.At:HH:mm:ss.fff} 人の操作={dialog.ByHand}");
+        if (entry.Shown) _queue.Add(entry);
     }
 
     // ===== 知らせの窓 =====
 
-    /// <summary>再現や、管理者の操作の途中には出さない。1つずつ出す。</summary>
+    /// <summary>
+    /// 再現や、管理者の操作の途中には出さない。人が開こうとしたものは、前の知らせが残っていても、少しずらして出す。
+    /// 自動で動いたものは、前の知らせが閉じられてから出す。
+    /// </summary>
     private void ShowNext()
     {
-        if (_queue.Count == 0 || _form != null || DateTime.Now - _startedAt < TimeSpan.FromSeconds(3) || Program.IsRestoreRunning()) return;
+        if (_queue.Count == 0 || DateTime.Now - _startedAt < TimeSpan.FromSeconds(3) || Program.IsRestoreRunning()) return;
+        int open;
+        lock (_open) open = _open.Count;
+        if (open >= MaxOpen) return;
+        int next = open == 0 ? 0 : _queue.FindIndex(q => !q.Auto);
+        if (next < 0) return;
         if (EventWaitHandle.TryOpenExisting(Program.BusyName, out var busy))
         {
             busy.Dispose();
             return;
         }
-        var entry = _queue.Dequeue();
+        var entry = _queue[next];
+        _queue.RemoveAt(next);
+        string key = KeyOf(entry.Target, entry.WindowTitle);
         _ui!.Invoke(() =>
         {
-            var form = new NoticeForm(entry, quiet: true);
+            var form = new NoticeForm(entry, quiet: true, step: open);
+            var at = DateTime.Now;
             form.FormClosed += (_, _) =>
             {
-                ExecutionLogger.Info($"Watcher: 知らせが閉じられた {entry.Name} 出していた秒={(DateTime.Now - _formAt).TotalSeconds:F0}");
-                _form = null;
+                ExecutionLogger.Info($"Watcher: 知らせが閉じられた {entry.Name} OK={form.Accepted} 出していた秒={(DateTime.Now - at).TotalSeconds:F0}");
+                lock (_open) _open.Remove(key);
+                if (form.Accepted) OpenMain();
                 form.Dispose();
             };
-            _formAt = DateTime.Now;
-            _form = form;
             form.Show();
+            lock (_open) _open.Add(key);
         });
-        ExecutionLogger.Info($"Watcher: 知らせを出した {entry.Name} 待っている知らせ={_queue.Count}");
+        ExecutionLogger.Info($"Watcher: 知らせを出した {entry.Name} 出ている知らせ={open + 1} 待っている知らせ={_queue.Count}");
     }
 
-    private DateTime _formAt;
+    /// <summary>
+    /// 知らせの OK のあと、DesktopCTL の画面を開く（2026-12-28 利用者の指示）。開いていれば、その画面が前に出る（Program.ShowExistingInstance）。
+    /// 開くのは閲覧だけの画面で、直すには今までどおり「管理者指定起動」が要る。
+    /// </summary>
+    private static void OpenMain()
+    {
+        try
+        {
+            string self = Environment.ProcessPath ?? Application.ExecutablePath;
+            using var process = Process.Start(new ProcessStartInfo(self) { WorkingDirectory = Path.GetDirectoryName(self), UseShellExecute = false });
+            ExecutionLogger.Info($"Watcher: 知らせの OK で DesktopCTL を開く pid={process?.Id}");
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("Watcher: 知らせの OK で DesktopCTL を開けなかった", ex);
+        }
+    }
 
     private static double SecondsSinceInput()
     {

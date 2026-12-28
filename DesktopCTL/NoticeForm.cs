@@ -12,10 +12,17 @@ internal sealed class NoticeForm : Form
     private readonly bool _quiet;
     protected override bool ShowWithoutActivation => _quiet;
 
+    /// <summary>OK で閉じたか（右上の × で閉じたときは false）。</summary>
+    public bool Accepted { get; private set; }
+
+    private readonly int _step;
+
     /// <param name="quiet">前面を奪わずに右下へ出す（見守り役）。false なら、画面の中央へふつうに出す（撮りなおし）。</param>
-    public NoticeForm(NoticeLog.Entry entry, bool quiet)
+    /// <param name="step">すでに出ている知らせの数。その分だけ、左上へずらして重ねる。</param>
+    public NoticeForm(NoticeLog.Entry entry, bool quiet, int step = 0)
     {
         _quiet = quiet;
+        _step = step;
         Text = Caption;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = ShowInTaskbar = false;
@@ -44,7 +51,10 @@ internal sealed class NoticeForm : Form
 
         Line(Heading(entry), 13F, FontStyle.Bold);
         Line(entry.Decided ? "管理者が確認済みです。" : "理由：" + entry.Reason);
-        var ask = Line(entry.Decided ? "閉じて、作業を続けてください。あなたの操作の間違いではありません。" : "この画面を撮って、管理者に渡してください（Windows ＋ Shift ＋ S）。\n撮ったら閉じて、作業を続けられます。あなたの操作の間違いではありません。", bottom: 12);
+        string after = quiet ? "OK を押してください。DesktopCTL が開きます。" : "閉じて、作業を続けられます。";
+        var ask = Line(entry.Decided
+            ? (quiet ? after : "閉じて、作業を続けてください。") + "\nあなたの操作の間違いではありません。"
+            : "この画面を撮って、管理者に渡してください（Windows ＋ Shift ＋ S）。\n撮ったら" + after + "\nあなたの操作の間違いではありません。", bottom: 12);
         ask.BackColor = ColorTranslator.FromHtml("#E3EEEA");
         ask.Padding = new Padding(10, 8, 10, 8);
         ask.MinimumSize = new Size(width, 0);
@@ -56,10 +66,11 @@ internal sealed class NoticeForm : Form
         Line($"{entry.At:yyyy/MM/dd HH:mm:ss}　アカウント {entry.Account}　PC {entry.Pc}　{entry.Version}" +
              (entry.Target.Length > 0 ? "\n" + entry.Target : "") +
              (entry.WindowTitle.Length > 0 ? $"\nWindows の表示：「{entry.WindowTitle}」" : ""), 8.5F, color: "#666666");
-        var close = new Button { Text = "閉じる", Size = new Size(110, 32), Anchor = AnchorStyles.Right, Margin = new Padding(0) };
-        close.Click += (_, _) => Close();
+        var close = new Button { Text = quiet ? "OK" : "閉じる", Size = new Size(110, 32), Anchor = AnchorStyles.Right, Margin = new Padding(0) };
+        close.Click += (_, _) => { Accepted = true; Close(); };
         page.Controls.Add(close);
-        CancelButton = close;
+        // Esc で DesktopCTL が開いてしまわないよう、見守り役の知らせでは割り当てない。
+        if (!quiet) CancelButton = close;
         Controls.Add(page);
     }
 
@@ -78,6 +89,7 @@ internal sealed class NoticeForm : Form
         var area = (Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea;
         // 「試して直す」の小さい窓が出ていれば、その上に置く（重ねない）。
         int bottom = TrialForm.TopOnScreen(area) ?? area.Bottom;
-        Location = new Point(area.Right - Width - 16, Math.Max(area.Top, bottom - Height - 16));
+        int shift = _step * 32;
+        Location = new Point(Math.Max(area.Left, area.Right - Width - 16 - shift), Math.Max(area.Top, bottom - Height - 16 - shift));
     }
 }

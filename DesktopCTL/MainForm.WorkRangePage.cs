@@ -19,6 +19,33 @@ public partial class MainForm
     private WorkRange? _rangeDraft;
     /// <summary>「できること」で変えた、アプリの扱い（保存してある扱いと違うものだけ）。</summary>
     private readonly Dictionary<string, bool> _appChoice = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>保存していない変更が、どの保存をもとにしているか。</summary>
+    private string? _draftRangeBase;
+    private DateTime? _draftAppsBase;
+
+    /// <summary>
+    /// ほかの画面（アプリの許可・試して直す・記録に合わせる）で保存されていたら、古い内容をもとにした変更を捨てる
+    /// （2026-12-28 利用者の指摘。残したまま保存すると、ほかの画面で直した分が元に戻っていた）。捨てた変更があれば true。
+    /// </summary>
+    private bool DropStaleDraft(AdminPolicy policy)
+    {
+        string saved = policy.Range.ToJson();
+        bool dropped = false;
+        if (_rangeDraft != null && _draftRangeBase != saved)
+        {
+            dropped = _rangeDraft.ToJson() != _draftRangeBase;
+            _rangeDraft = null;
+        }
+        if (_draftAppsBase != policy.AppsSavedAt)
+        {
+            dropped |= _appChoice.Count > 0;
+            _appChoice.Clear();
+        }
+        _draftRangeBase = saved;
+        _draftAppsBase = policy.AppsSavedAt;
+        if (dropped) ExecutionLogger.Info("WorkRange: ほかの画面で保存されたため、保存していない変更を取り消した");
+        return dropped;
+    }
 
     private static Color LevelColor(Level? level) => level switch
     {
@@ -33,6 +60,7 @@ public partial class MainForm
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
         var record = LoadRecord();
         var layout = PcLayout.Read();
+        bool dropped = DropStaleDraft(policy);
         var range = _rangeDraft ??= policy.Range.Copy();
         var apps = new WorkRangeApps(policy, record);
         apps.Clean(_appChoice);
@@ -182,6 +210,8 @@ public partial class MainForm
             var denied = RecordConsistency.DeniedButRecorded(range, record);
             var newDrives = plan.NewDrives();
             var lines = new List<string>();
+            if (dropped)
+                lines.Add("ほかの画面で設定を保存したため、今の設定を出しなおしました。ここで保存していなかった変更は取り消しました。");
             if (review)
             {
                 var auto = plan.AutoPlaces();

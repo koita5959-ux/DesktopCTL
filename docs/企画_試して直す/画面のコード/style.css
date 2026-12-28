@@ -27,3 +27,7 @@ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #999}
 .menu{position:absolute;right:16px;bottom:142px;width:300px;background:#fff;border:1px solid #888;border-radius:6px;box-shadow:0 5px 18px #0005;padding:6px 0}.menu div{padding:7px 15px}.menu .h{color:#666;border-bottom:1px solid #ddd}
 .ask{background:#fff;border:1px solid #BBB;padding:14px 18px;line-height:1.7}.ask .q{font-size:16px;font-weight:700;margin:2px 0 6px}
 .choice{display:flex;border:1px solid #BBB;border-radius:5px;margin-top:9px;background:#FDFDFD;overflow:hidden}.choice b{width:190px;padding:11px 14px;background:#F3F5F4;border-right:1px solid #DDD;font-size:13px}.choice span{padding:11px 14px;flex:1}.choice.now{border:2px solid #0067C0}.choice.now b{background:#CCE4F7}
+.map{width:1040px;margin:auto;background:var(--page);border-radius:8px;padding:18px 22px;line-height:1.6}
+.steps{display:flex;align-items:stretch;margin:8px 0 6px}.steps>div{flex:1;background:#fff;border:1px solid #AAA;border-radius:6px;padding:10px 12px}.steps>i{font-style:normal;align-self:center;padding:0 7px;color:#666;font-size:16px}.steps b{display:block;font-size:14px;margin-bottom:3px}.steps .new{border:2px solid var(--head);background:#E3EEEA}
+.back{border:2px solid var(--view);border-top:0;height:20px;margin:0 9% 0 27%;border-radius:0 0 8px 8px}.backtext{text-align:center;color:var(--view);font-weight:700;margin:4px 0 12px}
+.two{display:flex;gap:18px}.two>div{flex:1}

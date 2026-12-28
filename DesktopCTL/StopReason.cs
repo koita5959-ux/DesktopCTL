@@ -40,10 +40,11 @@ internal sealed record StopReason(StopKind Kind, string Name, string? Owner = nu
         bool restricted = isPackage
             ? new[] { "_8wekyb3d8bbwe!App", "_cw5n1h2txyewy!App" }.Any(tail => AppCatalog.IsRestrictedTool(target + tail))
             : AppCatalog.IsRestrictedTool(target);
-        if (restricted)
-            return new(StopKind.Tool, name);
+        // 制限を変えられる道具でも、管理者が許可したものは「止めてある」と言わない。
         if (isPackage ? AppCatalog.IsPackageUsable(policy, target) : AppCatalog.IsPathUsable(policy, target))
             return new(StopKind.AllowedButStopped, name);
+        if (restricted)
+            return new(StopKind.Tool, name);
         if (!isPackage && AppLockerRestriction.UserLocationReason(target) is { } place)
             return new(StopKind.Place, name, PlaceNote: place);
         if (!isPackage && policy.Apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, target)) is { } owner)
@@ -52,7 +53,7 @@ internal sealed record StopReason(StopKind Kind, string Name, string? Owner = nu
     }
 
     /// <summary>選ぶだけで「使える」にできるか。</summary>
-    public bool CanUse => Kind is StopKind.NotAllowed or StopKind.PartOfAllowed or StopKind.Denied;
+    public bool CanUse => Kind is StopKind.NotAllowed or StopKind.PartOfAllowed or StopKind.Denied or StopKind.Tool;
 
     /// <summary>お知らせの窓に出す理由。</summary>
     public string Reason => Kind switch

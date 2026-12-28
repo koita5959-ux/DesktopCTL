@@ -46,6 +46,11 @@ public partial class MainForm
         return items.Where(i => i.Decided == null).ToList();
     }
 
+    /// <summary>お知らせに出たもののうち、「使わない」と決めてあり、今も「使える」に変えられるもの。</summary>
+    private static List<FixItem> DecidedNotices(AdminPolicy policy) =>
+        FixItem.FromNotices(NoticeLog.Read().Where(n => n.Account.Equals(AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase)), policy)
+            .Where(i => i.Decided != null && i.Reason?.CanUse == true).ToList();
+
     /// <summary>PCの再起動などで途中になった試しを、そこまでの結果として仕上げる。自動では再開しない。</summary>
     private void CloseInterrupted(List<TrialRecord> trials)
     {
@@ -248,6 +253,7 @@ public partial class MainForm
                 FitHeight(list, 8);
                 AddRow(page, list);
             }
+            AddDecided();
             AddHistory();
             AddRow(page, Note("「試しを始める」を押すと、この画面は閉じて、管理者の操作はできなくなります。いつもの仕事をひと通り行ってください。"));
             var buttons = new List<Button>();
@@ -264,6 +270,26 @@ public partial class MainForm
             Guide(btnStart, true);
             buttons.Add(btnStart);
             Bottom(btnUndo, buttons.ToArray());
+        }
+
+        // 「使わない」と決めたものは質問に出ないため、考えが変わったときの入口をここに置く。
+        void AddDecided()
+        {
+            var decided = DecidedNotices(policy);
+            if (decided.Count == 0) return;
+            AddRow(page, Heading("「使わない」と決めたもの"));
+            var list = TryList(("名前", 340), ("分かっていること", 405));
+            foreach (var i in decided)
+                list.Items.Add(new ListViewItem(new[] { i.Name, i.Reason!.Short }) { Tag = i });
+            FitHeight(list, 4);
+            AddRow(page, list);
+            var btnAgain = PageButton("選んだものを決めなおす", 190);
+            btnAgain.Enabled = false;
+            async Task Again() { if (list.SelectedItems.Count > 0) await DecideAsync(null, new() { (FixItem)list.SelectedItems[0].Tag! }, single: true); }
+            list.SelectedIndexChanged += (_, _) => btnAgain.Enabled = list.SelectedItems.Count > 0;
+            list.DoubleClick += async (_, _) => await Again();
+            btnAgain.Click += async (_, _) => await Again();
+            AddRow(page, ButtonRow(btnAgain));
         }
 
         void AddHistory()

@@ -317,6 +317,22 @@ internal sealed class AppPermissionPanel : UserControl
         });
     }
 
+    /// <summary>
+    /// 起動テストがまだでも保存してよいか。前に保存した許可に、アプリを足すだけのときに限る（2026-12-28利用者合意。
+    /// 画面を記録しなおすと、起動テストをするまで1つも足せなかった）。外すときと、最初の保存は、これまでどおり確かめてから。
+    /// </summary>
+    private bool CanAddUntested(List<AdminPolicy.AllowedApp> apps)
+    {
+        if (_test is { Entries.Count: > 0 } || AdminPolicy.Load() is not { AppsSavedAt: not null } policy) return false;
+        var after = apps.Where(a => a.Allowed).ToList();
+        var before = policy.Apps.Where(a => a.Allowed).ToList();
+        return after.Any(a => !before.Any(b => b.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase))) &&
+               before.All(b => after.FirstOrDefault(a => a.Key.Equals(b.Key, StringComparison.OrdinalIgnoreCase)) is { } kept
+                   ? b.Components.All(c => kept.Components.Any(k => AppComposition.SamePath(k.Path, c.Path)))
+                   // 一覧に出していない古い起動口の行は、外したものに数えない（SaveAsync と同じ）。
+                   : IsStoreAppAlias(b.Key) && !apps.Any(a => a.Key.Equals(b.Key, StringComparison.OrdinalIgnoreCase)));
+    }
+
     /// <summary>今の段階を太字にし、次にすることと押せるボタンを合わせる。</summary>
     private void UpdateSteps()
     {
@@ -325,8 +341,9 @@ internal sealed class AppPermissionPanel : UserControl
         bool any = _list.CheckedItems.Count > 0;
         bool tried = any && content == _triedContent;
         bool saved = tried && content == _savedContent;
-        int current = !any ? 0 : !tried ? 1 : saved ? -1 : 2;
         bool tested = _test is { Entries.Count: > 0 };
+        bool adds = CanAddUntested(CurrentApps());
+        int current = !any ? 0 : adds ? 2 : !tried ? 1 : saved ? -1 : 2;
         // 開発中の記録：利用者がチェックをどう変え、どの段階へ移ったか。
         var allowed = _list.CheckedItems.Cast<ListViewItem>().Select(i => $"{i.Text}<{((Candidate)i.Tag!).Key}>").ToHashSet();
         if (_lastAllowed == null || !allowed.SetEquals(_lastAllowed) || current != _lastStep)
@@ -348,6 +365,7 @@ internal sealed class AppPermissionPanel : UserControl
             0 => "次にすること：使ってよいアプリにチェックを入れてください。",
             1 when !tested => "次にすること：先に、左の「画面の記録」で「起動テスト」を済ませてください。済むと「関連チェック」を押せるようになります。",
             1 => "次にすること：チェックを見直したら、「関連チェック」を押してください。",
+            2 when adds => "次にすること：アプリを足すだけなので、「保存」を押せます。「起動テスト」はまだなので、あとで済ませてください。",
             2 => "次にすること：確かめました。「保存」を押してください。",
             _ => "保存してあります。次は左の「仕事の範囲」へ進んでください。"
         };
@@ -355,7 +373,7 @@ internal sealed class AppPermissionPanel : UserControl
         string unready = UnreadyNote();
         if (unready.Length > 0) _lblNext.Text += "\n" + unready;
         _btnTry.Enabled = any && tested && !_saving;
-        _btnSave.Enabled = tried && !saved && !_saving;
+        _btnSave.Enabled = (tried && !saved || adds) && !_saving;
         // 関連チェックが済んだら「保存」を薄青にして、次に押すものを示す（2026-12-27利用者の依頼）。
         MainForm.Guide(_btnSave, _btnSave.Enabled);
     }
@@ -1007,7 +1025,8 @@ internal sealed class AppPermissionPanel : UserControl
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
         ScanUnscanned();
         var apps = CurrentApps();
-        if (ContentOf(apps) != _triedContent)
+        bool adds = CanAddUntested(apps);
+        if (ContentOf(apps) != _triedContent && !adds)
             return; // 確かめた内容と違う（ボタンは押せない状態のため、念のための確認）。
 
         // 保存の前に、変わることと、起動して確かめたかを見せて確認する（2026-12-22利用者合意：保存は利用者の確認必須）。
@@ -1029,8 +1048,9 @@ internal sealed class AppPermissionPanel : UserControl
                          (minus.Count > 0 ? "－ 使えなくなる：" + string.Join("、", minus) + "\n" : "") +
                          (changedComposition.Count > 0 ? "※ 構成が変わる：" + string.Join("、", changedComposition) + "\n" : "") +
                          (plus.Count + minus.Count + changedComposition.Count == 0 ? "許可するアプリは変わりません。\n" : "") +
-                         $"\n関連チェック済み（{_triedAt:yyyy/MM/dd HH:mm}）。" +
-                         (_unconfirmed.Count > 0 ? "\n\nまだ開いて確かめていないアプリ：" + string.Join("、", _unconfirmed) +
+                         (adds ? "\n今の記録では、まだ「起動テスト」と「関連チェック」をしていません。足したアプリが固定中に開けないときは、両方を済ませて保存しなおしてください。"
+                             : $"\n関連チェック済み（{_triedAt:yyyy/MM/dd HH:mm}）。") +
+                         (!adds && _unconfirmed.Count > 0 ? "\n\nまだ開いて確かめていないアプリ：" + string.Join("、", _unconfirmed) +
                              "\nこのまま保存して進められます。固定したあとに開けないときは、「関連チェック」をやりなおしてください。" : "") +
                          (unready.Length > 0 ? "\n\n" + unready : "") +
                          "\n\n保存しますか？";
@@ -1048,7 +1068,8 @@ internal sealed class AppPermissionPanel : UserControl
 
         if (await _savePolicy(policy))
         {
-            _savedContent = ContentOf(apps);
+            _savedContent = _triedContent = ContentOf(apps);
+            if (adds) ExecutionLogger.Info($"AppPermission: 起動テストの前に、足すだけの保存をした [{string.Join(", ", plus)}]");
             foreach (var a in apps.Where(a => a.Allowed))
                 ExecutionLogger.Detail(() => $"AppPermission: 保存した許可 app={a.Name} key={a.Key} 範囲={AppComposition.Describe(a, a.Key)} 構成=[{string.Join(", ", a.Components.Select(c => $"{c.Kind}:{c.Path}({c.Source})"))}]");
             ExecutionLogger.Detail(() => $"AppPermission: 確かめていないまま許可 [{string.Join(", ", _unconfirmed)}]");

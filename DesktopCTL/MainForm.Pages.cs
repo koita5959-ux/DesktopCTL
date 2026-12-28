@@ -194,7 +194,7 @@ public partial class MainForm
         ExecutionLogger.Info("MainForm: 起動テストがまだだと知らせる");
         MessageBox.Show(this, "今の記録では、まだ「起動テスト」をしていません。\n\n" +
                               "左の「画面の記録」に戻り、「起動テスト」を済ませてください。\n" +
-                              "済むまでは、「アプリの許可」の「関連チェック」と「保存」を押せません。",
+                              "済むまでは、「アプリの許可」の「関連チェック」を押せません。\n前に保存した許可にアプリを足すことだけは、このままでもできます。",
             Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 

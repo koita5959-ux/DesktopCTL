@@ -13,7 +13,7 @@ namespace DesktopCTL;
 /// システムログ記録の記録役（--system-log で起動する、画面を出さないプロセス。入り口は SystemLog）。
 /// 見るだけで、ほかのアプリの窓やプロセスは変えない。残すのは変わったときだけ。
 /// ・エクスプローラー：ふだんは1分ごと、異変の前後（30秒）と応答しない間は1秒ごと
-/// ・文字の入力の中身と、画面の画像は残さない（窓の題名は残る）
+/// ・文字の入力の中身と、画面の画像は残さない（窓の題名は、サインインの文字列とプライベートの窓を除いて残る）
 /// ・相手のプロセスのハンドルは、読んだらすぐ閉じる（持ち続けると、終わったプロセスが残って見えるため）
 /// </summary>
 internal sealed class SystemLogRecorder
@@ -320,7 +320,7 @@ internal sealed class SystemLogRecorder
                     : (IsZoomed(hWnd) ? "最大化 " : string.Empty) + $"{r.Left},{r.Top} {r.Right - r.Left}x{r.Bottom - r.Top}";
             now[hWnd] = new WindowState
             {
-                Pid = PidOf(hWnd), Class = className, SeenTitle = OneLine(text.ToString(), 200), SeenShape = shape,
+                Pid = PidOf(hWnd), Class = className, SeenTitle = OneLine(CommandLineMask.HideTitle(text.ToString()), 200), SeenShape = shape,
                 Hung = NativeMethods.IsHungAppWindow(hWnd)
             };
             return true;

@@ -231,8 +231,9 @@ internal sealed class AppTrialForm : Form
         string head = rows.Count > 0 ? (canGoOn ? "分からなければ、このまま「確認を終える」を押してください。\n\n" : "") +
                 $"今のチェックでは、次の {rows.Count} 件が止まります。" +
                 "\n「加えるアプリ」に名前があるものは、そのアプリと一緒に使えるようにします。「（加えない）」のものは止まります。変えたいときだけ選びなおしてください。" +
-                (rows.Any(r => AppComposition.RefuseReason(r.Path, _policy) != null)
-                    ? "\n「加えられない」のものは止まったままですが、許可したアプリは開きます（その部品を使う機能だけが使えないことがあります）。" : "") +
+                // 許可したアプリが、止めたものを必要とするとき：許可は許可のまま、残る部分を「対象外」と告知する（2026-12-28利用者の考え）。
+                (rows.Any(r => r.App != null || AppComposition.RefuseReason(r.Path, _policy) != null)
+                    ? "\n許可したアプリは使えます。ただし、止まったままのもの（「（加えない）」「加えられない」）を使う機能は対象外で、動かないことがあります。" : "") +
                 (rows.Any(r => r.Path.Contains(@"\GitKrakenCLI\", StringComparison.OrdinalIgnoreCase))
                     ? "\nGitKrakenCLI は拡張機能の道具で、Git 本体ではありません。これが止まっても、Git の保存には影響しません。" : "")
             : programs.Count > 0 ? "これまでに集めた履歴では、止まるものはありません。"

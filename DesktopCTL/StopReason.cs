@@ -63,6 +63,7 @@ internal sealed record StopReason(StopKind Kind, string Name, string? Owner = nu
         StopKind.Tool => "PCの設定や制限を変えられる道具のため、止めてあります。",
         StopKind.AllowedButStopped => "許可してありますが、Windows が止めました。",
         StopKind.Place => "「アプリの許可」に入れられない場所にあるアプリです。",
+        StopKind.PartOfAllowed => $"{Owner} は使えます。{Owner} が使おうとしたものが「アプリの許可」に入っていないため、Windows が止めました。",
         _ => "「アプリの許可」に入っていないため、Windows が止めました。"
     };
 

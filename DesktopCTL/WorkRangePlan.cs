@@ -322,7 +322,9 @@ internal sealed class WorkRangePlan
         if (!_range.CanUseUsb) forbidden.Add("USBメモリーなど");
         forbidden.AddRange(_denied);
         string note = (_range.CanUseUsb ? "" : "USBメモリーなどは、PCを再起動してから効きます。") +
-                      (rows.Any(r => r.Kind == AdminPolicy.Prohibition.KindPlace && r.Level == Level.ReadOnly) || readOnly.Count > 0 ? "「見るだけ」でも、写して持ち出すことは止められません。" : "");
+                      (rows.Any(r => r.Kind == AdminPolicy.Prohibition.KindPlace && r.Level == Level.ReadOnly) || readOnly.Count > 0 ? "「見るだけ」でも、写して持ち出すことは止められません。" : "") +
+                      // 許可したアプリが、止めた所を必要とするとき：許可も守りも変えず、残る部分を「対象外」と告知する（2026-12-28利用者の考え）。
+                      (readOnly.Count + forbidden.Count > 0 ? "許可したアプリは使えますが、「見るだけ」「使えない」にしたものを使う機能は対象外で、動かないことがあります。" : "");
         return new Summary(usable, readOnly, forbidden, note);
     }
 

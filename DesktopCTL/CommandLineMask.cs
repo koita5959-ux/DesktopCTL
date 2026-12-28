@@ -13,8 +13,18 @@ internal static class CommandLineMask
     private const string Value = "(?:\"[^\"]*\"?|'[^']*'?|[^\\s\"']+)";
     private const string Words = "[\\w-]*(?:password|passwd|passphrase|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential)[\\w-]*|pass|auth";
 
+    // サインインの受け渡しで、住所の後ろに付くもの（2026-12-28 標準_A 実機。Outlook・Thunderbird の認証で残っていた）。
+    private const string SignIn = "authResult|code|state|nonce|session_state|code_challenge|login_hint|assertion|SAMLRequest|SAMLResponse|RelayState|client_info|ticket|sid|sig|signature|otp";
+    private static readonly Regex SignInValue = New("((?:[?&#]|%(?:25)*(?:3F|26|23))(?:" + SignIn + ")(?:=|%(?:25)*3D))(?:(?!%(?:25)*26)[^&\\s\"'])+");
+    private static readonly Regex SignedText = New("\\beyJ[\\w-]{8,}(?:\\.[\\w-]*)*");
+
+    // プライベートの窓。題名に印が出ないブラウザー（Chrome のシークレットなど）は、ここでは見分けられない。
+    private static readonly Regex PrivateWindow = New("\\[InPrivate\\]|プライベート ?(?:ブラウジング|ウィンドウ)|Private Browsing|[(（](?:シークレット|Incognito|Private|プライベート)[)）]");
+
     private static readonly (Regex Pattern, string With)[] Rules =
     {
+        (SignInValue, "$1" + Hidden),
+        (SignedText, Hidden),
         // //名前:パスワード@相手
         (New("(://[^/\\s:@\"]*:)[^/\\s@\"]+(@)"), "$1" + Hidden + "$2"),
         // Authorization: Bearer ...
@@ -54,6 +64,21 @@ internal static class CommandLineMask
         catch (RegexMatchTimeoutException)
         {
             return $"（伏せる処理が終わらないため、残さない。{line.Length}文字）";
+        }
+    }
+
+    /// <summary>窓の題名を、記録に残せる形にする。サインインの文字列は伏せ、プライベートの窓は題名を残さない。</summary>
+    public static string HideTitle(string title)
+    {
+        try
+        {
+            if (PrivateWindow.IsMatch(title)) return "（プライベートの窓。題名は残さない）";
+            if (title.Contains('=') || title.Contains("%3D", StringComparison.OrdinalIgnoreCase)) title = SignInValue.Replace(title, "$1" + Hidden);
+            return title.Contains("eyJ", StringComparison.Ordinal) ? SignedText.Replace(title, Hidden) : title;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return $"（伏せる処理が終わらないため、残さない。{title.Length}文字）";
         }
     }
 

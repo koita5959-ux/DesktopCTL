@@ -9,14 +9,14 @@ internal static class SetupProgress
     public const string Record = "画面の記録", LaunchTest = "起動テスト", Apps = "アプリの許可", Range = "仕事の範囲",
         RangeTest = "範囲を効かせた起動テスト", Fix = "固定", Trial = "試し";
 
-    public enum State { Done, Yet, Review, Wrong, NotNeeded }
+    public enum State { Done, Yet, Review, Wrong, NotNeeded, Notice }
 
     /// <summary>確認の1行。Warn＝固定する前に、足りないと知らせるもの。Optional＝まだでも、色を付けて急がせないもの。</summary>
     public sealed record Check(string Name, State State, string Text, bool Warn = false, bool Optional = false)
     {
         public string Word => State switch
         {
-            State.Done => "済み", State.Yet => "まだ", State.Review => "見直していません", State.Wrong => "記録と合いません", _ => "―"
+            State.Done => "済み", State.Yet => "まだ", State.Review => "見直していません", State.Wrong => "記録と合いません", State.Notice => "お知らせ", _ => "―"
         };
     }
 
@@ -70,7 +70,43 @@ internal static class SetupProgress
             list.Add(blocked == 0 ? new(RangeTest, State.Done, $"{rangeTest.TestedAt:MM/dd HH:mm}　範囲のために開けないものはありません")
                 : new(RangeTest, State.Wrong, $"範囲のために開けないものが {blocked} 件あります", Warn: true));
         }
+        // 判断の材料として知らせるだけ。固定は止めず、権限も変えない（2026-12-28）。
+        if (OpenProfiles() is { Count: > 0 } open)
+            list.Add(new("ほかの人のフォルダー", State.Notice, $"{string.Join("、", open)} の中を開けます（固定では止まりません）"));
         return list;
+    }
+
+    /// <summary>
+    /// 固定する予定のアカウントが開ける、ほかの人の個人フォルダー（C:\Users の中）。「仕事の範囲」はここを守らない。
+    /// アクセス権の決まりを読むだけで、中は見ない。決まりを読めない所は、ふつうの状態（開けない）なので数えない。
+    /// </summary>
+    private static List<string> OpenProfiles()
+    {
+        var open = new List<string>();
+        try
+        {
+            string account = AccountRole.CurrentAccountName;
+            if (!string.Equals(DesignatedAccount.Read(), account, StringComparison.OrdinalIgnoreCase)) return open;
+            string sid = TaskbarLayoutFixer.ResolveSid(account);
+            using var machine = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
+            using var profiles = machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList");
+            foreach (var id in (profiles?.GetSubKeyNames() ?? Array.Empty<string>())
+                         .Where(s => s.StartsWith("S-1-5-21-", StringComparison.Ordinal) && !s.Equals(sid, StringComparison.OrdinalIgnoreCase)))
+            {
+                using var key = profiles!.OpenSubKey(id);
+                if (key?.GetValue("ProfileImagePath") is not string path) continue;
+                path = Environment.ExpandEnvironmentVariables(path);
+                try { FolderAcl.Read(path); }
+                catch (System.ComponentModel.Win32Exception) { continue; }
+                if (FolderAcl.OriginalRights(path, sid) is { } rights && (rights & FolderAcl.ListOnly) != 0) open.Add(Path.GetFileName(path.TrimEnd('\\')));
+            }
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Info($"SetupProgress: ほかの人のフォルダーを調べられない error={ex.Message}");
+        }
+        if (open.Count > 0) ExecutionLogger.Info($"SetupProgress: ほかの人のフォルダーを開ける [{string.Join(", ", open)}]");
+        return open.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>固定してからのこと（固定と、固定中の試し）。</summary>

@@ -162,7 +162,7 @@ internal sealed class FixWizardForm : Form
                 Question($"{x} は、{reason.Owner} の一部のようです。一緒に使えるようにしますか？");
                 Line(reason.Reason);
                 Card(FixAnswer.Use, "使えるようにする", $"{reason.Owner} と一緒に動くようになります。" + AlsoText(item));
-                Card(FixAnswer.Leave, "このまま", $"止めたままにします。{reason.Owner} の一部の機能が使えないことがあります。");
+                Card(FixAnswer.Leave, "このまま", $"止めたままにします。{reason.Owner} は使えますが、{x} を使う機能は対象外で、動かないことがあります。");
                 break;
             case StopKind.Denied:
                 Question($"{x} は「使えない」に決めてあります。使えるようにしますか？");
@@ -233,7 +233,9 @@ internal sealed class FixWizardForm : Form
                 Explain($"そのとき止まっていたのは、{string.Join("、", item.AskedElsewhere)} です。", "ほかの質問で決めるため、ここで選ぶものはありません。");
             else
                 Explain("そのとき、止めたものはありませんでした。",
-                    "アプリが起動に時間をかけているか、別の理由で閉じた可能性があります。\n\nもう一度試し、同じなら、固定を解除した状態でも開くかを確かめてください。");
+                    "アプリが起動に時間をかけているか、別の理由で閉じた可能性があります。\n\nもう一度試し、同じなら、固定を解除した状態でも開くかを確かめてください。" +
+                    (_policy.IsRangeActive && _policy.HasPlaceRows
+                        ? "\n\n解除すると開くときは、「仕事の範囲」で触らせない場所を、アプリが必要としている可能性があります。その場合、アプリの許可はそのままで、その場所を使う機能は対象外です。" : ""));
             return;
         }
         Question("次のものが、そのとき裏で止まっていました。使いますか？");
@@ -330,7 +332,7 @@ internal sealed class FixWizardForm : Form
         if (level == Level.Forbid)
             Card(FixAnswer.View, "開いて見るだけ", "中のファイルを開けます。書きかえ・追加・削除はできません。", () => new FixAnswer { Code = FixAnswer.View, Path = path }, area);
         Card(FixAnswer.Write, "書き込みもする", $"ふつうに使えます。{path} の外は、今までどおりです。", () => new FixAnswer { Code = FixAnswer.Write, Path = path }, area);
-        Card(FixAnswer.Leave, "このままにする", $"{WorkRangePlan.Word(level)}ままにします。".Replace("見るだけまま", "見るだけのまま"), () => new FixAnswer { Code = FixAnswer.Leave, Path = path }, area);
+        Card(FixAnswer.Leave, "このままにする", $"{WorkRangePlan.Word(level)}ままにします。".Replace("見るだけまま", "見るだけのまま") + "許可したアプリは使えますが、この場所を使う機能は対象外です。", () => new FixAnswer { Code = FixAnswer.Leave, Path = path }, area);
         LaterCard(area);
     }
 

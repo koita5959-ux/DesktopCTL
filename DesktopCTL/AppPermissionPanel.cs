@@ -18,6 +18,7 @@ internal sealed class AppPermissionPanel : UserControl
     private const string SourceStartMenu = "startMenu";
     private const string SourceSystem = "system";
     private const string SourceBasic = "basic";
+    private const string SourceInstalled = "installed";
     /// <summary>前の記録にあって、今の記録にはないもの。</summary>
     private const string SourcePast = "past";
 
@@ -678,6 +679,8 @@ internal sealed class AppPermissionPanel : UserControl
                 candidates[target] = new Candidate(target, name, SourceSystem, target, AppCatalog.CategoryOf(target));
         }
 
+        var (storeApps, desktopApps) = EnumerateAllApps();
+
         // 3. スタートメニュー（全ユーザー分とこのアカウントの分）のショートカット。
         foreach (var folder in new[]
                  {
@@ -685,9 +688,11 @@ internal sealed class AppPermissionPanel : UserControl
                      Environment.GetFolderPath(Environment.SpecialFolder.Programs)
                  })
         {
-            foreach (var (target, name) in EnumerateShortcuts(folder))
+            foreach (var (target, name, iconFile) in EnumerateShortcuts(folder, desktopApps))
             {
                 string key = Normalize(target);
+                // 以前の版は、アイコン用のファイルをアプリとして保存していた。
+                if (iconFile != null) aliasOwners[iconFile] = key;
                 if (!candidates.ContainsKey(key))
                     candidates[key] = new Candidate(key, name, SourceStartMenu, key, AppCatalog.CategoryOf(target));
             }
@@ -696,7 +701,7 @@ internal sealed class AppPermissionPanel : UserControl
         // 3b. ストアアプリ（「すべてのアプリ」に並ぶもの）。スタートメニューのショートカットを持たないため、
         //     Snipping Tool・電卓・フォトなどの Windows の機能もここで拾う（2026-12-21利用者指示：
         //     一覧には Windows の機能が全部いる）。
-        foreach (var (aumid, name) in EnumerateStoreApps())
+        foreach (var (aumid, name) in storeApps)
         {
             if (!candidates.ContainsKey(aumid))
                 candidates[aumid] = new Candidate(aumid, name, SourceStartMenu, aumid, AppCatalog.CategoryOf(aumid));
@@ -709,11 +714,22 @@ internal sealed class AppPermissionPanel : UserControl
                 candidates[key] = new Candidate(key, name, SourceBasic, key, AppCatalog.CategoryOf(key));
         }
 
+        // 3d. スタートメニューにない従来型のアプリ（Copilot など）。同じフォルダーのアプリが一覧にあれば足さない。
+        foreach (var (exe, name, folder) in InstalledApps.Registered())
+        {
+            string key = Normalize(exe);
+            if (candidates.Keys.Any(k => AppCatalog.IsUnder(k, Normalize(folder))) || AppCatalog.CompanionFolder(exe) == null) continue;
+            // 同じ名前の別のアプリと取り違えないよう、実行ファイルの名前を添える。
+            string label = candidates.Values.Any(c => c.Name.Equals(name, StringComparison.CurrentCultureIgnoreCase)) ? $"{name}（{Path.GetFileName(exe)}）" : name;
+            candidates[key] = new Candidate(key, label, SourceInstalled, key, AppCatalog.CategoryOf(key));
+            ExecutionLogger.Info($"AppPermission: スタートメニューにないアプリを足した name={label} path={exe}");
+        }
+
         // 4. 保存済みの許可にあって、今は見つからないもの（アンインストール等）も残して見せる。
         //    ストアアプリの起動口は、ストアアプリの行と同じものなので出さない（v1.24.14 までの保存に残っている。2026-12-26）。
         foreach (var app in policy.Apps)
         {
-            if (!candidates.ContainsKey(app.Key) && IsStoreAppAlias(app.Key))
+            if (!candidates.ContainsKey(app.Key) && (IsStoreAppAlias(app.Key) || aliasOwners.ContainsKey(app.Key)))
                 continue;
             if (!candidates.ContainsKey(app.Key))
                 candidates[app.Key] = new Candidate(app.Key, app.Name, app.Source == SourceRemembered ? SourcePast : app.Source, app.Key, AppCatalog.CategoryOf(app.Key));
@@ -815,6 +831,7 @@ internal sealed class AppPermissionPanel : UserControl
         SourceSystem => "Windows標準",
         SourceBasic => "基本の道具",
         SourcePast => "前の記録",
+        SourceInstalled => "インストールの登録",
         _ => "スタートメニュー"
     };
 
@@ -877,8 +894,11 @@ internal sealed class AppPermissionPanel : UserControl
         return path;
     }
 
-    /// <summary>フォルダー以下のショートカットのうち、実行ファイルを指すもの。アンインストーラーは除く。</summary>
-    private static IEnumerable<(string Target, string Name)> EnumerateShortcuts(string folder)
+    /// <summary>
+    /// フォルダー以下のショートカットのうち、実行ファイルを指すもの。アンインストーラーは除く。
+    /// 相手がアイコン用のファイル（C:\Windows\Installer の中）なら、「すべてのアプリ」にある本体に直し、元の相手を IconFile に入れる。
+    /// </summary>
+    private static IEnumerable<(string Target, string Name, string? IconFile)> EnumerateShortcuts(string folder, IReadOnlyDictionary<string, string> desktopApps)
     {
         if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
             yield break;
@@ -907,6 +927,7 @@ internal sealed class AppPermissionPanel : UserControl
             yield break;
         }
 
+        string installer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Installer");
         foreach (var file in files)
         {
             string name = Path.GetFileNameWithoutExtension(file);
@@ -920,22 +941,29 @@ internal sealed class AppPermissionPanel : UserControl
             }
             catch { }
 
+            if (AppCatalog.IsUnder(target, installer) && desktopApps.TryGetValue(name, out var real))
+            {
+                yield return (real, name, target);
+                continue;
+            }
             if (!string.IsNullOrWhiteSpace(target) &&
                 target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
                 !Path.GetFileName(target).Contains("unins", StringComparison.OrdinalIgnoreCase))
             {
-                yield return (target, name);
+                yield return (target, name, null);
             }
         }
     }
 
     /// <summary>
-    /// 「すべてのアプリ」（shell:AppsFolder）のうち、ストアアプリ（パッケージファミリー名!アプリID）だけを返す。
-    /// 従来型のアプリはスタートメニューのショートカットから拾っているため、ここでは扱わない。
+    /// 「すべてのアプリ」（shell:AppsFolder）。Store＝ストアアプリ（パッケージファミリー名!アプリID）。
+    /// Desktop＝従来型のアプリの名前と本体の場所（ショートカットから本体が分からないときだけ使う）。
     /// </summary>
-    private static List<(string Aumid, string Name)> EnumerateStoreApps()
+    private static (List<(string Aumid, string Name)> Store, Dictionary<string, string> Desktop) EnumerateAllApps()
     {
-        var result = new List<(string, string)>();
+        var store = new List<(string, string)>();
+        var desktop = new Dictionary<string, string>(StringComparer.CurrentCultureIgnoreCase);
+        var result = (store, desktop);
         try
         {
             var type = Type.GetTypeFromProgID("Shell.Application");
@@ -954,7 +982,9 @@ internal sealed class AppPermissionPanel : UserControl
                     string name = (string)item.Name;
                     if (!string.IsNullOrWhiteSpace(path) && !path.Contains('\\') && path.Contains('!') &&
                         !string.IsNullOrWhiteSpace(name))
-                        result.Add((path, name));
+                        store.Add((path, name));
+                    else if (!string.IsNullOrWhiteSpace(name) && InstalledApps.ResolveAppsFolderPath(path) is { } exe)
+                        desktop.TryAdd(name, exe);
                 }
                 catch { }
             }
@@ -963,7 +993,7 @@ internal sealed class AppPermissionPanel : UserControl
         {
             ExecutionLogger.Error("AppPermission: すべてのアプリの一覧を読めなかった", ex);
         }
-        ExecutionLogger.Info($"AppPermission: ストアアプリ count={result.Count}");
+        ExecutionLogger.Info($"AppPermission: ストアアプリ count={store.Count} 従来型={desktop.Count}");
         return result;
     }
 

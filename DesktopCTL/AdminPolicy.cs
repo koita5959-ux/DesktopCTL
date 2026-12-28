@@ -91,6 +91,25 @@ internal sealed class AdminPolicy
     public bool RangeOnly { get; set; }
     public bool RangeLater { get; set; }
 
+    // ----- 試して直す（docs/企画_試して直す/設計企画書.md 5章。2026-12-28利用者合意） -----
+    /// <summary>止まったもの・使えたものに、管理者が決めた答え。「使う」「使えないようにする」は入れない（正は Apps と Range）。</summary>
+    public List<Decision> Decisions { get; set; } = new();
+    /// <summary>直す直前の設定。1回分だけ。ほかの画面から保存しなおしたら消す。</summary>
+    public BeforeFix? Before { get; set; }
+
+    public bool HasDecision(string target, string answer) => Decisions.Any(d => d.Answer == answer && IsMine(d, target));
+
+    public void Decide(string target, string answer)
+    {
+        Forget(target);
+        Decisions.Add(new Decision { Account = ManagedAccount ?? string.Empty, Target = target, Answer = answer, At = DateTime.Now });
+    }
+
+    public void Forget(string target) => Decisions.RemoveAll(d => IsMine(d, target));
+
+    private bool IsMine(Decision d, string target) =>
+        d.Target.Equals(target, StringComparison.OrdinalIgnoreCase) && string.Equals(d.Account, ManagedAccount, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>1行のJSON（補助役へ渡す形）。</summary>
     public string ToSingleLineJson() =>
         JsonSerializer.Serialize(this, new JsonSerializerOptions(JsonOptions) { WriteIndented = false });
@@ -482,5 +501,57 @@ internal sealed class AdminPolicy
             new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
             FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
         info.SetAccessControl(security);
+    }
+}
+
+/// <summary>「試して直す」で管理者が決めた答え。</summary>
+internal sealed class Decision
+{
+    public const string Leave = "leave", Keep = "keep";
+    /// <summary>どのアカウントの分か（同じアプリでも、人によって要る・要らないが違うため）。</summary>
+    public string Account { get; set; } = string.Empty;
+    /// <summary>お知らせの Target と同じ形。</summary>
+    public string Target { get; set; } = string.Empty;
+    /// <summary>leave＝使わない・このまま、keep＝使えるまま。</summary>
+    public string Answer { get; set; } = string.Empty;
+    public DateTime At { get; set; }
+}
+
+/// <summary>「直す前に戻す」ための、直す直前の設定。</summary>
+internal sealed class BeforeFix
+{
+    public DateTime At { get; set; }
+    public List<AdminPolicy.AllowedApp> Apps { get; set; } = new();
+    public WorkRange Range { get; set; } = new();
+    public DateTime? AppsSavedAt { get; set; }
+    public DateTime? RangeSavedAt { get; set; }
+    public List<string> RangeAutoPlaces { get; set; } = new();
+    public List<Decision> Decisions { get; set; } = new();
+
+    public static BeforeFix Of(AdminPolicy p, DateTime at) => new()
+    {
+        At = at, Apps = p.Apps, Range = p.Range.Copy(), AppsSavedAt = p.AppsSavedAt, RangeSavedAt = p.RangeSavedAt,
+        RangeAutoPlaces = p.RangeAutoPlaces.ToList(), Decisions = p.Decisions.ToList()
+    };
+
+    /// <summary>直す前へ戻した設定（場所の行は、保存のときに計算しなおされる）。</summary>
+    public AdminPolicy Restore(AdminPolicy now)
+    {
+        var policy = AdminPolicy.FromJson(now.ToSingleLineJson())!;
+        policy.Apps = Apps;
+        policy.Range = Range.Copy();
+        policy.AppsSavedAt = AppsSavedAt;
+        policy.RangeSavedAt = RangeSavedAt;
+        policy.RangeAutoPlaces = RangeAutoPlaces.ToList();
+        policy.Decisions = Decisions.ToList();
+        policy.Before = null;
+        if (RangeSavedAt == null)
+        {
+            // 一度も保存していない状態へ戻すと、行は計算しなおされないため、ここで空にする。
+            policy.RangeRows = new();
+            policy.RangeEntrances = new();
+            policy.RangeSentence = string.Empty;
+        }
+        return policy;
     }
 }

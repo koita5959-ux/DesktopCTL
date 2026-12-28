@@ -106,6 +106,35 @@ internal static class BlockedAppLog
             : "Windows の記録の一部を読めませんでした（" + string.Join(" / ", errors.Distinct()) + "）。");
     }
 
+    /// <summary>今のアカウントで、その間に止まったもの（古い順）。「試して直す」が、試しの終わりに読む。</summary>
+    public static List<(DateTime At, string Target)> ReadBetween(DateTime from, DateTime to)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        string sid = identity.User!.Value;
+        var result = new List<(DateTime At, string Target)>();
+        string time = $"TimeCreated[@SystemTime>='{from.ToUniversalTime():yyyy-MM-ddTHH:mm:ss.fffZ}' and @SystemTime<='{to.ToUniversalTime():yyyy-MM-ddTHH:mm:ss.fffZ}']";
+        foreach (var (log, id) in new[] { ("Microsoft-Windows-AppLocker/EXE and DLL", 8004), ("Microsoft-Windows-AppLocker/Packaged app-Execution", 8022) })
+        {
+            try
+            {
+                using var reader = new EventLogReader(new EventLogQuery(log, PathType.LogName, $"*[System[(EventID={id}) and {time}]]"));
+                while (result.Count < MaxEvents && reader.ReadEvent() is { } record)
+                    using (record)
+                    {
+                        var data = XDocument.Parse(record.ToXml()).Descendants().ToLookup(e => e.Name.LocalName, e => e.Value);
+                        if (!string.Equals(data["TargetUser"].FirstOrDefault(), sid, StringComparison.OrdinalIgnoreCase)) continue;
+                        string? target = data["Package"].FirstOrDefault() ?? data["FullFilePath"].FirstOrDefault(s => s.Length > 0) ?? data["FilePath"].FirstOrDefault();
+                        if (!string.IsNullOrWhiteSpace(target)) result.Add((record.TimeCreated ?? from, target));
+                    }
+            }
+            catch (Exception ex)
+            {
+                ExecutionLogger.Error($"BlockedAppLog: Windows の記録を読めなかった log={log}", ex);
+            }
+        }
+        return result.OrderBy(b => b.At).ToList();
+    }
+
     internal static string NameOf(string target, bool isPackage, AdminPolicy? policy)
     {
         if (isPackage)

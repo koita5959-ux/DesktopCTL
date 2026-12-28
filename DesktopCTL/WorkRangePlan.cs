@@ -286,36 +286,52 @@ internal sealed class WorkRangePlan
         return result;
     }
 
-    /// <summary>「固定すると、こうなります」の文。</summary>
-    public string Sentence()
+    /// <summary>「固定すると、こうなります」の3行。</summary>
+    public sealed record Summary(List<string> Usable, List<string> ReadOnly, List<string> Forbidden, string Note);
+
+    public Summary Summarize()
     {
         // 記録した画面の場所は、アプリの場所と同じでも出す（出さないと、使えなくなると読める。2026-12-27）。
-        // 共有フォルダーなど、変えられないが使える場所も、同じ「仕事で使う場所」に入れる。
+        // 共有フォルダーなど、変えられないが使える場所も、同じ「使える」に入れる。
         var items = Items().Where(i => PcLayout.StaysAsBefore(i.Reason) || i.Reason == null && (!i.IsApp || Recorded.Any(r => PcLayout.Same(r.Folder, i.Path)))).ToList();
-        string Names(Level level) => string.Join("、", items.Where(i => (i.Reason != null ? Level.None : i.Level) == level).Select(i => i.Path));
-        var lines = new List<string>();
-        if (Names(Level.None) is { Length: > 0 } usable) lines.Add("仕事で使う場所：" + usable);
-        if (Names(Level.ReadOnly) is { Length: > 0 } readOnly) lines.Add("見るだけの場所：" + readOnly);
-        if (Names(Level.Forbid) is { Length: > 0 } forbid) lines.Add("開けない場所：" + forbid);
-        lines.Add(_range.Strength switch
-        {
-            Strength.Weak => "ほかのドライブと、C の直下に作ったフォルダーは、見るだけになります。",
-            Strength.Medium => "ほかのドライブと、C の直下に作ったフォルダーは開けません。デスクトップは見るだけになります。",
-            Strength.Strong => "ほかのドライブと、C の直下に作ったフォルダーは開けません。デスクトップ・ドキュメント・ピクチャは見るだけになります。",
-            _ => "ほかの場所は、今までどおりです。"
-        });
-        if (!_range.CanSeeOtherSites)
-            lines.Add(AllowedSites().Count is > 0 and var n ? $"見られるサイトは、決めた {n} か所だけです。" : "サイトは見られません。");
-        if (!_range.CanDownload) lines.Add("ファイルのダウンロードはできません。");
-        if (!_range.CanUseUsb) lines.Add("USBメモリーなどは使えません（PCを再起動してから効きます）。");
-        if (_denied.Count > 0) lines.Add("使えないアプリ：" + string.Join("、", _denied));
+        // 場所はフォルダーの名前だけにし、同じ名前が2つあるときだけ全体を出す。
+        static string Short(string path) => path.Length <= 3 ? path : Path.GetFileName(path.TrimEnd('\\')) is { Length: > 0 } name ? name : path;
+        var twice = items.GroupBy(i => Short(i.Path), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string NameOf(Item i) => (twice.Contains(Short(i.Path)) ? i.Path : i.Path.Length == 3 ? _layout.DisplayName(i.Path) : Short(i.Path)) +
+                                 (i.Reason == PcLayout.ReasonNetwork ? "（共有）" : "");
+        List<string> Names(Level level) => items.Where(i => (i.Reason != null ? Level.None : i.Level) == level).Select(NameOf).Distinct().ToList();
+        List<string> usable = Names(Level.None), readOnly = Names(Level.ReadOnly), forbidden = Names(Level.Forbid);
+
+        // 自分のフォルダーは、守りの強さで「見るだけ」になるときだけ出す。
         var rows = Rows();
-        var seeOnly = Recorded.Where(r => r.Reason == null && ProhibitionJudge.ForPlace(r.Folder, rows) == Level.ReadOnly).Select(r => r.Name).Distinct().ToList();
-        if (seeOnly.Count > 0)
-            lines.Add("記録した画面のうち、見るだけで開くもの：" + string.Join("、", seeOnly));
-        if (rows.Any(r => r.Kind == AdminPolicy.Prohibition.KindPlace))
-            lines.Add("※「見るだけ」は、書き換え・追加・削除を止めるものです。中身をほかの場所へ写すことは止められません。");
-        return string.Join("\n", lines);
+        void Own(string name, string path)
+        {
+            if (path.Length == 0 || items.Any(i => PcLayout.Same(i.Path, path))) return;
+            var level = ProhibitionJudge.ForPlace(path, rows);
+            if (level != Level.None) (level == Level.Forbid ? forbidden : readOnly).Add(name);
+        }
+        Own("デスクトップ", _layout.Desktop);
+        foreach (var path in _layout.Documents) Own(Short(path) switch { "Documents" => "ドキュメント", "Pictures" => "ピクチャ", var n => n }, path);
+
+        const string others = "ほかのドライブとフォルダー";
+        if (_range.Strength == Strength.None) usable.Add("ほかの場所（今までどおり）");
+        else (_range.Strength == Strength.Weak ? readOnly : forbidden).Add(others);
+        if (!_range.CanSeeOtherSites)
+            forbidden.Add(AllowedSites().Count is > 0 and var n ? $"決めていないサイト（見られるのは{n}か所）" : "サイト");
+        if (!_range.CanDownload) forbidden.Add("ファイルのダウンロード");
+        if (!_range.CanUseUsb) forbidden.Add("USBメモリーなど");
+        forbidden.AddRange(_denied);
+        string note = (_range.CanUseUsb ? "" : "USBメモリーなどは、PCを再起動してから効きます。") +
+                      (rows.Any(r => r.Kind == AdminPolicy.Prohibition.KindPlace && r.Level == Level.ReadOnly) || readOnly.Count > 0 ? "「見るだけ」でも、写して持ち出すことは止められません。" : "");
+        return new Summary(usable, readOnly, forbidden, note);
+    }
+
+    /// <summary>「固定すると、こうなります」の文（保存の確認・記録の状況・設定状況）。</summary>
+    public string Sentence()
+    {
+        var s = Summarize();
+        return string.Join("\n", new[] { ("使える", s.Usable), ("見るだけ", s.ReadOnly), ("使えない", s.Forbidden) }
+            .Where(x => x.Item2.Count > 0).Select(x => $"{x.Item1}：{string.Join("、", x.Item2)}").Concat(s.Note.Length > 0 ? new[] { "※" + s.Note } : Array.Empty<string>()));
     }
 
     public List<string> NewDrives() =>

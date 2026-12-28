@@ -13,7 +13,7 @@ public partial class MainForm
     private bool _offeringEnd;
 
     /// <summary>試しで効くものがあるか（アプリの「使えない」は、固定したときだけ効く）。</summary>
-    private static bool CanTestRange(AdminPolicy policy) =>
+    internal static bool CanTestRange(AdminPolicy policy) =>
         policy.RangeSavedAt != null && (policy.HasPlaceRows || !policy.Range.CanSeeOtherSites || !policy.Range.CanDownload || !policy.Range.CanUseUsb);
 
     private async Task RunRangeTestAsync()
@@ -185,6 +185,9 @@ public partial class MainForm
 
     /// <summary>比べた結果の1行。Blocked＝範囲のために開けなくなったもの。</summary>
     private sealed record RangeResult(string Name, string Before, string After, string Text, Color Color, bool Blocked);
+
+    internal static int CountRangeBlocked(Profile record, LaunchTestRecord? baseline, LaunchTestRecord test, List<AdminPolicy.Prohibition> rows) =>
+        CompareRangeTest(record, baseline, test, rows).Count(r => r.Blocked);
 
     /// <summary>先の起動テストと比べ、範囲なしでは開いて、範囲ありで開かなかったものだけを「範囲のため」とする。</summary>
     private static List<RangeResult> CompareRangeTest(Profile record, LaunchTestRecord? baseline, LaunchTestRecord test, List<AdminPolicy.Prohibition> rows)

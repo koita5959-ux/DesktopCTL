@@ -43,13 +43,16 @@ internal sealed class NoticeForm : Form
         }
 
         Line(Heading(entry), 13F, FontStyle.Bold);
-        Line("理由：" + entry.Reason);
-        var ask = Line("この画面を撮って、管理者に渡してください（Windows ＋ Shift ＋ S）。\n撮ったら閉じて、作業を続けられます。あなたの操作の間違いではありません。", bottom: 12);
+        Line(entry.Decided ? "管理者が確認済みです。" : "理由：" + entry.Reason);
+        var ask = Line(entry.Decided ? "閉じて、作業を続けてください。あなたの操作の間違いではありません。" : "この画面を撮って、管理者に渡してください（Windows ＋ Shift ＋ S）。\n撮ったら閉じて、作業を続けられます。あなたの操作の間違いではありません。", bottom: 12);
         ask.BackColor = ColorTranslator.FromHtml("#E3EEEA");
         ask.Padding = new Padding(10, 8, 10, 8);
         ask.MinimumSize = new Size(width, 0);
-        Line("管理者の方へ", 9.5F, FontStyle.Bold, bottom: 2);
-        Line(entry.Fix, 9.5F, bottom: 8);
+        if (!entry.Decided)
+        {
+            Line("管理者の方へ", 9.5F, FontStyle.Bold, bottom: 2);
+            Line(entry.Fix, 9.5F, bottom: 8);
+        }
         Line($"{entry.At:yyyy/MM/dd HH:mm:ss}　アカウント {entry.Account}　PC {entry.Pc}　{entry.Version}" +
              (entry.Target.Length > 0 ? "\n" + entry.Target : "") +
              (entry.WindowTitle.Length > 0 ? $"\nWindows の表示：「{entry.WindowTitle}」" : ""), 8.5F, color: "#666666");
@@ -62,6 +65,7 @@ internal sealed class NoticeForm : Form
 
     private static string Heading(NoticeLog.Entry entry) => entry.Kind switch
     {
+        NoticeLog.KindApp when entry.Decided => $"「{entry.Name}」は、使わないことに決めてあります",
         NoticeLog.KindApp => $"「{entry.Name}」は、このPCでは止めてあります",
         NoticeLog.KindScreen => $"「{entry.Name}」を開けませんでした",
         _ => "Windows が、アプリを止めた知らせを出しています"
@@ -72,6 +76,8 @@ internal sealed class NoticeForm : Form
         base.OnLoad(e);
         if (!_quiet) return;
         var area = (Screen.PrimaryScreen ?? Screen.AllScreens[0]).WorkingArea;
-        Location = new Point(area.Right - Width - 16, area.Bottom - Height - 16);
+        // 「試して直す」の小さい窓が出ていれば、その上に置く（重ねない）。
+        int bottom = TrialForm.TopOnScreen(area) ?? area.Bottom;
+        Location = new Point(area.Right - Width - 16, Math.Max(area.Top, bottom - Height - 16));
     }
 }

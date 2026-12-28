@@ -325,44 +325,25 @@ internal sealed class Watcher
 
     private void Notice(Dialog dialog, Block? block)
     {
-        var (name, reason, fix) = Explain(_policy, block);
+        var reason = StopReason.Of(_policy, block?.Target, block?.IsPackage == true);
+        string name = reason.Name;
         var entry = new NoticeLog.Entry
         {
             At = block?.At ?? dialog.At, Kind = block != null ? NoticeLog.KindApp : NoticeLog.KindMessage,
-            Name = name, Reason = reason, Fix = fix, Target = block?.Target ?? string.Empty, WindowTitle = dialog.Title
+            Name = name, Reason = reason.Reason, Fix = reason.Fix, Target = block?.Target ?? string.Empty, WindowTitle = dialog.Title
         };
         if (block != null && block.At - _signedIn < TimeSpan.FromSeconds(60))
+        {
             entry.Reason += "\nサインインのすぐあとに、自動で動こうとしたものです。";
-        entry.Shown = _shown.Add(KeyOf(entry.Target, entry.WindowTitle));
+            entry.Auto = true;
+        }
+        // 「試して直す」で「使わない」「このまま」に決めたもの。自動で動いただけなら窓を出さず、そうでなければ短い知らせにする。
+        entry.Decided = block != null && reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave);
+        entry.Shown = !(entry.Decided && entry.Auto) && _shown.Add(KeyOf(entry.Target, entry.WindowTitle));
         NoticeLog.Add(entry);
-        ExecutionLogger.Info($"Watcher: {(entry.Shown ? "知らせる" : "記録だけ（このサインインで知らせ済み）")} {name} target={entry.Target} 窓=「{dialog.Title}」 " +
+        ExecutionLogger.Info($"Watcher: {(entry.Shown ? "知らせる" : entry.Decided && entry.Auto ? "記録だけ（このままに決めてある）" : "記録だけ（このサインインで知らせ済み）")} {name} target={entry.Target} 窓=「{dialog.Title}」 " +
                              $"止まった時刻={block?.At:HH:mm:ss.fff} 窓の時刻={dialog.At:HH:mm:ss.fff}");
         if (entry.Shown) _queue.Enqueue(entry);
-    }
-
-    /// <summary>名前・理由・管理者が直す所。</summary>
-    internal static (string Name, string Reason, string Fix) Explain(AdminPolicy policy, Block? block)
-    {
-        if (block == null)
-            return ("アプリ", "どのアプリが止まったかは、Windows の記録から見分けられませんでした。",
-                "管理者のアカウントの「設定状況」→「実際に止まったもの」で、同じ時刻のものを確かめてください。");
-        string name = BlockedAppLog.NameOf(block.Target, block.IsPackage, policy);
-        if (!block.IsPackage && AppCatalog.IsDenied(block.Target, policy.Range.DeniedApps))
-            return (name, "「仕事の範囲」で「使えない」に決めてあります。",
-                $"使うときは「管理者指定起動」→「仕事の範囲」→「アプリごとに決める」で、「{name}」を「使える」にして保存してください。");
-        bool restricted = block.IsPackage
-            ? new[] { "_8wekyb3d8bbwe!App", "_cw5n1h2txyewy!App" }.Any(tail => AppCatalog.IsRestrictedTool(block.Target + tail))
-            : AppCatalog.IsRestrictedTool(block.Target);
-        if (restricted)
-            return (name, "PCの設定や制限を変えられる道具のため、止めてあります。",
-                "ふだんは、このままで問題ありません。必要な作業は、固定を解除してから管理者が行ってください。");
-        if (block.IsPackage ? AppCatalog.IsPackageUsable(policy, block.Target) : AppCatalog.IsPathUsable(policy, block.Target))
-            return (name, "許可してありますが、Windows が止めました。",
-                "「管理者指定起動」→「アプリの許可」で「関連チェック」を行い、保存しなおしてください。続くときは、この画面と時刻を調査に使います。");
-        if (!block.IsPackage && AppLockerRestriction.UserLocationReason(block.Target) is { } place)
-            return (name, "「アプリの許可」に入れられない場所にあるアプリです。", $"このままでは使えません。\n{place}");
-        return (name, "「アプリの許可」に入っていないため、Windows が止めました。",
-            $"使うときは「管理者指定起動」→「アプリの許可」で「{name}」を選んで保存してください。使わないなら、このままで問題ありません。");
     }
 
     // ===== 知らせの窓 =====

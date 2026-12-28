@@ -96,6 +96,31 @@ internal static class AppCatalog
     /// <summary>このPCにある基本の道具。「すべてのアプリ」に並ばないもの（フォトなど）も返す。</summary>
     public static IEnumerable<(string Key, string Name)> InstalledBasicTools()
     {
+        var packages = InstalledPackages();
+        foreach (var (family, name) in BasicStoreApps)
+        {
+            int cut = family.LastIndexOf('_');
+            string head = family[..(cut + 1)], tail = "_" + family[(cut + 1)..];
+            if (packages.Any(p => p.StartsWith(head, StringComparison.OrdinalIgnoreCase) &&
+                                  p.EndsWith(tail, StringComparison.OrdinalIgnoreCase)))
+                yield return (family + "!App", name);
+        }
+        foreach (var root in ProgramFolders())
+        {
+            string path = Path.Combine(root, GoogleInputPath);
+            if (File.Exists(path))
+                yield return (path, "Google 日本語入力（文字入力の部品）");
+        }
+    }
+
+    /// <summary>入っているストアアプリの、パッケージの名前（止まった記録に残る形）から、パッケージファミリー名を探す。</summary>
+    public static string? InstalledFamily(string package) =>
+        InstalledPackages().Where(p => p.StartsWith(package + "_", StringComparison.OrdinalIgnoreCase))
+            .Select(p => p[..package.Length] + "_" + p[(p.LastIndexOf('_') + 1)..]).FirstOrDefault();
+
+    /// <summary>このアカウントに入っているストアアプリ（パッケージの完全な名前）。</summary>
+    private static List<string> InstalledPackages()
+    {
         var packages = new List<string>();
         try
         {
@@ -121,20 +146,7 @@ internal static class AppCatalog
         {
             ExecutionLogger.Error("AppCatalog: PC側のストアアプリの登録を読めなかった", ex);
         }
-        foreach (var (family, name) in BasicStoreApps)
-        {
-            int cut = family.LastIndexOf('_');
-            string head = family[..(cut + 1)], tail = "_" + family[(cut + 1)..];
-            if (packages.Any(p => p.StartsWith(head, StringComparison.OrdinalIgnoreCase) &&
-                                  p.EndsWith(tail, StringComparison.OrdinalIgnoreCase)))
-                yield return (family + "!App", name);
-        }
-        foreach (var root in ProgramFolders())
-        {
-            string path = Path.Combine(root, GoogleInputPath);
-            if (File.Exists(path))
-                yield return (path, "Google 日本語入力（文字入力の部品）");
-        }
+        return packages;
     }
 
     public static bool IsBasicTool(string key) =>

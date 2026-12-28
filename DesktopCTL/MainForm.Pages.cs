@@ -3,7 +3,7 @@ namespace DesktopCTL;
 /// <summary>
 /// 本体の画面（左にカテゴリーのメニュー、右に内容）。2026-12-16利用者合意。
 /// ・管理者のアカウント：利用アカウント／設定状況（見るだけ）
-/// ・利用者のアカウントで管理者指定起動済み：テストの準備／画面の記録／許可範囲（起動アカウントの選択を含む）／起動の固定
+/// ・利用者のアカウントで管理者指定起動済み：テストの準備／画面の記録／許可範囲（起動アカウントの選択を含む）／起動の固定／試して直す
 /// ・利用者のアカウント：「記録の状況」の閲覧だけ。上部の「管理者指定起動」で
 ///   管理者のパスワードが通れば、同じ画面のまま管理者の画面になる
 /// </summary>
@@ -108,12 +108,14 @@ public partial class MainForm
             _pages.Add(("画面の記録", BuildRecordPage));
             _pages.Add(("アプリの許可", () => new AppPermissionPanel(async p =>
             {
+                p.Before = null;   // 古い形へ戻して、今の設定と食い違うのを防ぐ。
                 bool saved = await SavePolicyAsync(p, "アプリの許可");
                 UpdateReviewMarks();
                 return saved;
             })));
             _pages.Add(("仕事の範囲", BuildWorkRangePage));
             _pages.Add(("起動の固定", BuildFixPage));
+            _pages.Add((TryFixTitle, BuildTryFixPage));
             string? designated = DesignatedAccount.Read();
             _lblAccount.Text = string.Equals(designated, account, StringComparison.OrdinalIgnoreCase)
                 ? $"利用者のアカウント（{account}）　管理者指定起動中"
@@ -133,7 +135,8 @@ public partial class MainForm
             _nav.Items.Add(page.Title);
         _currentPage = -1;
         if (CanManage)
-            _nav.SelectedIndex = 0;
+            // 固定中に管理者指定起動したときは、「試して直す」を最初に開く。
+            _nav.SelectedIndex = !_isAdminAccount && SetupProgress.IsFixedHere(AdminPolicy.Load()) ? _pages.FindIndex(p => p.Title == TryFixTitle) : 0;
         else
             ShowPage(0);
         ExecutionLogger.Info($"MainForm: 画面を表示 account={account} adminAccount={_isAdminAccount} unlocked={_adminUnlocked}");
@@ -187,7 +190,7 @@ public partial class MainForm
     private void TellLaunchTestFirst()
     {
         if (AdminPolicy.Load()?.StartupFixed == true || LoadRecord() is not { } record ||
-            LaunchTestRecord.LoadFor(record) is { Entries.Count: > 0 }) return;
+            SetupProgress.LaunchTestDone(record)) return;
         ExecutionLogger.Info("MainForm: 起動テストがまだだと知らせる");
         MessageBox.Show(this, "今の記録では、まだ「起動テスト」をしていません。\n\n" +
                               "左の「画面の記録」に戻り、「起動テスト」を済ませてください。\n" +
@@ -208,7 +211,8 @@ public partial class MainForm
         if (!CanManage || _isAdminAccount) return;
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
-        _reviewPages = _pages.Select(p => p.Title).Where(t => NeedsReview(policy, record, t)).ToHashSet();
+        _reviewPages = _pages.Select(p => p.Title).Where(t => SetupProgress.NeedsReview(policy, record, t)).ToHashSet();
+        _newNotices = SetupProgress.IsFixedHere(policy) ? NewNotices(policy!, TrialsHere()).Sum(i => i.Times.Count) : 0;
         _nav.Invalidate();
     }
 
@@ -228,10 +232,11 @@ public partial class MainForm
         TextRenderer.DrawText(e.Graphics, _nav.Items[e.Index].ToString(), font, textBounds, Color.Black,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
         string title = _nav.Items[e.Index].ToString()!;
-        if (!_reviewPages.Contains(title)) return;
+        string mark = _reviewPages.Contains(title) ? "見直し" : title == TryFixTitle && _newNotices > 0 ? $"新しい {_newNotices}件" : string.Empty;
+        if (mark.Length == 0) return;
         int left = textBounds.Left + TextRenderer.MeasureText(e.Graphics, title, font).Width;
         using var small = new Font(Font.FontFamily, Font.Size - 0.75F);
-        TextRenderer.DrawText(e.Graphics, "見直し", small, new Rectangle(left, e.Bounds.Top, e.Bounds.Right - left, e.Bounds.Height), ForbidColor,
+        TextRenderer.DrawText(e.Graphics, mark, small, new Rectangle(left, e.Bounds.Top, e.Bounds.Right - left, e.Bounds.Height), ForbidColor,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
     }
 
@@ -569,7 +574,7 @@ public partial class MainForm
                 return;
             }
             // 足りない所は止めずに知らせる（企画_仕事の範囲 4-3）。
-            var missing = FixChecks(AdminPolicy.Load(), LoadRecord()).Where(c => c.Warn).Select(c => $"・{c.Name}：{c.State}（{c.Text}）").ToList();
+            var missing = SetupProgress.BeforeFixing(AdminPolicy.Load(), LoadRecord()).Where(c => c.Warn).Select(c => $"・{c.Name}：{c.Word}（{c.Text}）").ToList();
             if (missing.Count > 0 && MessageBox.Show(this, "次の所が済んでいません。このまま固定できますが、記録した画面が開かないことがあります。\n\n" +
                     string.Join("\n", missing) + "\n\nこのまま固定へ進みますか？", Program.DisplayName, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -602,7 +607,7 @@ public partial class MainForm
         if (!isFixed)
         {
             fixArea.Controls.Add(Heading("固定する前の確認"));
-            fixArea.Controls.Add(FixCheckList(FixChecks(policy, record)));
+            fixArea.Controls.Add(FixCheckList(SetupProgress.BeforeFixing(policy, record)));
         }
         if (conflict != null)
         {
@@ -638,50 +643,15 @@ public partial class MainForm
         return page;
     }
 
-    /// <summary>「固定する前の確認」の1行。Warn＝固定する前に、足りないと知らせるもの。</summary>
-    private sealed record FixCheck(string Name, string State, Color Color, string Text, bool Warn);
-
-    private static List<FixCheck> FixChecks(AdminPolicy? policy, Profile? record)
+    private static Color StateColor(SetupProgress.Check c) => c.State switch
     {
-        var list = new List<FixCheck>();
-        void Add(string name, string state, Color color, string text, bool warn = false) => list.Add(new(name, state, color, text, warn));
-        const string Done = "済み", Yet = "まだ", Review = "見直していません", Wrong = "記録と合いません";
-        if (record == null) Add("画面の記録", Yet, ReadOnlyColor, "先に「画面の記録」で記録してください");
-        else Add("画面の記録", Done, UsableColor, $"{record.UpdatedAt:MM/dd HH:mm}　{record.Entries.Count} 件");
+        SetupProgress.State.Done => UsableColor,
+        SetupProgress.State.Wrong => ForbidColor,
+        SetupProgress.State.NotNeeded => UndecidedColor,
+        _ => c.Optional ? UndecidedColor : ReadOnlyColor
+    };
 
-        var test = LaunchTestRecord.LoadFor(record);
-        if (test is not { Entries.Count: > 0 }) Add(LaunchTestPurpose, Yet, ReadOnlyColor, "今の記録では行っていません", warn: true);
-        else
-        {
-            int ok = test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal), all = record!.Entries.Count;
-            Add(LaunchTestPurpose, Done, UsableColor, ok == all ? $"{all} 件すべて記録どおり" : $"{all} 件のうち {ok} 件が記録どおり");
-        }
-
-        var notAllowed = RecordConsistency.NotAllowed(policy, record).Select(a => a.Name).Distinct().ToList();
-        if (policy == null || policy.Apps.Count == 0) Add("アプリの許可", Yet, ReadOnlyColor, "先に「アプリの許可」で保存してください", warn: true);
-        else if (notAllowed.Count > 0) Add("アプリの許可", Wrong, ForbidColor, $"記録した画面のアプリを許可していません：{string.Join("、", notAllowed)}", warn: true);
-        else if (NeedsReview(policy, record, "アプリの許可")) Add("アプリの許可", Review, ReadOnlyColor, "記録のあとに保存していません", warn: true);
-        else Add("アプリの許可", Done, UsableColor, $"{policy.Apps.Count(a => a.Allowed)} 件を許可");
-
-        if (policy?.RangeSavedAt == null) Add("仕事の範囲", Yet, UndecidedColor, "決めていないため、今までどおりです（決めなくても固定できます）");
-        else if (DescribeRangeConflicts(policy, record) != null) Add("仕事の範囲", Wrong, ForbidColor, "記録した画面のものを、止めるように決めています");
-        else if (NeedsReview(policy, record, "仕事の範囲")) Add("仕事の範囲", Review, ReadOnlyColor, "記録のあとに保存していません", warn: true);
-        else Add("仕事の範囲", Done, UsableColor, policy.HasRange ? $"{policy.RangeSavedAt:MM/dd HH:mm} に保存" : "止めているものはありません");
-
-        var rangeTest = LaunchTestRecord.LoadRangeFor(record);
-        if (policy == null || !CanTestRange(policy)) Add("範囲を効かせた起動テスト", "―", UndecidedColor, "効かせる範囲がないため、要りません");
-        else if (rangeTest == null) Add("範囲を効かせた起動テスト", Yet, ReadOnlyColor, "行わなくても固定できます");
-        else if (rangeTest.RangeSavedAt != policy.RangeSavedAt) Add("範囲を効かせた起動テスト", Yet, ReadOnlyColor, "範囲を変えたあとに行っていません（行わなくても固定できます）");
-        else
-        {
-            int blocked = CompareRangeTest(record!, test, rangeTest, policy.RangeRows).Count(r => r.Blocked);
-            Add("範囲を効かせた起動テスト", blocked == 0 ? Done : Wrong, blocked == 0 ? UsableColor : ForbidColor,
-                blocked == 0 ? $"{rangeTest.TestedAt:MM/dd HH:mm}　範囲のために開けないものはありません" : $"範囲のために開けないものが {blocked} 件あります", warn: blocked > 0);
-        }
-        return list;
-    }
-
-    private ListView FixCheckList(List<FixCheck> checks)
+    private ListView FixCheckList(List<SetupProgress.Check> checks)
     {
         var list = new ListView
         {
@@ -699,7 +669,7 @@ public partial class MainForm
         foreach (var c in checks)
         {
             var item = new ListViewItem(c.Name) { UseItemStyleForSubItems = false };
-            item.SubItems.Add(c.State, c.Color, list.BackColor, bold);
+            item.SubItems.Add(c.Word, StateColor(c), list.BackColor, bold);
             item.SubItems.Add(c.Text);
             list.Items.Add(item);
         }

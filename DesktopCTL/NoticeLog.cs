@@ -32,6 +32,10 @@ internal static class NoticeLog
         public string Version { get; set; } = string.Empty;
         /// <summary>知らせの窓を出したか（同じアプリの2回目からは、記録だけにする）。</summary>
         public bool Shown { get; set; }
+        /// <summary>サインインのすぐあとに、自動で動こうとしたもの。</summary>
+        public bool Auto { get; set; }
+        /// <summary>管理者が「使わない」と決めてあるもの（短い知らせにする）。</summary>
+        public bool Decided { get; set; }
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()

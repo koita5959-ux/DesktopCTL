@@ -1,0 +1,593 @@
+using System.Text.Json;
+
+namespace DesktopCTL;
+
+/// <summary>
+/// 「試して直す」（docs/企画_試して直す。2026-12-28利用者合意）。固定したまま、試す → 結果を見る → 選んで直す → もう一度試す、を回す。
+/// 直したものは、アプリの許可（Apps）と仕事の範囲（Range）へ書き戻し、自分だけの許可の一覧は持たない。画面ごと外しても、直した設定はそのまま効く。
+/// </summary>
+public partial class MainForm
+{
+    private const string TryFixTitle = "試して直す";
+    private TrialForm? _trialForm;
+    /// <summary>左のメニューに出す、新しいお知らせの数。</summary>
+    private int _newNotices;
+    /// <summary>この画面を開いている間に終えた試し（止まったものがなくても、結果を見せる）。</summary>
+    private DateTime? _tryJustEnded;
+    /// <summary>「閉じる」を押した結果（次に DesktopCTL を開くまで出さない）。</summary>
+    private DateTime? _tryClosed;
+
+    /// <summary>次に押すボタンを薄青で示す（2026-12-27利用者の依頼）。</summary>
+    internal static void Guide(Button button, bool on)
+    {
+        button.FlatStyle = on ? FlatStyle.Flat : FlatStyle.Standard;
+        button.FlatAppearance.BorderColor = Color.FromArgb(0x00, 0x67, 0xC0);
+        button.BackColor = on ? Color.FromArgb(0xCC, 0xE4, 0xF7) : SystemColors.Control;
+        button.UseVisualStyleBackColor = !on;
+    }
+
+    /// <summary>「使える」などの言葉の色。</summary>
+    internal static Color WordColor(string word) => word switch
+    {
+        "使える" or "見られる" => UsableColor,
+        "見るだけ" => ReadOnlyColor,
+        _ => ForbidColor
+    };
+
+    private static List<TrialRecord> TrialsHere() =>
+        TrialLog.Read().Where(t => t.Account.Equals(AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    /// <summary>まだ決めていないお知らせ（同じ相手はまとめる）。</summary>
+    private static List<FixItem> NewNotices(AdminPolicy policy, List<TrialRecord> trials)
+    {
+        var oldest = TrialLog.Oldest(trials);
+        var items = FixItem.FromNotices(NoticeLog.Read().Where(n => n.At >= oldest && n.Account.Equals(AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase)), policy);
+        FixItem.ApplyAnswers(items, trials);
+        return items.Where(i => i.Decided == null).ToList();
+    }
+
+    /// <summary>PCの再起動などで途中になった試しを、そこまでの結果として仕上げる。自動では再開しない。</summary>
+    private void CloseInterrupted(List<TrialRecord> trials)
+    {
+        foreach (var t in trials.Where(t => t.EndedAt == null && _trialForm == null))
+        {
+            t.EndedAt = t.LastSeenAt;
+            t.Interrupted = true;
+            CollectStopped(t);
+            TrialLog.Put(t);
+            ExecutionLogger.Irregular("試しが途中で終わっている", "「試し終わる」で終わる", $"始め={t.StartedAt:MM/dd HH:mm:ss} 最後={t.LastSeenAt:HH:mm:ss}", "そこまでを結果として残す");
+        }
+    }
+
+    private static void CollectStopped(TrialRecord t)
+    {
+        t.Stopped = NoticeLog.Read().Where(n => n.At >= t.StartedAt && n.At <= t.EndedAt && n.Account.Equals(t.Account, StringComparison.OrdinalIgnoreCase)).OrderBy(n => n.At).ToList();
+        t.Blocks = BlockedAppLog.ReadBetween(t.StartedAt, t.EndedAt!.Value).Select(b => new TrialRecord.Block { At = b.At, Target = b.Target }).ToList();
+        ExecutionLogger.Info($"Trial: 止まったもの お知らせ={t.Stopped.Count} Windowsの記録={t.Blocks.Count}");
+        foreach (var trouble in t.Troubles)
+            ExecutionLogger.Detail(() => $"Trial: 困った {trouble.At:HH:mm:ss.fff} {trouble.Kind} の近くで止まったもの [" +
+                string.Join(", ", t.Blocks.Where(b => (trouble.At - b.At).Duration() < TimeSpan.FromSeconds(60)).Select(b => $"{(b.At - trouble.At).TotalSeconds:F1}秒 {b.Target}")) + "]");
+    }
+
+    // ===== 画面 =====
+
+    private Control BuildTryFixPage()
+    {
+        var policy = AdminPolicy.Load();
+        var record = LoadRecord();
+        var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var page = NewPage(TryFixTitle);
+        outer.Controls.Add(page, 0, 0);
+        var notice = NoticeLabel();
+        notice.MinimumSize = new Size(770, 0);
+        notice.MaximumSize = new Size(770, 0);
+        notice.Visible = true;
+        var trials = TrialsHere();
+        CloseInterrupted(trials);
+
+        void Bottom(Button? left, params Button[] right)
+        {
+            var bar = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 1, MaximumSize = new Size(770, 0), MinimumSize = new Size(770, 0), Margin = new Padding(0, 8, 0, 0) };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            if (left != null) bar.Controls.Add(left, 0, 0);
+            var row = ButtonRow(right);
+            row.Margin = new Padding(0);
+            bar.Controls.Add(row, 1, 0);
+            outer.Controls.Add(bar, 0, 1);
+        }
+
+        var btnStart = PageButton("試しを始める", 150);
+        btnStart.Click += (_, _) => StartTrial();
+        var ready = SetupProgress.AfterFixing(policy, trials)[0];
+        if (ready.State != SetupProgress.State.Done || policy == null)
+        {
+            AddRow(page, new StepBar(0));
+            notice.Text = ready.Text;
+            AddRow(page, notice);
+            btnStart.Enabled = false;
+            Bottom(null, btnStart);
+            return outer;
+        }
+
+        Button? btnUndo = null;
+        if (CanUndo(policy, record))
+        {
+            btnUndo = PageButton("直す前に戻す", 140);
+            btnUndo.Click += async (_, _) => await UndoFixAsync();
+        }
+
+        var latest = trials.LastOrDefault(t => !t.FromNotices && t.EndedAt != null);
+        var items = latest == null ? new List<FixItem>() : FixItem.FromTrial(latest, policy, record);
+        FixItem.ApplyAnswers(items, trials);
+        var open = items.Where(i => i.Decided == null).ToList();
+        // 自動で動いただけのものしか残っていなければ、結果を開きなおさせるほどのことではない。
+        if (latest != null && _tryClosed != latest.StartedAt && (open.Any(i => !i.Auto) || _tryJustEnded == latest.StartedAt))
+            BuildResult(latest);
+        else
+            BuildTop();
+        return outer;
+
+        // ----- 結果（03・07） -----
+        void BuildResult(TrialRecord trial)
+        {
+            int asks = open.Count(i => !i.Auto);
+            var fixedBefore = trials.LastOrDefault(t => t.FixedAt < trial.StartedAt && t.Fixes.Count > 0 && !t.Undone);
+            AddRow(page, new StepBar(asks > 0 ? 1 : fixedBefore != null ? 3 : 1));
+            var (stopped, troubled) = Counts(trial);
+            string head = $"{trial.StartedAt:MM/dd HH:mm} の試し（{trial.Minutes}分）　";
+            notice.Text = (trial.Interrupted ? "この試しは、途中で終わりました（PCの再起動やサインアウトなど）。そこまでの結果です。\n" : "") +
+                (asks > 0 ? head + $"直すか決めるもの {asks}件\n上から順に、1つずつ聞きます。分からないものは「あとで決める」で進めます。"
+                : stopped + troubled == 0 ? head + "止まったもの 0件・困った 0件\nこの試しでは、止まったものも、困ったこともありませんでした。試していない操作のことは、まだ分かりません。"
+                : head + $"止まったもの {stopped}件・困った {troubled}件\nどれも、もう決めてあります。変えるときは、行を選んで「選んだものを決めなおす」を押してください。");
+            AddRow(page, notice);
+
+            var lists = new List<ListView>();
+            var btnOne = PageButton("選んだものを決めなおす", 190);
+            btnOne.Enabled = false;
+            FixItem? Selected() => lists.SelectMany(l => l.SelectedItems.Cast<ListViewItem>()).FirstOrDefault()?.Tag as FixItem;
+            void ItemList(string title, string column, List<FixItem> rows)
+            {
+                if (rows.Count == 0) return;
+                AddRow(page, Heading(title));
+                var list = TryList((column, 290), ("回数", 50), ("分かっていること", 290), ("答え", 115));
+                foreach (var i in rows)
+                {
+                    bool quiet = i.Auto;
+                    var row = new ListViewItem(i.Title) { Tag = i, UseItemStyleForSubItems = false, ForeColor = quiet ? UndecidedColor : i.Kind == FixItem.ItemKind.Used ? SystemColors.ControlText : ForbidColor };
+                    if (!quiet && i.Kind != FixItem.ItemKind.Used) row.Font = new Font(Font, FontStyle.Bold);
+                    row.SubItems.Add($"{i.Times.Count}回", quiet ? UndecidedColor : SystemColors.ControlText, list.BackColor, Font);
+                    row.SubItems.Add(i.Known, quiet ? UndecidedColor : SystemColors.ControlText, list.BackColor, Font);
+                    string answer = i.Decided ?? (quiet ? "このまま" : "まだ");
+                    row.SubItems.Add(answer, answer == "まだ" ? ReadOnlyColor : UndecidedColor, list.BackColor, answer == "まだ" ? new Font(Font, FontStyle.Bold) : Font);
+                    list.Items.Add(row);
+                }
+                FitHeight(list, 8);
+                list.SelectedIndexChanged += (_, _) =>
+                {
+                    if (list.SelectedItems.Count > 0)
+                        foreach (var other in lists.Where(l => l != list)) other.SelectedItems.Clear();
+                    btnOne.Enabled = Selected() != null;
+                };
+                list.DoubleClick += async (_, _) => { if (Selected() is { } one) await DecideAsync(trial, new() { one }, single: true); };
+                lists.Add(list);
+                AddRow(page, list);
+            }
+            ItemList("使おうとして、止まったもの", "起きたこと", items.Where(i => i.Kind != FixItem.ItemKind.Used).ToList());
+            ItemList("記録した画面にないのに、使えたもの", "使えたもの", items.Where(i => i.Kind == FixItem.ItemKind.Used).ToList());
+            if (lists.Count > 0)
+            {
+                btnOne.Click += async (_, _) => { if (Selected() is { } one) await DecideAsync(trial, new() { one }, single: true); };
+                AddRow(page, ButtonRow(btnOne));
+            }
+
+            if (fixedBefore != null)
+            {
+                AddRow(page, Heading("前に直したもの"));
+                var list = TryList(("直したもの", 330), ("直した内容", 150), ("この試しでは", 265));
+                foreach (var f in fixedBefore.Fixes)
+                {
+                    var (text, good) = FixDraft.ResultOf(f, trial);
+                    var row = new ListViewItem(f.Name) { UseItemStyleForSubItems = false };
+                    var bold = new Font(Font, FontStyle.Bold);
+                    row.SubItems.Add(f.After, WordColor(f.After), list.BackColor, bold);
+                    row.SubItems.Add(text, good switch { true => UsableColor, false => ForbidColor, _ => text.StartsWith("まだ") ? ReadOnlyColor : UndecidedColor }, list.BackColor, good == null && !text.StartsWith("まだ") ? Font : bold);
+                    list.Items.Add(row);
+                    ExecutionLogger.Detail(() => $"TryFix: 前に直したもの {f.Name} {f.Before}→{f.After} 直した時刻={fixedBefore.FixedAt:HH:mm:ss} この試しでは={text} 開いた時刻={trial.Windows.FirstOrDefault(w => w.Key.Equals(f.Target, StringComparison.OrdinalIgnoreCase))?.FirstAt:HH:mm:ss}");
+                }
+                FitHeight(list, 6);
+                AddRow(page, list);
+            }
+            AddHistory();
+
+            var btnClose = PageButton("閉じる", 100);
+            btnClose.Click += (_, _) => { _tryClosed = trial.StartedAt; RefreshPage(); };
+            if (open.Count > 0)
+            {
+                var btnDecide = PageButton("順に決める", 150);
+                Guide(btnDecide, true);
+                btnDecide.Click += async (_, _) => await DecideAsync(trial, open);
+                Bottom(btnUndo, btnClose, btnDecide);
+            }
+            else
+            {
+                Guide(btnStart, true);
+                Bottom(btnUndo, btnClose, btnStart);
+            }
+        }
+
+        // ----- 最初（01） -----
+        void BuildTop()
+        {
+            var fresh = NewNotices(policy, trials);
+            var lastFix = trials.LastOrDefault(t => t.Fixes.Count > 0);
+            bool retry = lastFix is { Undone: false } && !(latest?.StartedAt > lastFix.FixedAt);
+            AddRow(page, new StepBar(retry ? 3 : 0));
+            int count = fresh.Sum(i => i.Times.Count);
+            notice.Text = (retry ? "直しました。もう一度試して、開けるか確かめてください。" : fresh.Count > 0 ? $"まだ決めていないお知らせが {count}件あります。" : "新しいお知らせはありません。") +
+                (fresh.Count > 0 ? (retry ? $"\nほかに、まだ決めていないお知らせが {count}件あります。" : $"\nまとめると {fresh.Count}種類です。このまま直すことも、もう一度試してから直すこともできます。")
+                    : retry ? "" : "\n「試しを始める」を押して、いつもの仕事をひと通り行うと、止まったものをここで直せます。") +
+                (policy.InvestigationMode ? "\n※調査用の許可がオンのため、ふだんは止まるものも動きます。" : "");
+            AddRow(page, notice);
+            if (fresh.Count > 0)
+            {
+                AddRow(page, Heading("新しいお知らせ"));
+                var list = TryList(("起きたこと", 290), ("回数", 50), ("最後", 95), ("分かっていること", 310));
+                foreach (var i in fresh)
+                {
+                    var row = new ListViewItem(i.Title) { UseItemStyleForSubItems = false, ForeColor = i.Auto ? UndecidedColor : ForbidColor };
+                    if (!i.Auto) row.Font = new Font(Font, FontStyle.Bold);
+                    var color = i.Auto ? UndecidedColor : SystemColors.ControlText;
+                    row.SubItems.Add($"{i.Times.Count}回", color, list.BackColor, Font);
+                    row.SubItems.Add($"{i.Last:MM/dd HH:mm}", color, list.BackColor, Font);
+                    row.SubItems.Add(i.Known, color, list.BackColor, Font);
+                    list.Items.Add(row);
+                }
+                FitHeight(list, 8);
+                AddRow(page, list);
+            }
+            AddHistory();
+            AddRow(page, Note("「試しを始める」を押すと、この画面は閉じて、管理者の操作はできなくなります。いつもの仕事をひと通り行ってください。"));
+            var buttons = new List<Button>();
+            if (latest != null && open.Count > 0)
+            {
+                var btnResult = PageButton("前の結果を見る", 140);
+                btnResult.Click += (_, _) => { _tryClosed = null; _tryJustEnded = latest.StartedAt; RefreshPage(); };
+                buttons.Add(btnResult);
+            }
+            var btnNotices = PageButton("お知らせから直す", 150);
+            btnNotices.Enabled = fresh.Count > 0;
+            btnNotices.Click += async (_, _) => await DecideAsync(null, fresh);
+            buttons.Add(btnNotices);
+            Guide(btnStart, true);
+            buttons.Add(btnStart);
+            Bottom(btnUndo, buttons.ToArray());
+        }
+
+        void AddHistory()
+        {
+            AddRow(page, Heading("これまでの試し"));
+            var list = TryList(("日時", 235), ("止まった・困った", 135), ("結果", 375));
+            foreach (var t in trials.Where(t => t.EndedAt != null).Reverse())
+            {
+                var (stopped, troubled) = Counts(t);
+                int n = stopped + troubled;
+                var row = new ListViewItem(t.FromNotices ? $"{t.StartedAt:MM/dd HH:mm}（お知らせから）" : $"{t.StartedAt:MM/dd HH:mm}（{t.Minutes}分）") { UseItemStyleForSubItems = false };
+                row.SubItems.Add(t.FromNotices ? "―" : $"{n}件", t.FromNotices ? UndecidedColor : n == 0 ? UsableColor : ForbidColor, list.BackColor, new Font(Font, FontStyle.Bold));
+                row.SubItems.Add((t.Interrupted ? "途中で終わりました　" : "") +
+                    (t.Undone ? "直したあと、元に戻しました" : t.Fixes.Count > 0 ? $"{t.Fixes.Count}つ直しました" : t.Answers.Count > 0 ? "決めました（変えたものはありません）" : n == 0 ? "止まりませんでした" : "まだ決めていません"));
+                list.Items.Add(row);
+            }
+            if (list.Items.Count == 0) list.Items.Add(new ListViewItem("まだ試していません") { ForeColor = UndecidedColor });
+            FitHeight(list, 4);
+            AddRow(page, list);
+        }
+    }
+
+    /// <summary>止まったものの種類の数と、「困った」の数（自動で動いただけのものは数えない）。</summary>
+    private static (int Stopped, int Troubled) Counts(TrialRecord t) =>
+        (t.Stopped.Where(n => n.Kind != NoticeLog.KindScreen).GroupBy(n => n.Target.Length > 0 ? n.Target : n.WindowTitle, StringComparer.OrdinalIgnoreCase).Count(g => !g.All(n => n.Auto)), t.Troubles.Count);
+
+    private static ListView TryList(params (string Title, int Width)[] columns)
+    {
+        var list = new ListView { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, Width = 770, Margin = new Padding(0, 0, 0, 8) };
+        foreach (var (title, width) in columns) list.Columns.Add(title, width);
+        var spacer = new ImageList { ImageSize = new Size(1, 20) };
+        list.SmallImageList = spacer;
+        list.Disposed += (_, _) => spacer.Dispose();
+        return list;
+    }
+
+    private static void FitHeight(ListView list, int max) => list.Height = 30 + 22 * Math.Clamp(list.Items.Count, 1, max);
+
+    /// <summary>「試す → 結果を見る → 選んで直す → もう一度試す」の今いる所。</summary>
+    private sealed class StepBar : Control
+    {
+        private static readonly string[] Steps = { "試す", "結果を見る", "選んで直す", "もう一度試す" };
+        private readonly int _now;
+
+        public StepBar(int now)
+        {
+            _now = now;
+            Size = new Size(770, 34);
+            Margin = new Padding(0, 0, 0, 10);
+            DoubleBuffered = true;
+            AccessibleName = $"今は「{Steps[now]}」";
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            const int arrow = 28;
+            int width = (Width - 1 - arrow * 3) / 4;
+            using var bold = new Font("Meiryo UI", 9F, FontStyle.Bold);
+            const TextFormatFlags center = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
+            for (int i = 0; i < Steps.Length; i++)
+            {
+                var box = new Rectangle(i * (width + arrow), 0, width, Height - 1);
+                using (var back = new SolidBrush(i == _now ? HeaderColor : Color.White)) e.Graphics.FillRectangle(back, box);
+                using (var line = new Pen(i == _now ? HeaderColor : Color.Silver)) e.Graphics.DrawRectangle(line, box);
+                TextRenderer.DrawText(e.Graphics, (i < _now ? "✓ " : "") + Steps[i], i <= _now ? bold : Font, box, i == _now ? Color.White : i < _now ? UsableColor : UndecidedColor, center);
+                if (i < Steps.Length - 1) TextRenderer.DrawText(e.Graphics, "→", Font, new Rectangle(box.Right, 0, arrow, Height), UndecidedColor, center);
+            }
+        }
+    }
+
+    // ===== 試す =====
+
+    private void StartTrial()
+    {
+        if (_isBusy || _trialForm != null || StopWhileRestoring()) return;
+        var policy = AdminPolicy.Load();
+        if (!SetupProgress.IsFixedHere(policy))
+        {
+            RefreshPage();
+            return;
+        }
+        var now = DateTime.Now;
+        var trial = new TrialRecord { StartedAt = now, LastSeenAt = now, Account = AccountRole.CurrentAccountName };
+        TrialLog.Put(trial);
+        Watcher.EnsureRunning();
+        // 管理者の操作を閉じる。開けたままだと、試す人が設定を変えられてしまう。
+        _adminUnlocked = false;
+        _sessionHelper?.Dispose();
+        _sessionHelper = null;
+        _trialForm = new TrialForm(trial, policy!);
+        _trialForm.Ended += async reason => await EndTrialAsync(trial, reason);
+        RebuildNavigation();
+        Hide();
+        _trialForm.Show();
+    }
+
+    private async Task EndTrialAsync(TrialRecord trial, string reason)
+    {
+        try
+        {
+            // 見守り役は、止まってから窓が出るまでを照らし合わせるため、少し遅れて書く。
+            await Task.Delay(2500);
+            await Task.Run(() => CollectStopped(trial));
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("Trial: 結果をまとめられなかった", ex);
+        }
+        TrialLog.Put(trial);
+        _tryJustEnded = trial.StartedAt;
+        _tryClosed = null;
+        var form = _trialForm;
+        _trialForm = null;
+        Show();
+        WindowState = FormWindowState.Normal;
+        form?.Close();
+        form?.Dispose();
+        RebuildNavigation();
+        FrontOrder.HoldBriefly(this, "試しの終わり");
+        ShowInFront(reason == TrialForm.ReasonReleased
+                ? "固定が解除されたため、試しを終えました。そこまでの結果は残っています。"
+                : "試しを終えました。\n結果は、上の「管理者指定起動」を押すと見られます。",
+            MessageBoxButtons.OK, MessageBoxIcon.Information, "trial ended");
+    }
+
+    // ===== 選んで直す =====
+
+    /// <param name="trial">試しの結果から直すとき。null は、お知らせから直すとき。</param>
+    /// <param name="single">一覧で選んだ1つだけを決めなおす。</param>
+    private async Task DecideAsync(TrialRecord? trial, List<FixItem> items, bool single = false)
+    {
+        if (_isBusy || StopWhileRestoring() || items.Count == 0) return;
+        var policy = AdminPolicy.Load();
+        var record = LoadRecord();
+        if (policy == null || !SetupProgress.IsFixedHere(policy))
+        {
+            RefreshPage();
+            return;
+        }
+        // 見直しの印が、ここでの保存で消えてしまわないようにする。
+        if (new[] { SetupProgress.Apps, SetupProgress.Range }.Where(t => SetupProgress.NeedsReview(policy, record, t)).ToList() is { Count: > 0 } review)
+        {
+            MessageBox.Show(this, $"画面を記録しなおしています。\n先に{string.Join("と", review.Select(r => $"「{r}」"))}を見直して保存してください。",
+                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        UseWaitCursor = true;
+        _content.Enabled = _nav.Enabled = false;
+        HashSet<string> blocked;
+        try
+        {
+            blocked = await Task.Run(() => BlockedAppLog.Read(AccountRole.CurrentAccountName, policy).Items.Where(i => i.Stopped).Select(i => i.Target).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            UseWaitCursor = false;
+            _content.Enabled = _nav.Enabled = true;
+        }
+
+        foreach (var i in items) i.Answer = null;
+        var autos = single ? new List<FixItem>() : items.Where(i => i.Auto).ToList();
+        foreach (var i in autos) i.Answer = new FixAnswer { Code = FixAnswer.Leave };
+        var questions = items.Except(autos).ToList();
+        var layout = PcLayout.Read();
+        using var wizard = questions.Count == 0 ? null : new FixWizardForm(policy, record, blocked, questions, path => _sessionHelper?.ListFolders(path));
+        while (true)
+        {
+            if (wizard != null && wizard.ShowDialog(this) != DialogResult.OK)
+            {
+                ExecutionLogger.Info("TryFix: 決めている途中でやめた");
+                if (questions.Any(i => i.Answer != null))
+                    MessageBox.Show(this, "途中でやめました。何も変わっていません。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var (draft, why) = FixDraft.Build(policy, record, layout, blocked, questions.Concat(autos));
+            if (why != null)
+            {
+                MessageBox.Show(this, why, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var changes = FixDraft.Diff(policy, draft.Policy, record, layout);
+            bool decisions = JsonSerializer.Serialize(policy.Decisions.Select(d => (d.Target, d.Answer).ToString())) != JsonSerializer.Serialize(draft.Policy.Decisions.Select(d => (d.Target, d.Answer).ToString()));
+            foreach (var i in items)
+                ExecutionLogger.Info($"TryFix: 答え {i.Title} = {i.Answer?.Text} {i.Answer?.Path}{i.Answer?.Host}{string.Join(",", i.Answer?.Targets ?? new())}");
+            if (changes.Count == 0 && !decisions)
+            {
+                KeepAnswers(trial, items, changes);
+                MessageBox.Show(this, "変えるものはありません。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                break;
+            }
+            using (var confirm = new FixConfirmForm("この内容で直します", "保存する", changes, KeepLines(items),
+                       changes.Count == 0 ? "答えだけを保存します。使えるもの・使えないものは変わりません。"
+                           : $"保存すると、すぐに効きます。画面の記録・起動の固定は変わりません。うまくいかなければ「直す前に戻す」で、この{changes.Count}つを元に戻せます。"))
+                if (confirm.ShowDialog(this) != DialogResult.OK)
+                {
+                    if (wizard == null) return;
+                    wizard.Reopen();
+                    continue;
+                }
+            if (!await SaveFixAsync(policy, draft.Finish(policy), "試して直す"))
+            {
+                if (wizard == null) return;
+                wizard.Reopen();
+                continue;
+            }
+            KeepAnswers(trial, items, changes);
+            if (trial != null && !single) _tryClosed = trial.StartedAt;
+            ShowInFront((changes.Count == 0 ? "答えを保存しました。" : "直しました。もう一度試して、開けるか確かめてください。") + SaveNotes(),
+                MessageBoxButtons.OK, MessageBoxIcon.Information, "try-fix saved");
+            break;
+        }
+        RefreshPage();
+    }
+
+    private static List<string> KeepLines(List<FixItem> items) =>
+        items.Where(i => i.Answer != null).Select(i => (i, i.Answer!.Code) switch
+        {
+            ({ Kind: FixItem.ItemKind.Used }, FixAnswer.Keep) => $"{i.Name}：使えるまま",
+            ({ Kind: FixItem.ItemKind.Stop, Auto: true }, FixAnswer.Leave) => $"{i.Name}：止めたまま（お知らせも出しません）",
+            ({ Kind: FixItem.ItemKind.Stop }, FixAnswer.Leave) or ({ Kind: FixItem.ItemKind.Stop, Reason.Kind: StopKind.Tool or StopKind.Place }, FixAnswer.Noted) => $"{i.Name}：止めたまま",
+            (_, FixAnswer.Leave) => $"{i.Title}：このまま",
+            (_, FixAnswer.Later) => $"{i.Title}：あとで決める",
+            _ => ""
+        }).Where(s => s.Length > 0).ToList();
+
+    /// <summary>出した答えと直した内容を、試しの記録に残す。「あとで決める」は残さず、次にまた聞く。</summary>
+    private static void KeepAnswers(TrialRecord? trial, List<FixItem> items, List<FixChange> changes)
+    {
+        var now = DateTime.Now;
+        trial ??= new TrialRecord { StartedAt = now, EndedAt = now, LastSeenAt = now, Account = AccountRole.CurrentAccountName, FromNotices = true };
+        foreach (var i in items.Where(i => i.Answer is { Code: not FixAnswer.Later }))
+        {
+            trial.Answers.RemoveAll(a => a.Key.Equals(i.Key, StringComparison.OrdinalIgnoreCase));
+            trial.Answers.Add(new TrialRecord.Answered { Key = i.Key, Text = i.Auto && i.Answer!.Code == FixAnswer.Leave ? "このまま" : i.Answer!.Text, At = now });
+        }
+        if (changes.Count > 0)
+        {
+            // 「直す前に戻す」で戻せるのは直前の1回分だけなので、前の分に足さずに置きかえる。
+            trial.Fixes = changes;
+            trial.FixedAt = now;
+            trial.Undone = false;
+        }
+        // お知らせから直していて、どれも「あとで決める」だったときは、残すものがない。
+        if (trial.FromNotices && trial.Answers.Count == 0 && trial.Fixes.Count == 0) return;
+        TrialLog.Put(trial);
+    }
+
+    /// <summary>設定を保存する。仕事の範囲と同じ道を通り、エクスプローラーにもタスクバーにも触れない。</summary>
+    private async Task<bool> SaveFixAsync(AdminPolicy before, AdminPolicy next, string purpose)
+    {
+        if (AdminPolicy.Load()?.UpdatedAt != before.UpdatedAt)
+        {
+            MessageBox.Show(this, "決めている間に、設定がほかから変えられました。保存していません。\nもう一度、はじめから決めてください。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        _isBusy = true;
+        _content.Enabled = _nav.Enabled = false;
+        bool ok = false;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        using (var notice = new WorkingNotice("設定を保存しています"))
+        {
+            ExplorerRestarter.Stage = RangeStage;
+            try
+            {
+                next.RangeOnly = true;
+                notice.Show();
+                ok = await SavePolicyCoreAsync(next, purpose);
+            }
+            finally
+            {
+                ExplorerRestarter.Stage = null;
+                _isBusy = false;
+                _content.Enabled = _nav.Enabled = true;
+            }
+        }
+        var saved = AdminPolicy.Load();
+        static string Content(AdminPolicy? p) => p == null ? "" : JsonSerializer.Serialize(new { p.Apps, Range = p.Range.ToJson() });
+        ExecutionLogger.Info($"TryFix: 保存 purpose={purpose} ok={ok} ms={watch.ElapsedMilliseconds} 制限={saved?.Restriction?.Status} 反映={saved?.Restriction?.Reflected} [{string.Join(" / ", saved?.RangeMessages ?? new())}]");
+        if (ok) return true;
+        bool same = Content(saved) == Content(before);
+        ShowInFront(same ? "保存できなかったため、直す前のままです。答えは残っています。もう一度「保存する」を押せます。"
+                : "保存の途中で失敗しました。一部が変わっている可能性があります。\nもう一度保存するか、「起動の固定」で解除してから固定しなおしてください。",
+            MessageBoxButtons.OK, MessageBoxIcon.Warning, "try-fix failed");
+        return false;
+    }
+
+    /// <summary>保存はできたが、書けなかった所があるときの文。</summary>
+    private static string SaveNotes()
+    {
+        var saved = AdminPolicy.Load();
+        if (saved == null) return "";
+        var notes = saved.RangeMessages.Where(m => m.StartsWith('×')).ToList();
+        if (!AppLockerRestriction.IsOrdinary(saved)) notes.Add(AppLockerRestriction.Describe(saved));
+        return notes.Count == 0 ? "" : "\n\n" + string.Join("\n", notes);
+    }
+
+    // ===== 直す前に戻す =====
+
+    /// <summary>戻せるのは直前の1回分。直したあとに画面を記録しなおしていたら、今の記録と食い違うため戻さない。</summary>
+    private static bool CanUndo(AdminPolicy policy, Profile? record) => policy.Before is { } b && !(record?.UpdatedAt > b.At);
+
+    private async Task UndoFixAsync()
+    {
+        if (_isBusy || StopWhileRestoring()) return;
+        var policy = AdminPolicy.Load();
+        var record = LoadRecord();
+        if (policy == null || !SetupProgress.IsFixedHere(policy) || !CanUndo(policy, record))
+        {
+            RefreshPage();
+            return;
+        }
+        var back = policy.Before!.Restore(policy);
+        var changes = FixDraft.Diff(policy, back, record, PcLayout.Read());
+        using (var confirm = new FixConfirmForm("直す前に戻します", "戻す", changes, new(), $"{policy.Before.At:MM/dd HH:mm} に直す前の設定へ戻します。そのとき決めた「使わない」「使えるまま」の答えも、元に戻ります。"))
+            if (confirm.ShowDialog(this) != DialogResult.OK) return;
+        if (!await SaveFixAsync(policy, back, "直す前に戻す")) return;
+        if (TrialsHere().LastOrDefault(t => t.Fixes.Count > 0 && !t.Undone) is { } trial)
+        {
+            trial.Undone = true;
+            trial.Answers.Clear();
+            TrialLog.Put(trial);
+        }
+        ShowInFront("直す前に戻しました。" + SaveNotes(), MessageBoxButtons.OK, MessageBoxIcon.Information, "try-fix undone");
+        RefreshPage();
+    }
+}

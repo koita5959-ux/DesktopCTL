@@ -123,6 +123,15 @@ internal sealed class AdminHelper : IDisposable
         return reply == "OK";
     }
 
+    /// <summary>
+    /// フォルダーの中のフォルダーの名前（「試して直す」で、利用者のアカウントからは開けない場所を選ぶため）。読めなければ null。
+    /// </summary>
+    public List<string>? ListFolders(string path)
+    {
+        string? reply = Send("LISTFOLDERS " + JsonSerializer.Serialize(path));
+        return reply != null && reply.StartsWith("OK ", StringComparison.Ordinal) ? JsonSerializer.Deserialize<List<string>>(reply[3..]) : null;
+    }
+
     /// <summary>補助役との通信がまだ生きているか。</summary>
     public bool IsAlive => !_disposed && _pipe.IsConnected;
 
@@ -210,6 +219,8 @@ internal sealed class AdminHelper : IDisposable
                     policy.Save();
                     ExecutionLogger.Info($"AdminHelper(補助役): 管理者の設定を保存 by={policy.UpdatedBy}");
                     return "OK";
+                case "LISTFOLDERS":
+                    return "OK " + JsonSerializer.Serialize(VisibleFolders(JsonSerializer.Deserialize<string>(body)!));
                 case "EXIT":
                     exit = true;
                     return "OK";
@@ -223,6 +234,12 @@ internal sealed class AdminHelper : IDisposable
             return "NG exception";
         }
     }
+
+    /// <summary>そのフォルダーの中の、ふつうに見えるフォルダーの名前。読めなければ例外。</summary>
+    internal static List<string> VisibleFolders(string path) =>
+        new DirectoryInfo(path).EnumerateDirectories()
+            .Where(d => (d.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0)
+            .Select(d => d.Name).OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).Take(2000).ToList();
 
     private static string LaunchEntry(ProfileEntry entry)
     {

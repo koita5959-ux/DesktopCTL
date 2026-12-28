@@ -40,7 +40,7 @@ public partial class MainForm
         bool review = policy.RangeSavedAt != null && record?.UpdatedAt > policy.RangeSavedAt;
         // アプリの許可が古いままでは、束のチェックを正しく出せない。
         string? appsNotReady = policy.Apps.Count == 0 ? "先に「アプリの許可」を保存すると、ここで変えられます。"
-            : NeedsReview(policy, record, "アプリの許可") ? "画面を記録しなおしています。先に「アプリの許可」を見直して保存すると、ここで変えられます。" : null;
+            : SetupProgress.NeedsReview(policy, record, "アプリの許可") ? "画面を記録しなおしています。先に「アプリの許可」を見直して保存すると、ここで変えられます。" : null;
 
         var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -122,8 +122,12 @@ public partial class MainForm
         btnApps.Enabled = appsNotReady == null;
         AddRow(page, ButtonRow(btnApps, btnSites));
 
-        AddRow(page, Heading("固定すると、こうなります"));
-        var sentence = AddRow(page, Note(string.Empty, gray: false));
+        var sentence = AddRow(page, new TableLayoutPanel
+        {
+            AutoSize = true, ColumnCount = 2, BackColor = Color.White, CellBorderStyle = TableLayoutPanelCellBorderStyle.None, Padding = new Padding(10, 8, 10, 6),
+            MinimumSize = new Size(780, 0), MaximumSize = new Size(780, 0), Margin = new Padding(0, 6, 0, 8)
+        });
+        sentence.Paint += (_, e) => ControlPaint.DrawBorder(e.Graphics, sentence.ClientRectangle, Color.Silver, ButtonBorderStyle.Solid);
 
         var btnSave = PageButton("保存", 110);
         var btnTest = PageButton(RangeTestPurpose, 200);
@@ -171,7 +175,7 @@ public partial class MainForm
                 list.Items.Add(row);
             }
             list.EndUpdate();
-            sentence.Text = plan.Sentence();
+            FillSummary(sentence, plan.Summarize());
             FillAbilities(plan);
 
             var conflicts = plan.Conflicts();
@@ -200,6 +204,7 @@ public partial class MainForm
 
             bool changed = policy.RangeSavedAt == null || range.ToJson() != policy.Range.ToJson() || _appChoice.Count > 0 || newDrives.Count > 0 || review;
             btnSave.Enabled = changed && conflicts.Count + denied.Count == 0;
+            Guide(btnSave, btnSave.Enabled);
             btnTest.Enabled = !changed && !policy.StartupFixed && CanTestRange(policy) && apps.Test?.Entries.Count > 0;
             lblState.Text = policy.RangeSavedAt == null ? "まだ保存していません。保存するまで、守りは効きません。"
                 : review && range.ToJson() == policy.Range.ToJson() && _appChoice.Count == 0 ? "記録しなおしたあとに、まだ保存していません。"
@@ -428,6 +433,36 @@ public partial class MainForm
         return outer;
     }
 
+    /// <summary>「固定すると、こうなります」の3行（docs/企画_試して直す 画面 08）。</summary>
+    private void FillSummary(TableLayoutPanel box, WorkRangePlan.Summary summary)
+    {
+        box.SuspendLayout();
+        var old = box.Controls.Cast<Control>().ToList();
+        box.Controls.Clear();
+        foreach (var c in old) c.Dispose();
+        box.RowStyles.Clear();
+        box.ColumnStyles.Clear();
+        box.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+        box.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        int row = 0;
+        void Wide(string text, Color color, FontStyle style, float size = 9F)
+        {
+            var label = new Label { Text = text, AutoSize = true, MaximumSize = new Size(750, 0), UseMnemonic = false, ForeColor = color, Font = new Font("Meiryo UI", size, style), Margin = new Padding(0, 0, 0, 6) };
+            box.Controls.Add(label, 0, row++);
+            box.SetColumnSpan(label, 2);
+        }
+        Wide("固定すると、こうなります", SystemColors.ControlText, FontStyle.Bold, 9.75F);
+        foreach (var (word, items, color) in new[] { ("使える", summary.Usable, UsableColor), ("見るだけ", summary.ReadOnly, ReadOnlyColor), ("使えない", summary.Forbidden, ForbidColor) })
+        {
+            if (items.Count == 0) continue;
+            box.Controls.Add(new Label { Text = word, AutoSize = true, ForeColor = color, Font = new Font("Meiryo UI", 9F, FontStyle.Bold), Margin = new Padding(6, 0, 0, 6) }, 0, row);
+            box.Controls.Add(new Label { Text = string.Join("、", items), AutoSize = true, MaximumSize = new Size(650, 0), UseMnemonic = false, Margin = new Padding(0, 0, 0, 6) }, 1, row++);
+        }
+        if (summary.Note.Length > 0) Wide(summary.Note, UndecidedColor, FontStyle.Regular);
+        box.RowCount = row;
+        box.ResumeLayout(true);
+    }
+
     private async Task<bool> SaveWorkRangeAsync(WorkRange range, WorkRangePlan plan, WorkRangeApps rangeApps)
     {
         if (_isBusy || StopWhileRestoring()) return false;
@@ -471,6 +506,7 @@ public partial class MainForm
             policy.RangeSavedAt = DateTime.Now;
             policy.RangeAutoPlaces = plan.AutoPlaces();
             policy.RangeOnly = true;
+            policy.Before = null;
             notice?.Show();
             if (policy.StartupFixed) ExplorerRestarter.Stage = RangeStage;
             if (!await SavePolicyCoreAsync(policy, "仕事の範囲"))
@@ -550,7 +586,7 @@ public partial class MainForm
     }
 
     /// <summary>今の記録とぶつかっているものの文。なければ null。</summary>
-    private static string? DescribeRangeConflicts(AdminPolicy? policy, Profile? record)
+    internal static string? DescribeRangeConflicts(AdminPolicy? policy, Profile? record)
     {
         if (policy?.RangeSavedAt == null) return null;
         var places = WorkRangePlan.Create(policy, record, policy.Range).Conflicts();
@@ -569,18 +605,11 @@ public partial class MainForm
         policy.RangeSavedAt = DateTime.Now;
         policy.RangeAutoPlaces = plan.AutoPlaces();
         policy.RangeOnly = true;
+        policy.Before = null;
         if (!await SavePolicyCoreAsync(policy, "記録に合わせる")) return false;
         _rangeDraft = null;
         return true;
     }
-
-    /// <summary>保存したあとに画面を記録しなおしていて、見直しが要るか（左のメニューの印と、固定する前のまとめ）。</summary>
-    private static bool NeedsReview(AdminPolicy? policy, Profile? record, string title) => title switch
-    {
-        "アプリの許可" => policy?.Apps.Count > 0 && record?.UpdatedAt > (policy.AppsSavedAt ?? policy.UpdatedAt),
-        "仕事の範囲" => policy?.RangeSavedAt != null && record?.UpdatedAt > policy.RangeSavedAt,
-        _ => false
-    };
 
     /// <summary>「なし・弱い・中・強い」の1つ。1行目を太字にするため、文字は自分で描く。</summary>
     private sealed class StrengthButton : RadioButton

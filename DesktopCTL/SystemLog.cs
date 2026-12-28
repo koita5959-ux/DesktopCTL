@@ -5,11 +5,12 @@ using Microsoft.Win32;
 namespace DesktopCTL;
 
 /// <summary>
-/// システムログ記録（2026-12-25利用者合意）。テストの間だけ、画面の外で起きたこと（窓・プログラム・エクスプローラー・
+/// システムログ記録（2026-12-25利用者合意）。開発の間、画面の外で起きたこと（窓・プログラム・エクスプローラー・
 /// モニター・Windows の記録）を data\system_log に残し、アプリのログ（current.log）と時刻で突き合わせる。
-/// ・開始と終了は、管理者の画面（「テストの準備」）のボタンだけ。開始すると、画面を閉じても、再起動しても続く
+/// ・「管理者指定起動」のとき、記録していなければ始める（2026-12-28利用者の決定。公開する版では、この自動の開始を外す）。画面を閉じても、再起動しても続く
+/// ・終了は、管理者のアカウントの「設定状況」のボタンだけ
 /// ・削除は、ボタンを押したときだけ（自動では消さない）。固定を解除しても続く（解除のあとの再起動まで残すため）
-/// ・調査用の許可（制限を緩める）とは別。制限を緩めない、ふだんと同じ状態でも記録できる
+/// ・制限は緩めない。ふだんと同じ状態を記録する
 /// 記録中の印は recording.json。印を消すと、動いている記録役（SystemLogRecorder）が気づいて終わる。
 /// </summary>
 internal static class SystemLog
@@ -126,7 +127,7 @@ internal static class SystemLog
     public static int DeleteAll()
     {
         if (IsRequested || IsRunning())
-            throw new InvalidOperationException("記録中のため削除できません。先に「終了」を押してください。");
+            throw new InvalidOperationException("記録中のため削除できません。先に「記録を終了」を押してください。");
         var files = LogFiles();
         long bytes = files.Sum(f => f.Length);
         foreach (var file in files)

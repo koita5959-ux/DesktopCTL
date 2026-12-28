@@ -41,7 +41,7 @@ internal sealed class WorkRangeApps
 
     private AdminPolicy With(IReadOnlyDictionary<string, bool> choice, WorkRange range) => new()
     {
-        Apps = Apps(choice), Range = range, Restriction = _policy.Restriction, InvestigationMode = _policy.InvestigationMode
+        Apps = Apps(choice), Range = range, Restriction = _policy.Restriction
     };
 
     private RecordConsistency.RecordedApp? RecordedBy(string key) => _recorded.FirstOrDefault(r => RecordConsistency.SameApp(r.Key, key));

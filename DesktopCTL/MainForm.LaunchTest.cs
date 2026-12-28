@@ -154,7 +154,7 @@ public partial class MainForm
     {
         if (!ExecutionLogger.DetailEnabled) return;
         var policy = AdminPolicy.Load();
-        ExecutionLogger.Detail(() => $"{purpose}: 固定={policy?.StartupFixed} 調査用の許可={policy?.InvestigationMode} 許可={policy?.Apps.Count(a => a.Allowed)}");
+        ExecutionLogger.Detail(() => $"{purpose}: 固定={policy?.StartupFixed} 許可={policy?.Apps.Count(a => a.Allowed)}");
         var blocked = BlockedAppLog.Read(AccountRole.CurrentAccountName, policy);
         var items = blocked.Items.Where(i => i.Last >= since).ToList();
         ExecutionLogger.Detail(() => $"{purpose}: 止められたもの {items.Count} 件（{since:MM/dd HH:mm:ss} 以降） {blocked.Error}");

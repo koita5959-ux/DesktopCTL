@@ -257,7 +257,6 @@ public partial class MainForm : Form
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
         policy.StartupFixed = false;
         policy.RestrictionEnforced = false;
-        policy.InvestigationMode = false;
         policy.PasswordClearApprovedFor = null;
         policy.RestoreOriginals = true;
         bool undone = await SavePolicyCoreAsync(policy, purpose + "の取り消し") &&

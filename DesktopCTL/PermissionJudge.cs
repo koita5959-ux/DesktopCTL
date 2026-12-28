@@ -34,11 +34,6 @@ internal static class PermissionJudge
                                  folder.StartsWith(family[..family.LastIndexOf('_')] + "_", StringComparison.OrdinalIgnoreCase));
         }
 
-        // 7. 調査用の許可がオンのときの Git（AppLockerRestriction.GitRow と同じ場所）
-        if (policy?.InvestigationMode == true &&
-            AppCatalog.IsUnder(path, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Git")))
-            return true;
-
         foreach (var app in apps.Where(a => a.Allowed))
         {
             if (EntryPasses(app, path, apps) || ComponentPasses(app, path, apps, policy))

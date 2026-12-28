@@ -82,11 +82,8 @@ internal static class AppLockerRestriction
                 rows.Add(SelfRow());
                 rows.AddRange(policy.Apps.Where(a => a.Allowed).Select(a => BuildRow(a, policy.Apps)));
                 rows.AddRange(policy.Apps.Where(a => a.Allowed).SelectMany(a => ComponentRows(a, policy)));
-                if (policy.InvestigationMode && GitRow() is { } git)
-                    rows.Add(git);
                 denyRows.AddRange(policy.Range.DeniedApps.Where(AppCatalog.CanDeny).Select(k => DenyRow(k, policy.Apps)));
-                ExecutionLogger.Info($"AppLocker: 調査用の許可={(policy.InvestigationMode ? "オン" : "オフ")}");
-                windowsExceptions = WindowsExceptions.Build(userSid, policy.InvestigationMode);
+                windowsExceptions = WindowsExceptions.Build(userSid);
                 foreach (var name in AccountRole.ListOtherStandardAccounts(account!))
                 {
                     try
@@ -193,8 +190,7 @@ internal static class AppLockerRestriction
         var r = policy?.Restriction;
         if (r == null || r.Status != StatusApplied)
             return "制限なし";
-        return r.Mode != ModeEnforce ? "記録だけ"
-            : policy!.InvestigationMode ? "制限中（調査用の許可がオンのため、緩めています）" : "制限中";
+        return r.Mode != ModeEnforce ? "記録だけ" : "制限中";
     }
 
     /// <summary>解除のあと、Windows の制限が外れたことまで確かめられたか（固定したことがなければ true）。</summary>
@@ -238,18 +234,6 @@ internal static class AppLockerRestriction
     {
         string path = Environment.ProcessPath ?? Application.ExecutablePath;
         return new { key = path, name = "DesktopCTL 本体", kind = "file", path, pfn = (string?)null, unsignedRule = "file" };
-    }
-
-    /// <summary>調査用の許可で通す Git（コマンドの部品が多いため、インストール先をまとめて通す）。なければ null。</summary>
-    private static object? GitRow()
-    {
-        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Git");
-        string path = Path.Combine(folder, "cmd", "git.exe");
-        return !File.Exists(path) ? null : new
-        {
-            key = path, name = "Git（調査用の許可）", kind = "file", path, pfn = (string?)null, unsignedRule = "file",
-            companionFolder = folder, companionExceptions = new List<string>()
-        };
     }
 
     /// <summary>

@@ -233,8 +233,7 @@ public partial class MainForm
             int count = fresh.Sum(i => i.Times.Count);
             notice.Text = (retry ? "直しました。もう一度試して、開けるか確かめてください。" : fresh.Count > 0 ? $"まだ決めていないお知らせが {count}件あります。" : "新しいお知らせはありません。") +
                 (fresh.Count > 0 ? (retry ? $"\nほかに、まだ決めていないお知らせが {count}件あります。" : $"\nまとめると {fresh.Count}種類です。このまま直すことも、もう一度試してから直すこともできます。")
-                    : retry ? "" : "\n「試しを始める」を押して、いつもの仕事をひと通り行うと、止まったものをここで直せます。") +
-                (policy.InvestigationMode ? "\n※調査用の許可がオンのため、ふだんは止まるものも動きます。" : "");
+                    : retry ? "" : "\n「試しを始める」を押して、いつもの仕事をひと通り行うと、止まったものをここで直せます。");
             AddRow(page, notice);
             if (fresh.Count > 0)
             {

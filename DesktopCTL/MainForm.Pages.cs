@@ -3,7 +3,7 @@ namespace DesktopCTL;
 /// <summary>
 /// 本体の画面（左にカテゴリーのメニュー、右に内容）。2026-12-16利用者合意。
 /// ・管理者のアカウント：利用アカウント／設定状況（見るだけ）
-/// ・利用者のアカウントで管理者指定起動済み：テストの準備／画面の記録／許可範囲（起動アカウントの選択を含む）／起動の固定／試して直す
+/// ・利用者のアカウントで管理者指定起動済み：画面の記録／許可範囲（起動アカウントの選択を含む）／起動の固定／試して直す
 /// ・利用者のアカウント：「記録の状況」の閲覧だけ。上部の「管理者指定起動」で
 ///   管理者のパスワードが通れば、同じ画面のまま管理者の画面になる
 /// </summary>
@@ -104,7 +104,6 @@ public partial class MainForm
         }
         else if (CanManage)
         {
-            _pages.Add(("テストの準備", BuildTestPage));
             _pages.Add(("画面の記録", BuildRecordPage));
             _pages.Add(("アプリの許可", () => new AppPermissionPanel(async p =>
             {
@@ -127,7 +126,6 @@ public partial class MainForm
             _lblAccount.Text = $"利用者のアカウント（{account}）　閲覧のみ";
         }
 
-        ShowInvestigationMark();
         _btnUnlock.Visible = !CanManage;
         _nav.Visible = CanManage;
         _nav.Items.Clear();
@@ -140,16 +138,6 @@ public partial class MainForm
         else
             ShowPage(0);
         ExecutionLogger.Info($"MainForm: 画面を表示 account={account} adminAccount={_isAdminAccount} unlocked={_adminUnlocked}");
-    }
-
-    /// <summary>調査用の許可がオンの間、画面の上部に目立つ色で出す（どのアカウントで開いても出る）。</summary>
-    private void ShowInvestigationMark()
-    {
-        const string mark = "　【調査用の許可：オン】";
-        var policy = AdminPolicy.Load();
-        bool on = policy?.StartupFixed == true && policy.InvestigationMode;
-        _lblAccount.Text = _lblAccount.Text.Replace(mark, string.Empty) + (on ? mark : string.Empty);
-        _lblAccount.BackColor = on ? Color.FromArgb(0xB0, 0x40, 0x00) : HeaderColor;
     }
 
     private void ShowPage(int index)
@@ -181,9 +169,9 @@ public partial class MainForm
         if (SkipsLaunchTest(from, _pages[index].Title)) BeginInvoke(TellLaunchTestFirst);
     }
 
-    /// <summary>「画面の記録」までの画面から、起動テストが要る先の画面へ進んだか。</summary>
+    /// <summary>「画面の記録」から、起動テストが要る先の画面へ進んだか。</summary>
     internal static bool SkipsLaunchTest(string from, string to) =>
-        from is "テストの準備" or "画面の記録" &&
+        from is "画面の記録" &&
         to is "アプリの許可" or "仕事の範囲" or "起動の固定";
 
     /// <summary>起動テストがまだなら、先に行うよう知らせる（2026-12-28利用者の依頼。画面の中の案内だけでは伝わらなかった）。画面はそのまま見られる。</summary>
@@ -255,6 +243,7 @@ public partial class MainForm
             }
             _adminUnlocked = true;
             ExecutionLogger.Info("MainForm: 管理者指定起動 許可あり → 全機能を表示");
+            StartSystemLogIfNeeded();
             RebuildNavigation();
         }
         finally
@@ -534,12 +523,6 @@ public partial class MainForm
         lblBusy.Visible = false;
         Action<string?> setBusy = _ => { };
 
-        // 調査用の許可は「テストの準備」で選ぶ（2026-12-26利用者合意）。ここでは、固定に入る内容を見せるだけ。
-        bool investigation = isFixed ? policy!.InvestigationMode : InvestigationChoice.IsOn;
-        var lblInvestigation = Note("調査用の許可：" + (investigation ? "オン（制限が緩みます）" : "オフ") + "　※「テストの準備」で変えられます", gray: false);
-        if (investigation)
-            lblInvestigation.ForeColor = Color.FromArgb(0xC0, 0x40, 0x00);
-
         var btnFix = PageButton("固定する", 150);
         btnFix.Enabled = !isFixed;
         btnFix.Click += async (s, e) =>
@@ -591,11 +574,11 @@ public partial class MainForm
             // 固定と同時に実際に止める（2026-12-17利用者合意。「記録だけ」の切り替えはなくした）。
             if (MessageBox.Show(this,
                     "解除するときは、タスクバーの DesktopCTL を開き、「管理者指定起動」から解除してください。\n\n" +
-                    (investigation ? InvestigationWarning + "\n\n" : string.Empty) + "続けますか？",
+                    "続けますか？",
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
                 != DialogResult.Yes)
                 return;
-            await SetStartupFixedAsync(true, setBusy, investigation);
+            await SetStartupFixedAsync(true, setBusy);
         };
         var btnRelease = PageButton("解除する", 150);
         btnRelease.Enabled = isFixed;
@@ -625,7 +608,6 @@ public partial class MainForm
             fixArea.Controls.Add(notice);
             fixArea.Controls.Add(ButtonRow(btnFit));
         }
-        fixArea.Controls.Add(lblInvestigation);
         fixArea.Controls.Add(ButtonRow(btnFix, btnRestart, btnRelease));
         fixArea.Controls.Add(lblBusy);
         setBusy = message =>
@@ -676,45 +658,7 @@ public partial class MainForm
         return list;
     }
 
-    private const string InvestigationWarning =
-        "※調査用の許可をオンにすると、起動アカウントの制限が大きく緩みます（コマンドの画面・PowerShell・Git が動きます）。" +
-        "テストの間だけ使ってください。固定を解除するとオフに戻ります。";
-
-    /// <summary>固定中に、調査用の許可だけを切り替える。タスクバーには触れない（AdminPolicy.Save）。</summary>
-    private async Task SetInvestigationAsync(bool on, Action<string?> setBusy)
-    {
-        if (_isBusy || StopWhileRestoring()) return;
-        if (MessageBox.Show(this,
-                on ? "調査用の許可をオンにします。\n\n" + InvestigationWarning + "\n\n続けますか？"
-                   : "調査用の許可をオフにし、いつもの制限に戻します。\n\n続けますか？",
-                Program.DisplayName, MessageBoxButtons.YesNo, on ? MessageBoxIcon.Warning : MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            return;
-        var policy = AdminPolicy.Load();
-        if (policy?.StartupFixed != true)
-            return;
-        _isBusy = true;
-        setBusy("調査用の許可を切り替えています。しばらくお待ちください。");
-        bool ok;
-        try
-        {
-            policy.InvestigationMode = on;
-            ok = await SavePolicyCoreAsync(policy, "調査用の許可");
-        }
-        finally
-        {
-            _isBusy = false;
-            setBusy(null);
-        }
-        ExecutionLogger.Info($"MainForm: 調査用の許可 on={on} saved={ok}");
-        ShowInvestigationMark();
-        if (ok)
-            MessageBox.Show(this, $"調査用の許可を{(on ? "オン" : "オフ")}にしました。\n\n" + AppLockerRestriction.Describe(AdminPolicy.Load()),
-                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-        RefreshPage();
-    }
-
-    private async Task SetStartupFixedAsync(bool startupFixed, Action<string?> setBusy, bool investigation = false)
+    private async Task SetStartupFixedAsync(bool startupFixed, Action<string?> setBusy)
     {
         if (_isBusy || StopWhileRestoring()) return;
         _isBusy = true;
@@ -727,7 +671,7 @@ public partial class MainForm
         notice.Show();
         try
         {
-            result = await SetStartupFixedCoreAsync(startupFixed, investigation);
+            result = await SetStartupFixedCoreAsync(startupFixed);
         }
         finally
         {
@@ -736,14 +680,13 @@ public partial class MainForm
             _isBusy = false;
             setBusy(null);
         }
-        ShowInvestigationMark();
         if (result != null)
             ShowInFront(result, MessageBoxButtons.OK, MessageBoxIcon.Information, "fix result");
         RefreshPage();
     }
 
     /// <summary>保存できたら結果のお知らせの文を、できなければ null を返す。</summary>
-    private async Task<string?> SetStartupFixedCoreAsync(bool startupFixed, bool investigation)
+    private async Task<string?> SetStartupFixedCoreAsync(bool startupFixed)
     {
         var current = AdminPolicy.Load() ?? new AdminPolicy();
         if (startupFixed)
@@ -751,16 +694,12 @@ public partial class MainForm
         current.StartupFixed = startupFixed;
         // Windowsの制限は固定と一緒に実際に止め、解除で取り除く（2026-12-17利用者合意）。
         current.RestrictionEnforced = startupFixed;
-        current.InvestigationMode = startupFixed && investigation;
         current.PasswordClearApprovedFor = startupFixed ? current.ManagedAccount : null;
         if (await SavePolicyAsync(current, startupFixed ? "起動の固定" : "起動の固定の解除"))
         {
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
             if (startupFixed)
-            {
-                InvestigationChoice.Clear();
                 Watcher.EnsureRunning();
-            }
             var saved = AdminPolicy.Load();
             // Windows の制限が外れたことまで確かめられたときだけ「解除しました」と出す（2026-12-22）。
             string head = startupFixed ? "固定しました。"

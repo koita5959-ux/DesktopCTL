@@ -1,18 +1,36 @@
 namespace DesktopCTL;
 
-/// <summary>「テストの準備」の画面にある、システムログ記録の開始・終了・削除（2026-12-25利用者合意）。</summary>
+/// <summary>
+/// 開発中のシステムログ記録（2026-12-28利用者の決定）。「管理者指定起動」で自動で始め、終了と削除は管理者のアカウントの「設定状況」で行う。
+/// </summary>
 public partial class MainForm
 {
+    /// <summary>記録していなければ、知らせて始める。始められなくても、管理者の操作は続けられる。</summary>
+    private void StartSystemLogIfNeeded()
+    {
+        try
+        {
+            // 印が残っていても、大きさの上限などで止まっていれば、新しい記録を始める。
+            if (SystemLog.Current() != null && SystemLog.IsRunning()) return;
+            SystemLog.Start();
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("SystemLog: 自動で始められなかった", ex);
+            MessageBox.Show(this, $"開発・システムログを開始できませんでした。このまま操作は続けられます。\n{ex.Message}", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        MessageBox.Show(this, "開発・システムログを開始します。", Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
     private void AddSystemLogRows(TableLayoutPanel page)
     {
-        AddRow(page, Heading("システムログ記録（テストの間だけ使います）"));
+        AddRow(page, Heading("開発・システムログ"));
         var status = AddRow(page, Note(string.Empty, gray: false));
-        var btnStart = PageButton("開始", 110);
-        var btnStop = PageButton("終了", 110);
-        var btnDelete = PageButton("削除", 110);
-        AddRow(page, ButtonRow(btnStart, btnStop, btnDelete));
-        AddRow(page, Note("※窓の開閉と題名、動いたプログラムとその指示（パスワードは伏せます）、エクスプローラーとモニターの状態、Windowsの記録を残します。入力した文字と画面の画像は残しません（題名には、メールの件名やファイル名が入ることがあります）。" +
-                          "開始すると、この画面を閉じても、PCを再起動しても続きます。固定を解除しても続くので、要らなくなったら「終了」を押してください。"));
+        var btnStop = PageButton("記録を終了", 130);
+        var btnDelete = PageButton("記録を削除", 130);
+        AddRow(page, ButtonRow(btnStop, btnDelete));
+        AddRow(page, Note("※利用者のアカウントの「管理者指定起動」で始まり、終了するまで続きます。終了しても、次の「管理者指定起動」でまた始まります。窓の題名（メールの件名やファイル名が入ることがあります）も残ります。"));
 
         void Update()
         {
@@ -25,16 +43,15 @@ public partial class MainForm
                 : SystemLog.IsRunning()
                     ? $"今：記録中（{state.StartedAt:MM/dd HH:mm} から、{state.Account}。記録 {size}）" +
                       (AdminRecorder.IsRunning() ? string.Empty : "\n管理者の権限の記録役が動いていません。一瞬で終わるプログラムなどは残りません。")
-                    : $"今：記録が止まっています（{state.Account} のサインインで続きます。大きさの上限で止まったときは「終了」を押してください。記録 {size}）";
+                    : $"今：記録が止まっています（{state.Account} のサインインで続きます。記録 {size}）";
             status.ForeColor = state == null ? SystemColors.ControlText : Color.FromArgb(0xC0, 0x40, 0x00);
-            btnStart.Enabled = state == null;
             btnStop.Enabled = state != null;
             btnDelete.Enabled = state == null && files.Count > 0;
         }
 
         async Task Run(string what, Func<Task> action)
         {
-            btnStart.Enabled = btnStop.Enabled = btnDelete.Enabled = false;
+            btnStop.Enabled = btnDelete.Enabled = false;
             try { await action(); }
             catch (Exception ex)
             {
@@ -45,13 +62,6 @@ public partial class MainForm
             Update();
         }
 
-        btnStart.Click += async (_, _) => await Run("開始", async () =>
-        {
-            SystemLog.Start();
-            // 記録役が立ち上がるまで少し待ってから、状態を出す。
-            for (int i = 0; i < 25 && !SystemLog.IsRunning(); i++)
-                await Task.Delay(200);
-        });
         btnStop.Click += async (_, _) => await Run("終了", () => SystemLog.StopAsync("終了のボタン"));
         btnDelete.Click += async (_, _) =>
         {
@@ -65,7 +75,7 @@ public partial class MainForm
 
         // 大きさと、動いているかの表示を新しくする。
         var timer = new System.Windows.Forms.Timer { Interval = 5000 };
-        timer.Tick += (_, _) => { if (btnStart.Enabled || btnStop.Enabled) Update(); };
+        timer.Tick += (_, _) => { if (!UseWaitCursor) Update(); };
         page.Disposed += (_, _) => timer.Dispose();
         timer.Start();
         Update();

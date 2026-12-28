@@ -429,14 +429,14 @@ internal sealed class SystemLogRecorder
         _drives = now;
     }
 
-    /// <summary>固定・解除・調査用の許可の切り替えが、いつ保存されたか。</summary>
+    /// <summary>固定・解除が、いつ保存されたか。</summary>
     private void PollPolicy()
     {
         var time = File.Exists(AdminPolicy.PolicyPath) ? File.GetLastWriteTime(AdminPolicy.PolicyPath) : DateTime.MinValue;
         if (time == _policyTime) return;
         _policyTime = time;
         var policy = _policy = AdminPolicy.Load();
-        Write("DesktopCTL", $"管理者の設定 保存={time:HH:mm:ss.fff} 固定={policy?.StartupFixed} 調査用の許可={policy?.InvestigationMode} " +
+        Write("DesktopCTL", $"管理者の設定 保存={time:HH:mm:ss.fff} 固定={policy?.StartupFixed} " +
                             $"アカウント={policy?.ManagedAccount} 制限={policy?.Restriction?.Status}");
     }
 

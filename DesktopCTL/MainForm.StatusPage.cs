@@ -124,6 +124,7 @@ public partial class MainForm
             }
         };
         AddRow(page, ButtonRow(btnCopy));
+        AddSystemLogRows(page);
         AddRow(page, Note("※この画面は見るだけです。使えるアプリを変えるときは、利用者のアカウントで「管理者指定起動」し、「アプリの許可」で保存してください。" +
                           "「お知らせの記録」は、固定中に利用者の画面へ出したお知らせの控えです。" +
                           "「実際に止まったもの」は Windows に残っている記録で、以前の設定で止まったものも含みます。" +

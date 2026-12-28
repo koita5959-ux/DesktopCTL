@@ -34,11 +34,6 @@ internal sealed class AdminPolicy
     /// </summary>
     public bool RestrictionEnforced { get; set; }
     /// <summary>
-    /// 調査用の許可（2026-12-22利用者合意。テストの間だけ）。調べるためのコマンドの画面・PowerShell・Git を通す
-    /// （許可したアプリのフォルダーは、2026-12-22 からオフでも通す）。制限が大きく緩むため最初はオフで、固定を解除すると必ずオフに戻る。
-    /// </summary>
-    public bool InvestigationMode { get; set; }
-    /// <summary>
     /// 固定を外すとき、固定する前の状態（自動サインインと、制限を働かせるサービスの起動方法）まで戻すか。
     /// 「解除する」では戻さず、かけたものを外すだけにする（2026-12-25利用者合意）。アンインストールの前と、
     /// 固定が安定せず取り消すときだけ true にする。その保存の間だけの指示で、ファイルには残さない。
@@ -430,10 +425,6 @@ internal sealed class AdminPolicy
         EnsureProtectedDirectory();
         // 許可範囲を AppLocker へ揃える。前回の識別子は、受け取った内容ではなく保存済みのファイルから取る。
         var saved = Load();
-        if (!StartupFixed)
-            InvestigationMode = false;
-        // 固定中に調査用の許可だけを切り替えたときは、タスクバーに触れない。
-        bool onlyInvestigation = StartupFixed && saved?.StartupFixed == true && saved.InvestigationMode != InvestigationMode;
         // 試しは、範囲だけの保存（試しの始めと終わり）でしか続けない。固定・解除では必ず終わる。
         if (!RangeOnly || StartupFixed)
             RangeTrial = false;
@@ -449,7 +440,7 @@ internal sealed class AdminPolicy
         }
         else
         {
-            ReconcileWindows(saved, onlyInvestigation);
+            ReconcileWindows(saved);
         }
         // フォルダーの守りは、共有フォルダーができたあとに揃える。
         RangeMessages = RangeLater && StartupFixed
@@ -473,13 +464,13 @@ internal sealed class AdminPolicy
     private static string AppContent(AdminPolicy policy) => JsonSerializer.Serialize(new { policy.Apps, policy.Range.DeniedApps }, JsonOptions);
 
     /// <summary>範囲のほかの、Windows 側の設定を揃える。</summary>
-    private void ReconcileWindows(AdminPolicy? saved, bool onlyInvestigation)
+    private void ReconcileWindows(AdminPolicy? saved)
     {
         Restriction = AppLockerRestriction.Reconcile(this, saved?.Restriction);
         // 自動サインインと起動するOSを揃える。固定する前の値は保存済みのファイルから引き継ぐ。
         BootSignIn = BootSignInFixer.Reconcile(this, saved?.BootSignIn);
         // タスクバーの並びを記録から作り直す（段階A）。admin の権限を整えた後に admin\taskbar へ書く。
-        TaskbarLayout = onlyInvestigation ? saved!.TaskbarLayout : TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
+        TaskbarLayout = TaskbarLayoutFixer.Reconcile(this, saved?.TaskbarLayout);
         // 利用者のアカウントの共有フォルダーと共有用のアカウントをそろえる。結果は保存済みのファイルから引き継ぐ。
         SharedFolder = SharedFolderFixer.Reconcile(this, saved?.SharedFolder);
     }

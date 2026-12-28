@@ -298,12 +298,11 @@ internal sealed class Watcher
 
     /// <summary>
     /// 窓のもとになった「止まった記録」を選ぶ。窓の直前（3秒）のうち一番近いもの。
-    /// 専用の知らせの窓は、ストアアプリが止まったときに出るため、ストアアプリの記録を先に見る（2026-12-28 実機で2回）。
+    /// 専用の知らせの窓は、ストアアプリでも、ふつうのプログラムでも出る（2026-12-28 実機）ため、種類では選ばない。
     /// </summary>
     internal static Block? Match(Dialog dialog, IEnumerable<Block> blocks) => blocks
         .Where(b => b.At <= dialog.At.AddMilliseconds(200) && b.At >= dialog.At.AddSeconds(-3))
-        .OrderByDescending(b => dialog.Class == ProxyClass && b.IsPackage)
-        .ThenByDescending(b => b.At).FirstOrDefault();
+        .OrderBy(b => b.At > dialog.At).ThenBy(b => (dialog.At - b.At).Duration()).FirstOrDefault();
 
     internal static bool SaysBlocked(string title) =>
         title.Contains("ブロック", StringComparison.Ordinal) || title.Contains("blocked", StringComparison.OrdinalIgnoreCase);

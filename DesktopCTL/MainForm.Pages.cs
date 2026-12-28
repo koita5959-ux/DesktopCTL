@@ -153,6 +153,7 @@ public partial class MainForm
     {
         if (index < 0 || index >= _pages.Count || index == _currentPage)
             return;
+        string from = _currentPage >= 0 && _currentPage < _pages.Count ? _pages[_currentPage].Title : string.Empty;
         _currentPage = index;
         ExecutionLogger.Detail(() => $"MainForm: ページを開く {_pages[index].Title}");
 
@@ -174,6 +175,24 @@ public partial class MainForm
         page.Dock = DockStyle.Fill;
         _content.Controls.Add(page);
         UpdateReviewMarks();
+        if (SkipsLaunchTest(from, _pages[index].Title)) BeginInvoke(TellLaunchTestFirst);
+    }
+
+    /// <summary>「画面の記録」までの画面から、起動テストが要る先の画面へ進んだか。</summary>
+    internal static bool SkipsLaunchTest(string from, string to) =>
+        from is "テストの準備" or "画面の記録" &&
+        to is "アプリの許可" or "仕事の範囲" or "起動の固定";
+
+    /// <summary>起動テストがまだなら、先に行うよう知らせる（2026-12-28利用者の依頼。画面の中の案内だけでは伝わらなかった）。画面はそのまま見られる。</summary>
+    private void TellLaunchTestFirst()
+    {
+        if (AdminPolicy.Load()?.StartupFixed == true || LoadRecord() is not { } record ||
+            LaunchTestRecord.LoadFor(record) is { Entries.Count: > 0 }) return;
+        ExecutionLogger.Info("MainForm: 起動テストがまだだと知らせる");
+        MessageBox.Show(this, "今の記録では、まだ「起動テスト」をしていません。\n\n" +
+                              "左の「画面の記録」に戻り、「起動テスト」を済ませてください。\n" +
+                              "済むまでは、「アプリの許可」の「関連チェック」と「保存」を押せません。",
+            Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     /// <summary>今のページを作り直す（保存などで内容が変わったとき）。</summary>

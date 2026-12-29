@@ -189,7 +189,7 @@ internal sealed class AppTrialForm : Form
                 continue;
             }
             string from = p.AlreadyRunning ? "裏で動いていた"
-                : owner == null && p.DuringApp != null ? $"{p.DuringApp} を開いている間"
+                : owner == null && p.DuringApp != null ? $"{AppNames.Of(p.DuringKey, p.DuringApp)} を開いている間"
                 : p.Parents.Count > 0 ? Path.GetFileName(p.Parents[0]) : "（不明）";
             rows.Add((p.Path, owner, from, JudgeText(p.Path)));
         }

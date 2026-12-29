@@ -61,12 +61,12 @@ internal sealed class SystemLogRecorder
     /// <summary>記録役の入口。終わるまで戻らない。</summary>
     public static void Run()
     {
-        var state = SystemLog.Current();
-        if (state == null || !string.Equals(state.Account, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
+        SystemLog.MoveOldState();
+        var state = SystemLog.Current(AccountRole.CurrentAccountName);
+        if (state == null)
         {
             // 記録は終わっている（ほかのアカウントから終了したときなど）。残った自動起動を消す。
-            if (!SystemLog.IsRequested)
-                SystemLog.RemoveAutoStart();
+            SystemLog.RemoveAutoStart();
             return;
         }
         using var own = SystemLog.TryOwn();
@@ -87,10 +87,37 @@ internal sealed class SystemLogRecorder
     private SystemLogRecorder(SystemLog.State state)
     {
         _state = state;
+        // 自分のファイルを開く前に見る。
+        _lastWasMine = SystemLog.LastWasMine(SystemLog.Directory, state.Account);
+        string cursors = SystemLog.CursorPathOf(state.Account);
+        _lastSeen = File.Exists(cursors) ? File.GetLastWriteTime(cursors) : DateTime.MinValue;
         _file = new FileStream(Path.Combine(SystemLog.Directory, Path.GetFileName(state.FileName)),
             FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
         if (_file.Position == 0)
             _file.Write(Encoding.UTF8.Preamble);
+    }
+
+    // ===== ほかの人の分を混ぜない =====
+
+    private readonly bool _lastWasMine;
+    private readonly DateTime _lastSeen;
+    private readonly DateTime _booted = DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
+    private readonly string? _sid = WindowsIdentity.GetCurrent().User?.Value;
+
+    /// <summary>
+    /// Windows の記録のうち、この人の記録へ写すもの。前の回からの続きを写すため、その間にほかの人が使っていると、その分まで入ってしまう。
+    /// だれの分か分かるものは人で、分からないもの（PC全体のこと）は時刻で分ける。
+    /// </summary>
+    private bool IsMine(EventRecord record) =>
+        IsMine(record.TimeCreated, record.UserId?.Value, _sid, _lastWasMine, _booted, _lastSeen);
+
+    internal static bool IsMine(DateTime? at, string? sid, string? mySid, bool lastWasMine, DateTime booted, DateTime lastSeen)
+    {
+        // S-1-5-21- で始まるのは、人のアカウント。Windows 自身（S-1-5-18 など）は、だれの分でもない。
+        if (sid != null && sid.StartsWith("S-1-5-21-", StringComparison.Ordinal) && sid != mySid)
+            return false;
+        // 自分の前の回の、終わり際（サインアウト・PCの終了）と、今回のPCの起動からあとだけ。
+        return lastWasMine || at == null || at >= booted || at <= lastSeen.AddMinutes(3);
     }
 
     private void RunCore()
@@ -114,7 +141,7 @@ internal sealed class SystemLogRecorder
             finally { context.ExitThread(); }
         }) { IsBackground = true };
         poll.Start();
-        var copier = new EventLogCopier(EventLogs, SystemLog.CursorPath, Write);
+        var copier = new EventLogCopier(EventLogs, SystemLog.CursorPathOf(_state.Account), Write) { Accept = IsMine, WarnGap = _lastWasMine };
         // 管理者の権限の記録役（AdminRecorder）が残した続きも、同じ間隔で写す。
         copier.AfterRound = AdminRecorder.CopyLogs;
         // Windows の記録は読むのに時間がかかることがあるため、窓やエクスプローラーの監視と分ける。
@@ -137,7 +164,7 @@ internal sealed class SystemLogRecorder
     /// <summary>サインインから記録役が動き出すまでの、残っていない時間の長さ。</summary>
     private void WriteSignInGap()
     {
-        var signedIn = SignInTime(_session);
+        var signedIn = SystemFacts.SignInTime(_session);
         Write("記録", signedIn == null ? "サインインの時刻は読めない"
             : $"サインイン={signedIn:yyyy-MM-dd HH:mm:ss.fff} 記録役が動き出すまでの秒={(DateTime.Now - signedIn.Value).TotalSeconds:F1}（この間の窓とエクスプローラーの様子は残っていない）");
     }
@@ -155,7 +182,7 @@ internal sealed class SystemLogRecorder
         var gap = Stopwatch.StartNew();
         while (!_stop.WaitOne(0))
         {
-            if (!SystemLog.IsRequested || _sizeOver)
+            if (!SystemLog.IsRequested(_state.Account) || _sizeOver)
                 return;
             // 自分の見回りが大きく遅れたら、PC全体が固まっていた手がかりになる。
             if (round > 0 && gap.ElapsedMilliseconds > PollMs + 2500)
@@ -320,7 +347,7 @@ internal sealed class SystemLogRecorder
                     : (IsZoomed(hWnd) ? "最大化 " : string.Empty) + $"{r.Left},{r.Top} {r.Right - r.Left}x{r.Bottom - r.Top}";
             now[hWnd] = new WindowState
             {
-                Pid = PidOf(hWnd), Class = className, SeenTitle = OneLine(CommandLineMask.HideTitle(text.ToString()), 200), SeenShape = shape,
+                Pid = PidOf(hWnd), Class = className, SeenTitle = SystemFacts.OneLine(CommandLineMask.HideTitle(text.ToString()), 200), SeenShape = shape,
                 Hung = NativeMethods.IsHungAppWindow(hWnd)
             };
             return true;
@@ -539,12 +566,6 @@ internal sealed class SystemLogRecorder
         }
     }
 
-    internal static string OneLine(string text, int max)
-    {
-        text = text.Replace("\r", string.Empty).Replace('\n', ' ').Trim();
-        return text.Length <= max ? text : text[..max] + "…";
-    }
-
     private static string Hex(IntPtr hWnd) => $"0x{hWnd.ToInt64():X}";
 
     private static int PidOf(IntPtr hWnd)
@@ -598,36 +619,6 @@ internal sealed class SystemLogRecorder
 
         public void Dispose() => DestroyHandle();
     }
-
-    /// <summary>このサインインの時刻（読めなければ null）。</summary>
-    internal static DateTime? SignInTime(int session)
-    {
-        if (!WTSQuerySessionInformation(IntPtr.Zero, session, 24 /* WTSSessionInfo */, out var buffer, out int bytes))
-            return null;
-        try
-        {
-            if (bytes < Marshal.SizeOf<WTSINFO>()) return null;
-            long at = Marshal.PtrToStructure<WTSINFO>(buffer).LogonTime;
-            return at > 0 ? DateTime.FromFileTime(at) : null;
-        }
-        finally { WTSFreeMemory(buffer); }
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WTSINFO
-    {
-        public int State, SessionId, IncomingBytes, OutgoingBytes, IncomingFrames, OutgoingFrames, IncomingCompressedBytes, OutgoingCompressedBytes;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string WinStationName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 17)] public string Domain;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 21)] public string UserName;
-        public long ConnectTime, DisconnectTime, LastInputTime, LogonTime, CurrentTime;
-    }
-
-    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int infoClass, out IntPtr buffer, out int bytes);
-
-    [DllImport("wtsapi32.dll")]
-    private static extern void WTSFreeMemory(IntPtr memory);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MEMORYSTATUSEX

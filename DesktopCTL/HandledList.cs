@@ -11,7 +11,15 @@ internal sealed record HandledRow(DateTime At, string Key, string What, string D
 /// <summary>試し・お知らせで決めたことを1件ずつ並べ、今の設定と照らす。照らすだけで、何も書きかえない。</summary>
 internal static class HandledList
 {
-    private const string UsedHead = "使えた:", ScreenHead = "画面:", WindowHead = "窓:", TroubleHead = "困った:";
+    private const string UsedHead = "使えた:", ScreenHead = "画面:", WindowHead = "窓:";
+    internal const string TroubleHead = "困った:";
+
+    /// <summary>決めたことの相手の、見せる名前。</summary>
+    public static string Label(AdminPolicy policy, string key) =>
+        key.StartsWith(TroubleHead, StringComparison.Ordinal) ? "「困った」"
+        : key.StartsWith(ScreenHead, StringComparison.Ordinal) ? ScreenApp(policy, key[ScreenHead.Length..].Split('|')[0]) + " を開けなかった"
+        : key.StartsWith(WindowHead, StringComparison.Ordinal) ? "どのアプリか分からない知らせ"
+        : NameOf(policy, key.StartsWith(UsedHead, StringComparison.Ordinal) ? key[UsedHead.Length..] : key);
 
     /// <summary>新しい順。</summary>
     public static List<HandledRow> Build(AdminPolicy policy, Profile? record, PcLayout layout, IEnumerable<TrialRecord> trials)
@@ -27,7 +35,7 @@ internal static class HandledList
             if (id.Length > 0) seen.Add(id);
             rows.Add(new HandledRow(at, key, what, decision, now, stale, from,
                 $"{what}\n" + (about.Length > 0 ? $"何か：{about}\n" : "") + $"決めたこと：{decision}（{at:yyyy/MM/dd HH:mm}、{from}）\n今の状態：{now}" +
-                (stale ? $"\n　※決めたあとに設定が変わったため、グレーにしています。{savedAt}" : "") + (place.Length > 0 ? $"\n場所：{place}" : "")));
+                (stale ? $"\n　※決めたあとに設定が変わったため、グレーにしています。{savedAt}" : "") + (place.Length > 0 && AppNames.ProgramOf(place) is { Length: > 0 } program ? $"\nプログラム：{program}" : "") + (place.Length > 0 ? $"\n場所：{place}" : "")));
         }
 
         foreach (var t in trials.Where(t => t.EndedAt != null).OrderByDescending(t => t.StartedAt))
@@ -77,7 +85,7 @@ internal static class HandledList
             {
                 var parts = key[ScreenHead.Length..].Split('|', 2);
                 bool again = record?.UpdatedAt > at;
-                Add(at, key, key, $"{parts[0]} を開けなかった", text, again ? "その後、画面を記録しなおした" : "記録はそのまま", again, from,
+                Add(at, key, key, $"{ScreenApp(policy, parts[0])} を開けなかった", text, again ? "その後、画面を記録しなおした" : "記録はそのまま", again, from,
                     "記録した画面のうち、PCの起動のときに開けなかったもの", parts.Length > 1 ? parts[1] : "");
                 return;
             }
@@ -106,14 +114,15 @@ internal static class HandledList
     /// <summary>同じアプリを1つに数えるための名前。止まった記録にはパッケージの名前だけが、許可の一覧には識別名が残るため。</summary>
     public static string Id(string target) => target.Contains('!') && !target.Contains('\\') ? target.Split('_')[0] : target;
 
-    private static bool IsUsable(AdminPolicy policy, string target) =>
+    internal static bool IsUsable(AdminPolicy policy, string target) =>
         target.Contains('\\') ? AppCatalog.IsPathUsable(policy, target)
         : target.Contains('!') ? AppCatalog.Judge(policy, policy.Apps.FirstOrDefault(a => a.Key.Equals(target, StringComparison.OrdinalIgnoreCase)) ?? new AdminPolicy.AllowedApp { Key = target }).Usable
         : AppCatalog.IsPackageUsable(policy, target);
 
-    private static string NameOf(AdminPolicy policy, string target) =>
-        policy.Apps.FirstOrDefault(a => a.Key.Equals(target, StringComparison.OrdinalIgnoreCase))?.Name ??
-        BlockedAppLog.NameOf(Id(target), StopReason.IsPackage(target), policy);
+    private static string NameOf(AdminPolicy policy, string target) => AppNames.Of(target, apps: policy.Apps);
+
+    /// <summary>v1.24.25 までの答えには、識別名ではなく名前が入っている。</summary>
+    private static string ScreenApp(AdminPolicy policy, string app) => app.Contains('\\') || app.Contains('!') ? NameOf(policy, app) : app;
 
     /// <summary>名前だけでは分からないものの、短い説明。知らないものは、ファイルに書いてある説明と発行元を出す。</summary>
     public static string About(string target)

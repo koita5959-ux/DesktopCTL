@@ -116,7 +116,12 @@ internal sealed class AdminPolicy
     {
         /// <summary>照合の鍵。実行ファイルは利用者フォルダーを %LOCALAPPDATA% 等に置き換えたパス、パッケージアプリはAppUserModelId。</summary>
         public string Key { get; set; } = string.Empty;
-        public string Name { get; set; } = string.Empty;
+        /// <summary>保存したときの名前。スタートメニューはアカウントごとに違うため、ほかのアカウントで見るときに使う。</summary>
+        [System.Text.Json.Serialization.JsonPropertyName("name")]
+        public string SavedName { get; set; } = string.Empty;
+        /// <summary>見せる名前（AppNames）。同じアプリかどうかは、これではなく Key で決める。</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string Name { get => AppNames.Of(Key, SavedName); set => SavedName = value; }
         public bool Allowed { get; set; }
         /// <summary>remembered（記録した画面にある）／system（Windows標準）／startMenu（スタートメニューにある）</summary>
         public string Source { get; set; } = string.Empty;
@@ -454,6 +459,7 @@ internal sealed class AdminPolicy
         var tempPath = PolicyPath + ".tmp";
         File.WriteAllText(tempPath, JsonSerializer.Serialize(this, JsonOptions));
         File.Move(tempPath, PolicyPath, overwrite: true);
+        ChangeLog.Add(ChangeLog.Compare(saved, this, UpdatedAt.Value));
         StartupRegistration.ApplyCommon(StartupFixed);
         // 閲覧用のフォルダーへ、保存した設定と画面の記録の写しを置く。
         SharedFolderFixer.WriteCopies(this, PolicyPath);
@@ -475,7 +481,7 @@ internal sealed class AdminPolicy
         SharedFolder = SharedFolderFixer.Reconcile(this, saved?.SharedFolder);
     }
 
-    private static void EnsureProtectedDirectory()
+    internal static void EnsureProtectedDirectory()
     {
         var info = System.IO.Directory.CreateDirectory(Directory);
         var security = new DirectorySecurity();

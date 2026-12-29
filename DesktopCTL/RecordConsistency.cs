@@ -19,7 +19,7 @@ internal static class RecordConsistency
             .Select(g => new RecordedApp(g.Key, AppName(g.First().Entry), g.Select(x => ScreenName(x.Entry)).Distinct().ToList()))
             .ToList();
 
-    private static string AppName(ProfileEntry e) => string.IsNullOrWhiteSpace(e.ApplicationName) ? e.ProcessName : e.ApplicationName;
+    private static string AppName(ProfileEntry e) => AppNames.Of(e);
 
     /// <summary>記録した画面の呼び名。ファイルがあればその名前、なければ題名。</summary>
     public static string ScreenName(ProfileEntry e)

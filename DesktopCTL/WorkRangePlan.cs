@@ -79,7 +79,7 @@ internal sealed class WorkRangePlan
             string folder = isFolder ? path : Path.GetDirectoryName(path) ?? path;
             if (!network)
                 folder = FolderAcl.FinalPath(folder) ?? folder;
-            string app = entry.ApplicationName.Length > 0 ? entry.ApplicationName : entry.ProcessName;
+            string app = AppNames.Of(entry);
             result.Add(new RecordedPlace(folder.Length > 3 ? folder.TrimEnd('\\') : folder,
                 isFolder ? "フォルダーの窓" : Path.GetFileName(path), app, layout.RefuseReason(folder)));
         }

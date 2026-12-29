@@ -338,7 +338,7 @@ public partial class MainForm
         list.Items.Clear();
         foreach (var entry in entries)
         {
-            string app = !string.IsNullOrWhiteSpace(entry.ApplicationName) ? entry.ApplicationName : entry.ProcessName;
+            string app = AppNames.Of(entry);
             var item = new ListViewItem(app);
             item.SubItems.Add(entry.CapturedWindowTitle ?? string.Empty);
             item.SubItems.Add(entry.FilePath ?? string.Empty);
@@ -509,7 +509,7 @@ public partial class MainForm
                           "起動アカウントのタスクバーは、記録した画面のアプリと DesktopCTL・「元の画面に戻す」・「すべて閉じる」だけにします（記録しなおすと作り直します）。" +
                           "固定と保存のとき、エクスプローラーを起動しなおすため、画面が一瞬ちらつきます。" +
                           "アプリの許可はWindowsの制限（AppLocker）へ書き込み、起動アカウントでは記録したアプリとWindowsの中だけが動きます" +
-                          "（コマンドプロンプト・設定・タスクマネージャーなどは止まります）。" +
+                          "（コマンド プロンプト・設定・タスク マネージャーなどは止まります）。" +
                           "解除するときは、タスクバーの DesktopCTL を開き「管理者指定起動」から解除してください。" +
                           "解除すると、自動サインインと起動するOSとユーザーの切り替え、サインアウト・ロック・パスワードの変更とタスクバーの固定を外し、DesktopCTLが書いた制限だけを取り除きます。固定する前の状態へは戻しません（自動サインインはなし、パスワードは空、高速スタートアップはオフ、タスクバーの見た目は固定したときのままです）。隠した表示が戻るのは、PCを再起動したあとです。" +
                           "元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントでサインインし、DesktopCTL の「利用アカウント」から行えます）。" +

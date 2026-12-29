@@ -119,7 +119,7 @@ internal static class AppCatalog
             .Select(p => p[..package.Length] + "_" + p[(p.LastIndexOf('_') + 1)..]).FirstOrDefault();
 
     /// <summary>このアカウントに入っているストアアプリ（パッケージの完全な名前）。</summary>
-    private static List<string> InstalledPackages()
+    internal static List<string> InstalledPackages()
     {
         var packages = new List<string>();
         try
@@ -160,9 +160,7 @@ internal static class AppCatalog
             : RestrictedExecutables.Contains(Path.GetFileName(key));
 
     /// <summary>画面に出す名前。</summary>
-    public static string NameOf(string key, IEnumerable<AdminPolicy.AllowedApp> apps) =>
-        Path.GetFileName(key).Equals("mstsc.exe", StringComparison.OrdinalIgnoreCase) ? "リモート デスクトップ接続"
-        : apps.FirstOrDefault(a => a.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.Name ?? Path.GetFileNameWithoutExtension(key);
+    public static string NameOf(string key, IEnumerable<AdminPolicy.AllowedApp> apps) => AppNames.Of(key, apps: apps);
 
     public static string CategoryOf(string? key)
     {

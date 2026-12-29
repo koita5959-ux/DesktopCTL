@@ -754,6 +754,12 @@ internal sealed class AppPermissionPanel : UserControl
                 Components = app.Components.ToList(), ScannedAt = app.ScannedAt
             };
 
+        // 見せる名前を、どこから見つけたかによらず同じにする（AppNames）。同じ名前が2つあるときだけ、うしろに違いを添える。
+        foreach (var c in candidates.Values.ToList()) candidates[c.Key] = c with { Name = AppNames.Of(c.Key, c.Name) };
+        foreach (var same in candidates.Values.GroupBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).Where(g => g.Count() > 1).ToList())
+            foreach (var c in same)
+                candidates[c.Key] = c with { Name = $"{c.Name}（{(c.Key.Contains('\\') ? same.Select(s => Path.GetFileName(s.Key)).Distinct(StringComparer.OrdinalIgnoreCase).Count() == same.Count() ? Path.GetFileName(c.Key) : c.Key : c.Key.Split('_')[0])}）" };
+
         _list.BeginUpdate();
         foreach (var c in candidates.Values)
         {

@@ -25,6 +25,8 @@ internal static class NoticeLog
         /// <summary>管理者が見る所・直す所。</summary>
         public string Fix { get; set; } = string.Empty;
         public string Target { get; set; } = string.Empty;
+        /// <summary>開けなかった画面のアプリ（場所か識別名）。名前は変わることがあるため、見分けるのに使う。</summary>
+        public string AppId { get; set; } = string.Empty;
         /// <summary>そのとき Windows が出していた窓の題名。</summary>
         public string WindowTitle { get; set; } = string.Empty;
         public string Account { get; set; } = string.Empty;

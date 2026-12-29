@@ -20,6 +20,42 @@ public partial class MainForm
     /// <summary>「利用アカウント」で状況を見ているアカウント。選ぶまでは固定する予定のアカウント。</summary>
     private string? _viewedAccount;
 
+    /// <summary>
+    /// 状況を見るアカウントの切り替え（「利用アカウント」と「設定状況」で共通。片方で選ぶと、もう片方も同じ人になる）。
+    /// 見るだけで、固定する予定のアカウントは変わらない。返すのは今見ているアカウント。
+    /// </summary>
+    private string? AddAccountPicker(TableLayoutPanel page, string? designated, string? fixedAccount, out ComboBox picker)
+    {
+        static bool Same(string? a, string? b) => a != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+        var accounts = AccountRole.ListSignInAccounts().Where(a => !a.IsAdmin).Select(a => a.Name).ToList();
+        foreach (string? known in new[] { designated, fixedAccount })
+            if (known != null && !accounts.Any(a => Same(a, known)))
+                accounts.Add(known);
+        string? viewed = accounts.FirstOrDefault(a => Same(a, _viewedAccount))
+            ?? accounts.FirstOrDefault(a => Same(a, designated))
+            ?? accounts.FirstOrDefault();
+
+        var cmbAccount = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, Margin = new Padding(0, 0, 0, 0) };
+        foreach (string name in accounts)
+            cmbAccount.Items.Add(name);
+        cmbAccount.SelectedIndex = viewed == null ? -1 : accounts.IndexOf(viewed);
+        cmbAccount.Enabled = accounts.Count > 0;
+        cmbAccount.SelectedIndexChanged += (s, e) =>
+        {
+            _viewedAccount = cmbAccount.SelectedItem as string;
+            ExecutionLogger.Info($"MainForm: 状況を見るアカウントを切り替え account={_viewedAccount}");
+            // 画面を作り直すとこの一覧も作り直されるため、選び終わってから行う。
+            BeginInvoke(RefreshPage);
+        };
+        var accountRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
+        accountRow.Controls.Add(new Label { Text = "状況を見るアカウント", AutoSize = true, Margin = new Padding(0, 5, 10, 0) });
+        accountRow.Controls.Add(cmbAccount);
+        AddRow(page, accountRow);
+        picker = cmbAccount;
+        return viewed;
+    }
+
     private Control BuildAccountPage()
     {
         var page = NewPage("利用アカウント");
@@ -37,32 +73,8 @@ public partial class MainForm
         if (designated == null)
             AddRow(page, Note("インストーラーを実行し、「固定する予定のアカウント」を指定してください。", gray: false));
 
-        // 状況を見るアカウントを切り替える。見るだけで、固定する予定のアカウントは変わらない。
-        var accounts = AccountRole.ListSignInAccounts().Where(a => !a.IsAdmin).Select(a => a.Name).ToList();
-        foreach (string? known in new[] { designated, fixedAccount })
-            if (known != null && !accounts.Any(a => Same(a, known)))
-                accounts.Add(known);
-        string? viewed = accounts.FirstOrDefault(a => Same(a, _viewedAccount))
-            ?? accounts.FirstOrDefault(a => Same(a, designated))
-            ?? accounts.FirstOrDefault();
+        string? viewed = AddAccountPicker(page, designated, fixedAccount, out var cmbAccount);
         var folder = SharedFolderFixer.ReadyFolders(policy).FirstOrDefault(f => Same(f.Account, viewed));
-
-        var cmbAccount = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, Margin = new Padding(0, 0, 0, 0) };
-        foreach (string name in accounts)
-            cmbAccount.Items.Add(name);
-        cmbAccount.SelectedIndex = viewed == null ? -1 : accounts.IndexOf(viewed);
-        cmbAccount.Enabled = accounts.Count > 0;
-        cmbAccount.SelectedIndexChanged += (s, e) =>
-        {
-            _viewedAccount = cmbAccount.SelectedItem as string;
-            ExecutionLogger.Info($"AccountPage: 状況を見るアカウントを切り替え account={_viewedAccount}");
-            // 画面を作り直すとこの一覧も作り直されるため、選び終わってから行う。
-            BeginInvoke(RefreshPage);
-        };
-        var accountRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
-        accountRow.Controls.Add(new Label { Text = "状況を見るアカウント", AutoSize = true, Margin = new Padding(0, 5, 10, 0) });
-        accountRow.Controls.Add(cmbAccount);
-        AddRow(page, accountRow);
 
         if (viewed == null)
         {
@@ -108,7 +120,7 @@ public partial class MainForm
             bool busy = message != null;
             btnRelease.Enabled = !busy;
             btnInit.Enabled = !busy && CanInitialize();
-            cmbAccount.Enabled = !busy && accounts.Count > 0;
+            cmbAccount.Enabled = !busy && cmbAccount.Items.Count > 0;
             UseWaitCursor = busy;
             lblBusy.Text = message ?? string.Empty;
             lblBusy.Visible = busy;

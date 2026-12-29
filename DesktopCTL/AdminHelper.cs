@@ -123,6 +123,9 @@ internal sealed class AdminHelper : IDisposable
         return reply == "OK";
     }
 
+    /// <summary>設定の保存を伴わない変更（画面の記録）を、変更履歴に残す。</summary>
+    public bool NoteChange(ChangeLog.Entry entry) => Send("NOTECHANGE " + ChangeLog.EntriesToJson(new[] { entry })) == "OK";
+
     /// <summary>
     /// フォルダーの中のフォルダーの名前（「試して直す」で、利用者のアカウントからは開けない場所を選ぶため）。読めなければ null。
     /// </summary>
@@ -218,6 +221,10 @@ internal sealed class AdminHelper : IDisposable
                         return "NG invalid-policy";
                     policy.Save();
                     ExecutionLogger.Info($"AdminHelper(補助役): 管理者の設定を保存 by={policy.UpdatedBy}");
+                    return "OK";
+                case "NOTECHANGE":
+                    AdminPolicy.EnsureProtectedDirectory();
+                    ChangeLog.Add(ChangeLog.EntriesFromJson(body));
                     return "OK";
                 case "LISTFOLDERS":
                     return "OK " + JsonSerializer.Serialize(VisibleFolders(JsonSerializer.Deserialize<string>(body)!));

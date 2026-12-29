@@ -365,18 +365,26 @@ public partial class MainForm : Form
         }
     }
 
-    /// <summary>起動時の再現で開けなかった画面を、お知らせの記録に残す（知らせは、再現の処理が自分で出す）。</summary>
+    /// <summary>起動時の再現の結果を控えに、開けなかった画面をお知らせの記録に残す（知らせは、再現の処理が自分で出す）。</summary>
     private static void NoteUnopenedScreens(Profile profile, DateTime startedAt)
     {
-        if (!HasNewReproductionResult(startedAt)) return;
-        foreach (var r in ReproductionProgressService.LoadLatestResults(RestoreStateStore.SnapshotProfileName)
-                     .Where(r => r.Result == ReproductionFinalResults.Failed))
+        var start = new SupportLog.Entry
+        {
+            At = startedAt, Kind = SupportLog.KindStart, Name = "PCの起動", Screens = profile.Entries.Count(e => e.IsActive),
+            Finished = HasNewReproductionResult(startedAt)
+        };
+        var failed = !start.Finished ? new() : ReproductionProgressService.LoadLatestResults(RestoreStateStore.SnapshotProfileName)
+            .Where(r => r.Result == ReproductionFinalResults.Failed).ToList();
+        string AppOf(ReproductionEntryResult r) => profile.Entries.ElementAtOrDefault(r.ProfileEntryIndex) is { } e ? AppNames.Of(e) : "記録した画面";
+        start.Unopened = failed.Select(AppOf).ToList();
+        SupportLog.Add(start);
+        foreach (var r in failed)
         {
             var entry = profile.Entries.ElementAtOrDefault(r.ProfileEntryIndex);
-            string app = entry == null ? "記録した画面" : entry.ApplicationName.Length > 0 ? entry.ApplicationName : entry.ProcessName;
+            string app = AppOf(r);
             NoticeLog.Add(new NoticeLog.Entry
             {
-                At = DateTime.Now, Kind = NoticeLog.KindScreen, Name = app,
+                At = DateTime.Now, Kind = NoticeLog.KindScreen, Name = app, AppId = entry == null ? string.Empty : AppPermissionPanel.KeyOf(entry),
                 Reason = "PCを起動したときに、記録した画面を開けませんでした。" + (string.IsNullOrWhiteSpace(r.Summary) ? "" : "\n" + r.Summary),
                 Fix = "タスクバーの「元の画面に戻す」で開くか確かめてください。開かないときは、ファイルの場所が変わっていないかを確かめ、画面を記録しなおしてください。",
                 Target = entry?.FilePath ?? string.Empty, WindowTitle = entry?.CapturedWindowTitle ?? string.Empty
@@ -498,6 +506,27 @@ public partial class MainForm : Form
         }
     }
 
+    /// <summary>記録しなおしたことを、変更履歴に残す。残せなくても、記録は続ける。</summary>
+    private async Task NoteRecordChangeAsync(Profile? before, Profile after)
+    {
+        try
+        {
+            var entry = ChangeLog.CompareRecords(before, after, AccountRole.CurrentAccountName);
+            if (AccountRole.IsElevated())
+            {
+                AdminPolicy.EnsureProtectedDirectory();
+                ChangeLog.Add(new[] { entry });
+            }
+            // 履歴のためだけに、管理者の許可を求めなおすことはしない。
+            else if (_sessionHelper is not { IsAlive: true } helper || !await Task.Run(() => helper.NoteChange(entry)))
+                ExecutionLogger.Warn("画面の記録: 変更履歴に残せなかった");
+        }
+        catch (Exception ex)
+        {
+            ExecutionLogger.Error("画面の記録: 変更履歴に残せなかった", ex);
+        }
+    }
+
     /// <summary>
     /// 「画面の記録」。今の画面を記録し、唯一の記録（snapshot.json）として保存する。
     /// 記録しなおすと前の記録は置き換わる。
@@ -517,7 +546,9 @@ public partial class MainForm : Form
             if (profile == null)
                 return;
 
+            var previous = LoadRecord();
             RestoreStateStore.Save(AppPaths.SnapshotPath, profile);
+            await NoteRecordChangeAsync(previous, profile);
             ExecutionLogger.Info($"画面の記録を保存 path={AppPaths.SnapshotPath} entries={profile.Entries.Count}");
             ShowInFront($"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。", MessageBoxButtons.OK, MessageBoxIcon.Information, "record saved");
 
@@ -663,10 +694,10 @@ public partial class MainForm : Form
             const int maxDisplayed = 5;
             var lines = captureResult.Failures.Take(maxDisplayed).Select(failure =>
             {
-                string appName = WindowClassifier.GetDisplayNameForProcess(
+                string appName = AppNames.Of(failure.ProcessPath, WindowClassifier.GetDisplayNameForProcess(
                     WindowClassifier.GetApplicationName(
                         WindowClassifier.GetApplicationKind(failure.ProcessName, failure.ProcessPath ?? string.Empty),
-                        failure.ProcessName));
+                        failure.ProcessName)));
                 string title = string.IsNullOrWhiteSpace(failure.WindowTitle) ? string.Empty : $"「{failure.WindowTitle}」";
                 return $"・{appName}{title}\n  {failure.Reason}";
             }).ToList();
@@ -865,7 +896,7 @@ public partial class MainForm : Form
                         $"Step 1 no window abort notice shown apps=[{string.Join(", ", applicationNames)}]");
                     ShowInFront(
                         "次のアプリのウインドウが表示されませんでした。復元を中止します。\n\n" +
-                        string.Join("\n", applicationNames.Select(name => "・" + name)),
+                        string.Join("\n", applicationNames.Select(name => "・" + AppNames.ForMessages(profile)(name))),
                         MessageBoxButtons.OK, MessageBoxIcon.Warning, "step1 no window abort", fromBackground: true);
                     ExecutionLogger.Info("Step 1 no window abort notice closed");
                 });
@@ -937,13 +968,13 @@ public partial class MainForm : Form
             (executionResult.TargetFailures.Count > 0 || executionResult.Notices.Count > 0))
         {
             ShowInFront(
-                BuildExecutionResultMessage(executionResult),
+                BuildExecutionResultMessage(executionResult, AppNames.ForMessages(profile)),
                 MessageBoxButtons.OK, MessageBoxIcon.Warning, "execution result notices", fromBackground: true);
         }
     }
 
     // 実行結果の知らせ文（StartFormのイレギュラー対応オン時と同じ並び）。
-    private static string BuildExecutionResultMessage(ProfileExecutionResult executionResult)
+    private static string BuildExecutionResultMessage(ProfileExecutionResult executionResult, Func<string, string> nameOf)
     {
         static string ShortenTarget(string target)
         {
@@ -954,17 +985,17 @@ public partial class MainForm : Form
         string nl = Environment.NewLine;
         var failureDetails = string.Join(nl + nl,
             executionResult.TargetFailures.Select(failure =>
-                $"・{failure.ApplicationName}{nl}  {ShortenTarget(failure.Target)}{nl}  {failure.Reason}"));
+                $"・{nameOf(failure.ApplicationName)}{nl}  {ShortenTarget(failure.Target)}{nl}  {failure.Reason}"));
         var userActionDetails = string.Join(nl + nl,
             executionResult.Notices.Where(notice => notice.RequiresUserAction).Select(notice =>
-                $"・{(notice.RecordedZOrder.HasValue ? $"Z順{notice.RecordedZOrder} " : "")}{notice.ApplicationName}{nl}" +
+                $"・{(notice.RecordedZOrder.HasValue ? $"Z順{notice.RecordedZOrder} " : "")}{nameOf(notice.ApplicationName)}{nl}" +
                 $"  {ShortenTarget(notice.Target)}{nl}  {notice.Reason}"));
         var noticeDetails = string.Join(nl + nl,
             executionResult.Notices.Where(notice => !notice.RequiresUserAction && !notice.IsInformation).Select(notice =>
-                $"・{notice.ApplicationName}{nl}  {ShortenTarget(notice.Target)}{nl}  {notice.Reason}"));
+                $"・{nameOf(notice.ApplicationName)}{nl}  {ShortenTarget(notice.Target)}{nl}  {notice.Reason}"));
         var informationDetails = string.Join(nl + nl,
             executionResult.Notices.Where(notice => !notice.RequiresUserAction && notice.IsInformation).Select(notice =>
-                $"・{notice.ApplicationName}{nl}  {ShortenTarget(notice.Target)}{nl}  {notice.Reason}"));
+                $"・{nameOf(notice.ApplicationName)}{nl}  {ShortenTarget(notice.Target)}{nl}  {notice.Reason}"));
 
         var sections = new List<string>();
         if (!string.IsNullOrEmpty(failureDetails))

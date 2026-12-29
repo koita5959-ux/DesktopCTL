@@ -4,7 +4,8 @@ namespace DesktopCTL;
 
 /// <summary>
 /// 管理者のアカウントで開いたときの画面「設定状況」（2026-12-21利用者合意。v1.24）。見るだけで、何も変えない。
-/// 固定した画面・使えるアプリ・使えないアプリ・実際に止まったものを見せ、まとめて文章でコピーできる。
+/// 変わったこと・直したこと・固定した画面・使えるアプリ・使えないアプリ・実際に止まったものを、1人分ずつ見せ、まとめて文章でコピーできる。
+/// 設定（許可・範囲・固定・画面の記録）は1組だけなので、ほかの人を選ぶと「まだない」と出す（2026-12-29利用者合意）。
 /// </summary>
 public partial class MainForm
 {
@@ -13,12 +14,20 @@ public partial class MainForm
         var page = NewPage("設定状況");
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
+        string? designated = DesignatedAccount.Read();
+        string? owner = (policy?.StartupFixed == true ? policy.ManagedAccount : null) ?? designated ?? policy?.ManagedAccount;
+        string? account = AddAccountPicker(page, designated, policy?.StartupFixed == true ? policy.ManagedAccount : null, out _);
+        bool isOwner = account == null || owner == null || string.Equals(account, owner, StringComparison.OrdinalIgnoreCase);
+        if (!isOwner)
+            (policy, record) = (null, null);
         bool isFixed = policy?.StartupFixed == true;
-        string? account = (isFixed ? policy!.ManagedAccount : null) ?? DesignatedAccount.Read() ?? policy?.ManagedAccount;
 
-        var summary = new List<string>
+        var summary = !isOwner ? new List<string>
         {
-            "対象のアカウント：" + (account ?? "未指定"),
+            $"{account} の設定は、まだありません。",
+            $"（画面の記録・アプリの許可・仕事の範囲・固定は1組だけで、今は {owner} の分です。止まったものとお知らせは、{account} の分を見られます）"
+        } : new List<string>
+        {
             "起動の固定：" + (isFixed ? "固定中" : "解除中（今は制限がかかっていません。「使える・使えない」は、固定したときのものです）"),
             "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy),
             "アプリの許可：" + (policy == null || policy.Apps.Count == 0
@@ -27,13 +36,19 @@ public partial class MainForm
         };
         if (record != null && policy?.AppsSavedAt is { } savedAt && record.UpdatedAt > savedAt)
             summary.Add("※アプリの許可を保存したあとに画面を記録しなおしています。アプリの許可を確かめて保存しなおしてください。");
-        summary.Add("仕事の範囲：" + (policy?.RangeSavedAt == null ? "決めていません（今までどおり）"
+        if (isOwner) summary.Add("仕事の範囲：" + (policy?.RangeSavedAt == null ? "決めていません（今までどおり）"
             : !policy.HasRange ? "止めているものはありません"
             : $"{policy.RangeSavedAt:yyyy/MM/dd HH:mm:ss} に保存" + (policy.IsRangeActive ? "" : "（固定したときに効きます）") + "\n" + policy.RangeSentence));
         if (policy?.RangeTrial == true)
             summary.Add("※試しの範囲が残っています。DesktopCTL を開きなおすと外せます。");
         foreach (var warning in policy?.Restriction?.Warnings ?? new List<string>())
             summary.Add("※" + warning);
+        // 動きの控えは画面に出さず、結果だけを見せる（2026-12-29利用者の決定）。
+        var support = account == null ? new List<SupportLog.Entry>() : SupportLog.Read(account);
+        if (support.FirstOrDefault(e => e.Kind == SupportLog.KindStart) is { } start)
+            summary.Add($"最後のPCの起動：{start.At:yyyy/MM/dd HH:mm}　" + (!start.Finished ? "画面を開く処理が最後まで終わりませんでした"
+                : start.Unopened.Count == 0 ? $"記録した画面はすべて開きました（{start.Screens} 件）"
+                : $"{start.Screens} 件のうち {start.Unopened.Count} 件が開きませんでした（{string.Join("、", start.Unopened.Distinct())}）"));
         AddRow(page, Note(string.Join("\n", summary), gray: false));
 
         var judged = (policy?.Apps ?? new List<AdminPolicy.AllowedApp>())
@@ -47,6 +62,27 @@ public partial class MainForm
 
         var tabs = new TabControl { Margin = new Padding(0, 0, 0, 8) };
         AddRow(page, tabs, fill: true);
+
+        var changes = ChangeLog.Read().Where(c => string.Equals(c.Account, account, StringComparison.OrdinalIgnoreCase)).ToList();
+        var trials = TrialLog.Read().Where(t => string.Equals(t.Account, account, StringComparison.OrdinalIgnoreCase)).ToList();
+        var timeline = new List<TimelineRow>();
+        var timelineList = new ListView { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
+        timelineList.Columns.Add("日時", 100);
+        timelineList.Columns.Add("起きたこと", 290);
+        timelineList.Columns.Add("前 → 後", 170);
+        timelineList.Columns.Add("今", 190);
+        var timelineTab = AddStatusTab(tabs, "変わったこと・直したこと（読み取り中）", timelineList);
+        var timelineDetail = new TextBox
+        {
+            Dock = DockStyle.Bottom, Height = 104, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = SystemColors.Window,
+            Text = "行を選ぶと、ここに詳しい内容を出します。"
+        };
+        timelineTab.Controls.Add(timelineDetail);
+        timelineList.SelectedIndexChanged += (_, _) =>
+        {
+            if (timelineList.SelectedItems.Count == 1)
+                timelineDetail.Text = ((TimelineRow)timelineList.SelectedItems[0].Tag!).Detail.Replace("\n", Environment.NewLine);
+        };
 
         var screenList = EntryList();
         if (record != null)
@@ -70,7 +106,7 @@ public partial class MainForm
         blockedList.Columns.Add("場所", 360);
         var blockedTab = AddStatusTab(tabs, "実際に止まったもの（読み取り中）", blockedList);
 
-        var notices = NoticeLog.Read();
+        var notices = NoticeLog.Read().Where(n => string.Equals(n.Account, account, StringComparison.OrdinalIgnoreCase)).ToList();
         AddStatusTab(tabs, $"お知らせの記録（{notices.Count}）", NoticeList(notices));
 
         var blocked = new BlockedAppLog.Result(new(), null);
@@ -79,21 +115,25 @@ public partial class MainForm
         {
             var sb = new StringBuilder();
             sb.AppendLine($"{Program.DisplayName} 設定状況（{DateTime.Now:yyyy/MM/dd HH:mm}）");
+            sb.AppendLine($"対象のアカウント：{account ?? "未指定"}　Windows {SystemFacts.WindowsVersion()}");
             foreach (var line in summary)
                 sb.AppendLine(line);
+            sb.AppendLine().AppendLine($"■ 変わったこと・直したこと（{timeline.Count} 件。新しい順）");
+            foreach (var t in timeline)
+                sb.AppendLine($"・{t.At:yyyy/MM/dd HH:mm:ss}｜{t.What}｜{t.Change}｜{t.Now}");
             sb.AppendLine().AppendLine(record == null
                 ? "■ 固定した画面：記録なし"
                 : $"■ 固定した画面（{record.UpdatedAt:yyyy/MM/dd HH:mm:ss} に記録、{record.Entries.Count} 件）");
             foreach (var entry in record?.Entries ?? new List<ProfileEntry>())
             {
-                string app = !string.IsNullOrWhiteSpace(entry.ApplicationName) ? entry.ApplicationName : entry.ProcessName;
+                string app = AppNames.Of(entry);
                 sb.AppendLine($"・{app}｜{entry.CapturedWindowTitle}｜{entry.FilePath}｜{DescribeWindowState(entry.WindowState)}");
             }
             foreach (var (title, rows) in new[] { ("使えるアプリ", usable), ("使えないアプリ", unusable) })
             {
                 sb.AppendLine().AppendLine($"■ {title}（{rows.Count} 件）");
                 foreach (var x in rows)
-                    sb.AppendLine($"・{x.App.Name}｜{x.Category}｜{x.Result.Note}");
+                    sb.AppendLine($"・{x.App.Name}（{AppNames.ProgramOf(x.App.Key)}）｜{x.Category}｜{x.Result.Note}");
             }
             sb.AppendLine().AppendLine($"■ お知らせの記録（{notices.Count} 件）");
             foreach (var n in notices)
@@ -124,11 +164,13 @@ public partial class MainForm
             }
         };
         AddRow(page, ButtonRow(btnCopy));
-        AddSystemLogRows(page);
         AddRow(page, Note("※この画面は見るだけです。使えるアプリを変えるときは、利用者のアカウントで「管理者指定起動」し、「アプリの許可」で保存してください。" +
+                          "「変わったこと・直したこと」の赤い字は、まだ使えないままのもの、グレーは、あとでまた変えたものです。" +
                           "「お知らせの記録」は、固定中に利用者の画面へ出したお知らせの控えです。" +
                           "「実際に止まったもの」は Windows に残っている記録で、以前の設定で止まったものも含みます。" +
                           "コピーした文章には、開いていたファイルの場所や Web ページの題名も入ります。"));
+        // 開発の間だけ。公開する版では外す。
+        if (account != null) AddSystemLogRows(page, account);
 
         // 記録の読み取りは時間がかかることがあるため、画面を出してから行う。
         async void LoadBlocked()
@@ -159,6 +201,13 @@ public partial class MainForm
                 blockedList.Items.Add(item);
             }
             blockedTab.Text = $"実際に止まったもの（{blocked.Items.Count}）";
+            timeline.AddRange(ChangeTimeline.Build(policy, record, changes, notices, blocked.Items, trials, support));
+            foreach (var t in timeline)
+                timelineList.Items.Add(new ListViewItem(new[] { $"{t.At:MM/dd HH:mm}", t.What, t.Change, t.Now })
+                {
+                    Tag = t, ForeColor = t.Need ? Color.FromArgb(0xC0, 0x40, 0x00) : t.Old ? SystemColors.GrayText : SystemColors.WindowText
+                });
+            timelineTab.Text = $"変わったこと・直したこと（{timeline.Count}）";
             btnCopy.Enabled = true;
         }
         LoadBlocked();

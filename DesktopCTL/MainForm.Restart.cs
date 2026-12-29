@@ -112,7 +112,7 @@ public partial class MainForm
 
             const int maxShown = 8;
             string list = string.Join("\n", remaining.OrderByDescending(w => asking.Contains(w.Handle)).Take(maxShown)
-                .Select(w => $"・{w.App}「{w.Title}」" + (asking.Contains(w.Handle) ? "　← 確認が出ています" : "")));
+                .Select(w => $"・{AppNames.OfWindow(w.Handle, w.ProcessId, w.App, w.Title)}「{w.Title}」" + (asking.Contains(w.Handle) ? "　← 確認が出ています" : "")));
             if (remaining.Count > maxShown)
                 list += $"\n・ほか {remaining.Count - maxShown} 件";
             ExecutionLogger.Warn(

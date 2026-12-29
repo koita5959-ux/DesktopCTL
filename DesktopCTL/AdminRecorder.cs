@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
-using System.Text.Json;
 
 namespace DesktopCTL;
 
@@ -12,7 +11,8 @@ namespace DesktopCTL;
 /// ほかのアカウントの分、ネットワークの詳しい記録）を、PCの起動のときから残す。見るだけで、何も変えない。
 /// ・本体と記録の置き場所は C:\Program Files\DesktopCTL。C:\MyApps は利用者が書きかえられるため、管理者の権限では
 ///   そこにあるものを動かさず、そこへ書かない。いつもの置き場所（data\system_log）へは、利用者の権限の側が写す
-/// ・タスク（PCの起動のとき＋「開始」を押したとき）で動く。記録中の印がなければ、すぐ終わる
+/// ・タスク（PCの起動のとき＋だれかの記録を始めたとき）で動く。記録中の印がなければ、すぐ終わる
+/// ・PC全体で1本。だれかの印がある間は、ほかの人が始めても終えても、同じファイルへ続ける（2026-12-29利用者合意）
 /// ・指示の内容は、パスワードにあたる部分を伏せてから書く（CommandLineMask）
 /// </summary>
 internal sealed class AdminRecorder
@@ -76,6 +76,8 @@ internal sealed class AdminRecorder
             }
             _lastCopyError = null;
         }
+        // 切り替えで2人がサインインしていると、もう1人の側が写している最中のことがある。次の回に続きを写せばよい。
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020)) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // 数秒ごとに試すため、続いている間は1回だけ書く。
@@ -106,7 +108,7 @@ internal sealed class AdminRecorder
             Register(InstalledExe, appDir);
             ExecutionLogger.Info($"AdminRecorder: 登録した exe={InstalledExe} app={appDir}");
             // 記録中に更新したときは、そのまま続ける。
-            if (File.Exists(StatePathOf(appDir))) Launch();
+            if (SystemLog.AnyRequested(StateDirectoryOf(appDir))) Launch();
             return 0;
         }
         catch (Exception ex)
@@ -169,29 +171,33 @@ internal sealed class AdminRecorder
 
     // ===== 記録役 =====
 
-    private static string StatePathOf(string appDir) => Path.Combine(appDir, "data", "system_log", "recording.json");
+    private static string StateDirectoryOf(string appDir) => Path.Combine(appDir, "data", "system_log");
 
     /// <summary>引数：--admin-recorder &lt;インストール先&gt;。終わるまで戻らない。</summary>
     public static int Run(string[] args)
     {
-        string statePath = StatePathOf(args[2].Trim('"'));
-        // 印は利用者も書ける場所にあるため、始めた時刻だけを読む（ファイル名や場所は、印の中身から作らない）。
-        DateTime startedAt;
-        try { startedAt = JsonSerializer.Deserialize<SystemLog.State>(File.ReadAllText(statePath))!.StartedAt; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NullReferenceException) { return 0; }
-        return Record(statePath, startedAt, LogHome);
+        // 印は利用者も書ける場所にあるため、あるかどうかと始めた時刻だけを見る（ファイル名や場所は、印の中身から作らない）。
+        string stateDirectory = StateDirectoryOf(args[2].Trim('"'));
+        return SystemLog.AnyRequested(stateDirectory) ? Record(stateDirectory, LogHome) : 0;
     }
 
-    internal static int Record(string statePath, DateTime startedAt, string logHome)
+    internal static int Record(string stateDirectory, string logHome)
     {
         System.IO.Directory.CreateDirectory(logHome);
-        string name = $"system_{startedAt:yyyyMMdd_HHmmss}_admin.log";
+        string cursorPath = Path.Combine(logHome, "cursors.json");
+        // 読み終わりの位置は、最後の1人が終えたときに消す。残っていれば前の続きなので、同じファイルへ書く。
+        // 大きさの上限で終わっていたものは、そのあとにだれかが新しく始めたときだけ、新しいファイルにする。
+        var last = File.Exists(cursorPath)
+            ? new DirectoryInfo(logHome).GetFiles("system_*_admin.log").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault() : null;
+        if (last != null && last.Length > MaxFileBytes && SystemLog.LastStartedAt(stateDirectory) > last.LastWriteTime)
+            last = null;
+        string name = last?.Name ?? $"system_{DateTime.Now:yyyyMMdd_HHmmss}_admin.log";
         // 前の記録は写し終えている（終了のときに写す）。残すのは今の記録だけ。
         foreach (var old in new DirectoryInfo(logHome).GetFiles())
-            if (old.Name != name && !(File.Exists(Path.Combine(logHome, name)) && old.Name == "cursors.json"))
+            if (old.Name != name && !(last != null && old.FullName == cursorPath))
                 old.Delete();
         var recorder = new AdminRecorder(Path.Combine(logHome, name));
-        try { return recorder.RunCore(statePath, Path.Combine(logHome, "cursors.json"), startedAt); }
+        try { return recorder.RunCore(stateDirectory, cursorPath); }
         catch (Exception ex)
         {
             recorder.Write("記録", $"記録役が止まった {ex}", warn: true);
@@ -240,11 +246,11 @@ internal sealed class AdminRecorder
             _file.Write(Encoding.UTF8.Preamble);
     }
 
-    private int RunCore(string statePath, string cursorPath, DateTime startedAt)
+    private int RunCore(string stateDirectory, string cursorPath)
     {
         var booted = DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
         Write("記録", $"=== 管理者の権限の記録役の開始 version={typeof(Program).Assembly.GetName().Version} 権限={WindowsIdentity.GetCurrent().Name} " +
-                      $"記録の開始={startedAt:yyyy-MM-dd HH:mm:ss} PCの起動={booted:yyyy-MM-dd HH:mm:ss} 起動から記録役が動き出すまでの秒={(DateTime.Now - booted).TotalSeconds:F1} ===");
+                      $"os={Environment.OSVersion.Version} PCの起動={booted:yyyy-MM-dd HH:mm:ss} 起動から記録役が動き出すまでの秒={(DateTime.Now - booted).TotalSeconds:F1} ===");
         using var trace = new ProcessTrace();
         trace.OnStarted += OnStarted;
         trace.OnEnded += OnEnded;
@@ -263,7 +269,6 @@ internal sealed class AdminRecorder
         var events = new Thread(() => copier.Loop(stop)) { IsBackground = true };
         events.Start();
 
-        var stamp = File.GetLastWriteTimeUtc(statePath);
         var gap = Stopwatch.StartNew();
         var load = Stopwatch.StartNew();
         uint lost = 0;
@@ -274,8 +279,7 @@ internal sealed class AdminRecorder
             if (gap.ElapsedMilliseconds > 5000)
                 Irregular("記録", "見回りの間隔が空いた", "約500ms", $"ms={gap.ElapsedMilliseconds}", "そのまま続ける（休止・高速スタートアップで止まっていた間も、こう残る）");
             gap.Restart();
-            if (!File.Exists(statePath)) { reason = "記録の終了"; break; }
-            if (File.GetLastWriteTimeUtc(statePath) != stamp) { reason = "新しい記録が始まった"; break; }
+            if (!SystemLog.AnyRequested(stateDirectory)) { reason = "記録の終了（だれも記録していない）"; break; }
             if (_sizeOver) { reason = "大きさの上限"; break; }
             if (round == 6)
                 Write("プログラム", $"記録役より先に動いていたもの {_alreadyRunning} 個（上の「動いている」の行）");
@@ -297,6 +301,8 @@ internal sealed class AdminRecorder
         if (_sizeOver)
             Irregular("記録", "記録が大きさの上限に届いた", $"{MaxFileBytes / 1048576}MBまで", "超えた", "記録役を終える（ここから先は残らない）");
         Write("記録", $"=== 管理者の権限の記録役の終了 理由={reason} ===");
+        // 次にだれかが始めたときは、新しいファイルから。
+        if (!_sizeOver) File.Delete(cursorPath);
         return 0;
     }
 

@@ -198,7 +198,7 @@ public partial class MainForm
         {
             var entry = record.Entries[i];
             string? before = baseline?.Entries.FirstOrDefault(e => e.Index == i)?.Result, after = test.Entries.FirstOrDefault(e => e.Index == i)?.Result;
-            string app = string.IsNullOrWhiteSpace(entry.ApplicationName) ? entry.ProcessName : entry.ApplicationName;
+            string app = AppNames.Of(entry);
             bool blocked = Rank(after) < Rank(before);
             var (text, color) = blocked
                     ? ("範囲のために開けません。" + (RecordConsistency.Site(entry) != null ? "「見てよいサイト」を確かめてください" : "「仕事で使う場所」を確かめてください"), ForbidColor)

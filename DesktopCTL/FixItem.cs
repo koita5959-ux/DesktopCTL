@@ -63,7 +63,7 @@ internal sealed class FixItem
     private const string AutoText = "サインインのすぐあとに";
 
     private static string KeyOf(NoticeLog.Entry n) =>
-        n.Kind == NoticeLog.KindScreen ? "画面:" + n.Name + "|" + n.Target : n.Target.Length > 0 ? n.Target : "窓:" + n.WindowTitle;
+        n.Kind == NoticeLog.KindScreen ? "画面:" + (n.AppId.Length > 0 ? n.AppId : n.Name) + "|" + n.Target : n.Target.Length > 0 ? n.Target : "窓:" + n.WindowTitle;
 
     /// <summary>お知らせを、同じ相手でまとめる。直したあとに止まっていないものは出さない。</summary>
     public static List<FixItem> FromNotices(IEnumerable<NoticeLog.Entry> notices, AdminPolicy policy)
@@ -76,7 +76,7 @@ internal sealed class FixItem
             var times = group.Select(n => n.At).OrderBy(t => t).ToList();
             if (first.Kind == NoticeLog.KindScreen)
             {
-                items.Add(new FixItem { Kind = ItemKind.Screen, Key = group.Key, Name = first.Name, Target = first.Target, Times = times, Known = "PCの起動のときに、開けませんでした" });
+                items.Add(new FixItem { Kind = ItemKind.Screen, Key = group.Key, Name = first.AppId.Length > 0 ? AppNames.Of(first.AppId, first.Name, policy.Apps) : first.Name, Target = first.Target, Times = times, Known = "PCの起動のときに、開けませんでした" });
                 continue;
             }
             var reason = StopReason.Of(policy, first.Target);
@@ -152,7 +152,7 @@ internal sealed class FixItem
     {
         if (AppCatalog.CanDeny(key))
             return AppCatalog.IsDenied(key, policy.Range.DeniedApps) ? null
-                : new AdminPolicy.AllowedApp { Key = key, Name = AppCatalog.NameOf(key, policy.Apps) is var n && n != Path.GetFileNameWithoutExtension(key) ? n : BlockedAppLog.NameOf(key, false, policy) };
+                : new AdminPolicy.AllowedApp { Key = key, Name = AppCatalog.NameOf(key, policy.Apps) };
         if (AppCatalog.FamilyOf(key) is { } family)
             return policy.Apps.FirstOrDefault(a => a.Allowed && family.Equals(AppCatalog.FamilyOf(a.Key), StringComparison.OrdinalIgnoreCase));
         return policy.Apps.FirstOrDefault(a => a.Allowed && (AppComposition.SamePath(a.Key, key) || AppCatalog.IsSameProgram(a.Key, key))) ??
@@ -339,7 +339,8 @@ internal sealed class FixDraft
         {
             bool was = Usable(before, key), now = Usable(after, key);
             string name = AppCatalog.NameOf(key, known);
-            if (was != now && !result.Any(r => r.Name == name))
+            // 同じアプリの別の入口（soffice.exe と soffice.bin など）は1つにする。名前が同じだけの別のアプリは、両方出す。
+            if (was != now && !result.Any(r => RecordConsistency.SameApp(r.Target, key)))
                 result.Add(new FixChange { Kind = FixChange.App, Target = key, Name = name, Before = Word(was), After = Word(now) });
         }
         foreach (var (from, to, added) in new[] { (before, after, true), (after, before, false) })

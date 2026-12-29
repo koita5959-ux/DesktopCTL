@@ -22,6 +22,10 @@ internal sealed class EventLogCopier
 
     /// <summary>1回写し終えるたびに行うこと。</summary>
     public Action? AfterRound { get; set; }
+    /// <summary>写すものを選ぶ（なければ全部）。選ばなかったものも、読み終わったことにする。</summary>
+    public Func<EventRecord, bool>? Accept { get; set; }
+    /// <summary>写す前に古い分が消えていたら、想定と違うこととして書くか。間にほかの人が使っていれば、ふつうに起きる。</summary>
+    public bool WarnGap { get; set; } = true;
 
     public EventLogCopier((string Log, string Filter)[] logs, string cursorPath, Writer write)
     {
@@ -36,7 +40,7 @@ internal sealed class EventLogCopier
     private void Irregular(string category, string what, string expected, string actual, string handled) =>
         Write(category, ExecutionLogger.IrregularText(what, expected, actual, handled), warn: true);
 
-    private static string OneLine(string text, int max) => SystemLogRecorder.OneLine(text, max);
+    private static string OneLine(string text, int max) => SystemFacts.OneLine(text, max);
 
     public void Loop(WaitHandle stop)
     {
@@ -80,7 +84,7 @@ internal sealed class EventLogCopier
             Write("Windows", $"もとの記録が消されて、番号が最初に戻った log={log}", warn: true);
             last = 0;
         }
-        else if (EdgeRecordId(log, newest: false) > last + 1)
+        else if (WarnGap && EdgeRecordId(log, newest: false) > last + 1)
         {
             Irregular("Windows", $"写す前に、もとの記録の古い分が消えていた log={log}", "すべて写せる", "一部が抜けた", "残っている分から写す");
         }
@@ -93,7 +97,8 @@ internal sealed class EventLogCopier
             {
                 if (record.RecordId is { } id && id > last)
                     last = id;
-                WriteEvent(log, record);
+                if (Accept?.Invoke(record) != false)
+                    WriteEvent(log, record);
                 _cursors[log] = last;
             }
         }

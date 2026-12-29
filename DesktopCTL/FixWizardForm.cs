@@ -191,7 +191,7 @@ internal sealed class FixWizardForm : Form
             var after = BuildDraft(_index + 1);
             if (before.Why != null || after.Why != null) return "";
             var also = FixDraft.Diff(before.Draft.Policy, after.Draft.Policy, _record, _layout)
-                .Where(c => !c.Name.StartsWith(item.Name, StringComparison.CurrentCultureIgnoreCase)).Select(c => c.Name).Distinct().ToList();
+                .Where(c => !RecordConsistency.SameApp(c.Target, item.Target) && !HandledList.Id(c.Target).Equals(HandledList.Id(item.Target), StringComparison.OrdinalIgnoreCase)).Select(c => c.Name).Distinct().ToList();
             return also.Count == 0 ? "ほかのアプリの扱いは変わりません。" : "一緒に使えるようになるもの：" + string.Join("、", also) + "。";
         }
         finally { item.Answer = keep; }

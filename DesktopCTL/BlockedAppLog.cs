@@ -17,20 +17,6 @@ internal static class BlockedAppLog
 
     public sealed record Result(List<Item> Items, string? Error);
 
-    private static readonly Dictionary<string, string> PackageNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["Microsoft.ScreenSketch"] = "Snipping Tool（画面の切り取り）",
-        ["Microsoft.WindowsNotepad"] = "メモ帳",
-        ["Microsoft.WindowsCalculator"] = "電卓",
-        ["Microsoft.Windows.Photos"] = "フォト",
-        ["Microsoft.WindowsStore"] = "Microsoft Store",
-        ["Microsoft.StorePurchaseApp"] = "Microsoft Store の購入の部品",
-        ["Microsoft.WidgetsPlatformRuntime"] = "ウィジェットの部品",
-        ["Microsoft.YourPhone"] = "スマートフォン連携",
-        ["Microsoft.MicrosoftOfficeHub"] = "Microsoft 365 Copilot",
-        ["windows.immersivecontrolpanel"] = "Windowsの設定"
-    };
-
     private sealed class Tally
     {
         public string Target = string.Empty;
@@ -135,22 +121,5 @@ internal static class BlockedAppLog
         return result.OrderBy(b => b.At).ToList();
     }
 
-    internal static string NameOf(string target, bool isPackage, AdminPolicy? policy)
-    {
-        if (isPackage)
-        {
-            if (PackageNames.TryGetValue(target, out var known)) return known;
-            return policy?.Apps.FirstOrDefault(a =>
-                AppCatalog.FamilyOf(a.Key)?.StartsWith(target + "_", StringComparison.OrdinalIgnoreCase) == true)?.Name ?? target;
-        }
-        var app = policy?.Apps.FirstOrDefault(a => a.Key.Equals(target, StringComparison.OrdinalIgnoreCase));
-        if (app != null) return app.Name;
-        try
-        {
-            string? description = File.Exists(target) ? FileVersionInfo.GetVersionInfo(target).FileDescription : null;
-            if (!string.IsNullOrWhiteSpace(description)) return description.Trim();
-        }
-        catch { }
-        return Path.GetFileName(target);
-    }
+    internal static string NameOf(string target, bool isPackage, AdminPolicy? policy) => AppNames.Of(target, apps: policy?.Apps);
 }

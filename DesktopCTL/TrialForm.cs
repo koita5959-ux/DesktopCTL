@@ -225,7 +225,7 @@ internal sealed class TrialForm : Form
             if (_trial.Windows.FirstOrDefault(w => w.Key.Equals(key, StringComparison.OrdinalIgnoreCase)) is { } same) same.Count++;
             else
                 _trial.Windows.Add(new TrialRecord.Opened { Key = key, Name = NameOf(key), Count = 1, FirstAt = DateTime.Now });
-            ExecutionLogger.Detail(() => $"Trial: 窓が開いた {key}「{SystemLogRecorder.OneLine(title, 100)}」");
+            ExecutionLogger.Detail(() => $"Trial: 窓が開いた {key}「{SystemFacts.OneLine(title, 100)}」");
         }
     }
 
@@ -258,7 +258,7 @@ internal sealed class TrialForm : Form
     }
 
     /// <summary>窓のアプリを、許可の一覧と同じ形の鍵にする。関係のないものは空、まだ分からなければ null。</summary>
-    private static string? KeyOf(IntPtr window, uint pid, string title)
+    internal static string? KeyOf(IntPtr window, uint pid, string title)
     {
         string? path = AppObserver.PathOf((int)pid);
         if (path == null) return null;
@@ -280,13 +280,9 @@ internal sealed class TrialForm : Form
     }
 
     private string NameOf(uint pid) =>
-        AppObserver.PathOf((int)pid) is not { } path ? string.Empty
-        : Path.GetFileName(path).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) ? "エクスプローラー" : NameOf(path);
+        AppObserver.PathOf((int)pid) is { } path ? NameOf(path) : string.Empty;
 
-    private string NameOf(string key) =>
-        AppCatalog.FamilyOf(key) is { } family
-            ? _policy.Apps.FirstOrDefault(a => family.Equals(AppCatalog.FamilyOf(a.Key), StringComparison.OrdinalIgnoreCase))?.Name ?? family.Split('_')[0]
-            : BlockedAppLog.NameOf(key, false, _policy);
+    private string NameOf(string key) => AppNames.Of(key, apps: _policy.Apps);
 
     private static string ClassOf(IntPtr hWnd)
     {

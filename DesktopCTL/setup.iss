@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.24.25"
+#define MyAppVersion "1.24.26"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -935,8 +935,8 @@ begin
   begin
     DeleteEntriesExcept(AddBackslash(TargetPath) + 'data', False, True, '初期状態に戻す');
     { システムログ記録は、残すのは記録だけ。記録中の印と読み終わりの位置は消し、前の記録が勝手に続かないようにする。 }
-    DeleteFile(AddBackslash(TargetPath) + 'data\system_log\recording.json');
-    DeleteFile(AddBackslash(TargetPath) + 'data\system_log\cursors.json');
+    DelTree(AddBackslash(TargetPath) + 'data\system_log\recording*.json', False, True, False);
+    DelTree(AddBackslash(TargetPath) + 'data\system_log\cursors*.json', False, True, False);
     { 管理者の設定も保存データとして消す。起動の固定も外れるため、自動起動のショートカットも消す。 }
     if DirExists(AddBackslash(TargetPath) + 'admin') then
       InstallLog('初期状態に戻す: 削除 admin result=' +

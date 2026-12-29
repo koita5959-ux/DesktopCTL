@@ -30,6 +30,8 @@ internal sealed class LaunchTestRecord
         public bool AlreadyRunning { get; set; }
         /// <summary>自動で開いて確かめている間に動いたときの、そのアプリの名前。</summary>
         public string? DuringApp { get; set; }
+        /// <summary>そのアプリの場所か識別名。</summary>
+        public string? DuringKey { get; set; }
     }
 
     public sealed class ProbeResult

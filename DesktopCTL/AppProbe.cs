@@ -83,7 +83,7 @@ internal static class AppProbe
         bool closed = await CloseAsync(app, Opened);
         foreach (var p in LaunchTestRecord.Collect(observer).Where(p => !p.AlreadyRunning))
         {
-            p.DuringApp = app.Name;
+            (p.DuringApp, p.DuringKey) = (app.Name, app.Key);
             if (!programs.Any(x => !x.AlreadyRunning && AppComposition.SamePath(x.Path, p.Path)))
                 programs.Add(p);
         }

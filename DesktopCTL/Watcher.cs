@@ -10,7 +10,8 @@ namespace DesktopCTL;
 /// 見守り役（2026-12-28利用者合意。docs/仕様書_見守り役_v1.md）。固定中、固定したアカウントの間だけ裏で動く（--watch）。
 /// ・知らせるだけで、何も止めない・閉じない・消さない。止めるのは Windows（AppLocker とアクセス権）なので、落ちても守りは弱まらない
 /// ・知らせるのは、アプリが止まり、そのことで Windows が窓を出したときだけ。裏で止まっただけのものは current.log に残すだけ
-/// ・テスト用の記録役（SystemLogRecorder）とは分ける。あちらは詳しい調査用で、「開始」を押した間だけ動く
+/// ・落ちたアプリ・応答しなくなったアプリ・版の変化も、裏で控えに残す（SupportLog。知らせは出さない。2026-12-29利用者合意）
+/// ・開発用の記録役（SystemLogRecorder）とは分ける。あちらは開発側の詳しい調査用で、公開する版では外す
 /// ・固定の解除と、アカウントの違いに自分で気づいて終わる。更新とアンインストールでは、インストーラーが名前で終わらせる
 /// </summary>
 internal sealed class Watcher
@@ -31,8 +32,14 @@ internal sealed class Watcher
     private static readonly (string Log, string Ids)[] Logs =
     {
         ("Microsoft-Windows-AppLocker/EXE and DLL", "EventID=8004"),
-        ("Microsoft-Windows-AppLocker/Packaged app-Execution", "EventID=8022")
+        ("Microsoft-Windows-AppLocker/Packaged app-Execution", "EventID=8022"),
+        (ProblemLog, "Provider[@Name='Application Error' or @Name='Application Hang'] and (EventID=1000 or EventID=1002)")
     };
+    /// <summary>落ちた・応答しなくなった記録があるところ。</summary>
+    private const string ProblemLog = "Application";
+    private const int MaxSameProblems = 10;
+    private readonly Dictionary<string, int> _problems = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<(DateTime, string)> _notedProblems = new();
 
     private readonly string _sid;
     private readonly DateTime _signedIn;
@@ -112,7 +119,7 @@ internal sealed class Watcher
         using (var identity = WindowsIdentity.GetCurrent())
             _sid = identity.User!.Value;
         using (var self = Process.GetCurrentProcess())
-            _signedIn = SystemLogRecorder.SignInTime(self.SessionId) ?? _startedAt;
+            _signedIn = SystemFacts.SignInTime(self.SessionId) ?? _startedAt;
         // サインインの直後に止まったものも拾う。固定した（設定を保存した）より前のものは、固定中のことではないため使わない。
         _since = policy.UpdatedAt is { } saved && saved > _signedIn ? saved : _signedIn;
     }
@@ -121,6 +128,9 @@ internal sealed class Watcher
     {
         ExecutionLogger.Info($"Watcher: === 見守り役の開始 version={Program.DisplayName} サインイン={_signedIn:HH:mm:ss} 拾い始め={_since:HH:mm:ss} ===");
         NoticeLog.Trim();
+        SupportLog.Trim();
+        // 途中で起動しなおしたとき、同じものを2回書かない。
+        _notedProblems = SupportLog.Read(AccountRole.CurrentAccountName).Select(e => (e.At, e.Kind)).ToHashSet();
         // 途中で起動しなおしても、このサインインで知らせたものは、もう一度出さない。
         foreach (var e in NoticeLog.Read().Where(e => e.Shown && e.At >= _since))
             _shown.Add(KeyOf(e.Target, e.WindowTitle));
@@ -167,6 +177,8 @@ internal sealed class Watcher
                 if (!wanted) return;
             }
             Guard("知らせ", ShowNext);
+            // サインインの直後の混み合う間を避けて1分後と、そのあとは6時間ごと。
+            if (round % 43200 == 120) Guard("版", () => SupportLog.NoteVersions(_policy));
             if (round > 0 && round % 3600 == 0) ExecutionLogger.Detail(() => "Watcher: 重さ " + Load());
             round++;
             _stop.WaitOne(PollMs);
@@ -235,7 +247,7 @@ internal sealed class Watcher
             // 見守り役より先に出ていた窓は、人の操作で出たものか分からない（サインイン直後の自動の起動が多い）。
             double input = SecondsSinceInput();
             bool byHand = !_firstScan && input is >= 0 and <= 3;
-            var dialog = new Dialog(useStart ? began!.Value : seen, name, cls, SystemLogRecorder.OneLine(text.ToString(), 200), byHand);
+            var dialog = new Dialog(useStart ? began!.Value : seen, name, cls, SystemFacts.OneLine(text.ToString(), 200), byHand);
             _pending.Add((dialog, seen));
             ExecutionLogger.Detail(() => $"Watcher: 窓に気づいた {name}「{dialog.Title}」 class={cls} 基準の時刻={dialog.At:HH:mm:ss.fff} 最後の操作からの秒={input:F1} 人の操作={byHand}");
             return true;
@@ -286,6 +298,11 @@ internal sealed class Watcher
             using (record)
             {
                 newest = Math.Max(newest, record.RecordId ?? 0);
+                if (log == ProblemLog)
+                {
+                    NoteProblem(record);
+                    continue;
+                }
                 var data = XDocument.Parse(record.ToXml()).Descendants().ToLookup(e => e.Name.LocalName, e => e.Value);
                 if (!string.Equals(data["TargetUser"].FirstOrDefault(), _sid, StringComparison.OrdinalIgnoreCase)) continue;
                 string? package = data["Package"].FirstOrDefault();
@@ -298,6 +315,18 @@ internal sealed class Watcher
             }
         }
         _lastIds[log] = newest;
+    }
+
+    /// <summary>落ちた・応答しなくなったアプリを、控えに残す（知らせは出さない）。繰り返し落ちるものは、1つにつき10件まで。</summary>
+    private void NoteProblem(EventRecord record)
+    {
+        var entry = SupportLog.FromProblem(record.Id, record.TimeCreated, record.UserId?.Value, _sid,
+            record.Properties.Select(p => p.Value?.ToString() ?? string.Empty).ToList());
+        if (entry == null || !_notedProblems.Add((entry.At, entry.Kind))) return;
+        string key = entry.Kind + "|" + entry.Name;
+        if ((_problems[key] = _problems.GetValueOrDefault(key) + 1) > MaxSameProblems) return;
+        if (entry.Target.Length > 0) entry.Name = StopReason.Of(_policy, entry.Target, false).Name;
+        SupportLog.Add(entry);
     }
 
     // ===== 照らし合わせ =====

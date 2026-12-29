@@ -211,6 +211,10 @@ namespace DesktopCTL
                    processName.Equals("Teams", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>FileMaker（「FileMaker Pro Advanced」など、版で名前が変わる）。</summary>
+        public static bool IsFileMakerProcess(string processName) =>
+            processName.StartsWith("FileMaker", StringComparison.OrdinalIgnoreCase);
+
         public static bool IsLibreOfficeProcess(string processName)
         {
             return processName.Equals("soffice", StringComparison.OrdinalIgnoreCase) ||

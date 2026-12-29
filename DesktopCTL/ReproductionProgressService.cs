@@ -91,6 +91,7 @@ namespace DesktopCTL
         public string? BrowserAccountName { get; set; }
         public string? BrowserLoginState { get; set; }
         public string[] Targets { get; set; } = Array.Empty<string>();
+        public string RecordedWindowTitle { get; set; } = string.Empty;
         public string PreflightState { get; set; } = "pending";
         public DateTime? PreflightUpdatedAt { get; set; }
         public string? PreflightReasonCode { get; set; }
@@ -254,7 +255,8 @@ namespace DesktopCTL
                     BrowserProfileDirectory = source.ChromeProfileDirectory,
                     BrowserAccountName = source.ChromeProfileName,
                     BrowserLoginState = source.ChromeLoginState,
-                    Targets = GetTargets(source)
+                    Targets = GetTargets(source),
+                    RecordedWindowTitle = source.CapturedWindowTitle ?? string.Empty
                 };
                 document.Entries.Add(progress);
                 entries[source] = progress;
@@ -1535,6 +1537,18 @@ namespace DesktopCTL
                     progress.FinalResultSummary = progress.NoticeSummary;
                     return;
                 }
+                if (OpenedWithoutFile(progress))
+                {
+                    progress.FinalResult = ReproductionFinalResults.Attention;
+                    progress.FinalResultSummary = "ファイルの場所を記録できていないため、アプリだけが開きました。";
+                    return;
+                }
+                if (AccessDatabaseNotOpened(progress))
+                {
+                    progress.FinalResult = ReproductionFinalResults.Attention;
+                    progress.FinalResultSummary = "データベースがまだ開いていません。Accessの画面にメッセージが出ていないか確認してください。";
+                    return;
+                }
                 progress.FinalResult = ReproductionFinalResults.Normal;
                 progress.FinalResultSummary = null;
                 return;
@@ -1599,6 +1613,41 @@ namespace DesktopCTL
             progress.FinalResult = ReproductionFinalResults.Attention;
             progress.FinalResultSummary = progress.Step3Reason ?? progress.CarryoverSummary
                 ?? "最終確認まで到達しませんでした。";
+        }
+
+        /// <summary>
+        /// ファイルを開いて使うアプリで、ファイルの場所を記録できておらず、開いた窓の題名も記録と違うもの。
+        /// アプリの窓があるだけで「記録どおり」としない（2026-12-29実機：Access がデータベースを開かないまま○になった）。
+        /// </summary>
+        private static bool OpenedWithoutFile(ReproductionProgressEntry progress)
+        {
+            if (progress.Targets.Length > 0 ||
+                !(MicrosoftOfficeDocumentCapturer.IsSupportedProcess(progress.ProcessName) ||
+                  WindowClassifier.IsFileMakerProcess(progress.ProcessName)))
+                return false;
+
+            return WindowTitleDiffers(progress);
+        }
+
+        /// <summary>
+        /// Access で、ファイルの場所は記録できているが、最後の窓の題名が記録と違うもの。
+        /// 確認のメッセージで止まり、データベースが開いていない（2026-12-29実機：OK を待つ間に○になった）。
+        /// </summary>
+        private static bool AccessDatabaseNotOpened(ReproductionProgressEntry progress) =>
+            progress.Targets.Length > 0 &&
+            progress.ProcessName.Equals("MSACCESS", StringComparison.OrdinalIgnoreCase) &&
+            WindowTitleDiffers(progress);
+
+        /// <summary>割り当てた窓の今の題名が、記録した題名と違うか。どちらかが分からないときは違うとしない。</summary>
+        private static bool WindowTitleDiffers(ReproductionProgressEntry progress)
+        {
+            if (progress.RecordedWindowTitle.Length == 0 || progress.AssignedWindowHandle is not { } handle)
+                return false;
+
+            var hWnd = new IntPtr(handle);
+            var title = new System.Text.StringBuilder(NativeMethods.GetWindowTextLength(hWnd) + 1);
+            NativeMethods.GetWindowText(hWnd, title, title.Capacity);
+            return title.Length > 0 && !title.ToString().Equals(progress.RecordedWindowTitle, StringComparison.Ordinal);
         }
 
         /// <summary>

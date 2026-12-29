@@ -17,6 +17,9 @@ namespace DesktopCTL
     /// - PowerPoint：文書は完全パスで登録されるが、窓の識別番号を答えない（全文書で空）。
     ///   窓の見出し名を答えるため、同じ見出しのウィンドウが1つに決まるときだけ採る。
     /// - Publisher：文書が登録されず、アプリ全体の登録だけがある。アプリから文書一覧をたどる。
+    /// - Access：文書一覧を持たず、1つの窓が1つのデータベースを開く。題名はデータベースが自由に変えられ、
+    ///   ファイル名が出ないことがある。アプリに、開いているデータベースの場所と窓の識別番号を聞く
+    ///   （2026-12-29 Office 2019 / Windows 11で確認）。
     /// どのアプリも、文書をどう開いたか（起動時の指定か、アプリの中から開いたか）で
     /// 結果が変わらないよう、アプリが答える文書一覧だけで決める。
     /// </summary>
@@ -34,7 +37,7 @@ namespace DesktopCTL
         private const uint GA_ROOT = 2;
 
         public static bool IsSupportedProcess(string processName) =>
-            processName.ToLowerInvariant() is "winword" or "excel" or "powerpnt" or "mspub";
+            processName.ToLowerInvariant() is "winword" or "excel" or "powerpnt" or "mspub" or "msaccess";
 
         /// <summary>
         /// アプリ全体の登録名。文書が個別に登録されないアプリ（Publisher）でも、
@@ -48,6 +51,7 @@ namespace DesktopCTL
                 "excel" => "Excel.Application",
                 "powerpnt" => "PowerPoint.Application",
                 "mspub" => "Publisher.Application",
+                "msaccess" => "Access.Application",
                 _ => null
             };
             if (progId is null)
@@ -200,6 +204,13 @@ namespace DesktopCTL
                 if (runningObjects.GetObject(moniker, out registered) < 0 || registered is null)
                     return;
 
+                // Access は、文書の登録でもアプリ全体の登録でも、アプリそのものが返る。
+                if (TryInvoke(registered, "hWndAccessApp") is { } accessHandle)
+                {
+                    InspectAccess(registered, accessHandle, hWnd, state);
+                    return;
+                }
+
                 if (isDocumentRegistration)
                 {
                     InspectDocument(registered, registeredName, hWnd, windowTitle, state);
@@ -236,6 +247,26 @@ namespace DesktopCTL
             {
                 ReleaseComObject(documents);
                 ReleaseComObject(registered);
+            }
+        }
+
+        /// <summary>Access が開いているデータベースの場所。開いていなければ、場所は空で返る。</summary>
+        private static void InspectAccess(object application, object accessHandle, IntPtr hWnd, MatchState state)
+        {
+            if (!IsSameWindow(new IntPtr(Convert.ToInt64(accessHandle)), hWnd))
+                return;
+
+            object? project = null;
+            try
+            {
+                project = TryGetProperty(application, "CurrentProject");
+                string path = project is null ? string.Empty : Convert.ToString(TryGetProperty(project, "FullName")) ?? string.Empty;
+                if (Path.IsPathFullyQualified(path) && File.Exists(path))
+                    state.HandleMatch = Path.GetFullPath(path);
+            }
+            finally
+            {
+                ReleaseComObject(project);
             }
         }
 

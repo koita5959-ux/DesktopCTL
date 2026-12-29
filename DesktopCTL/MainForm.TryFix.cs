@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace DesktopCTL;
 
 /// <summary>
-/// 「試して直す」（docs/企画_試して直す。2026-12-28利用者合意）。固定したまま、試す → 結果を見る → 選んで直す → もう一度試す、を回す。
+/// 「試して直す」（docs/企画_試して直す。2026-12-28利用者合意）。固定したまま、試す → 結果を見る → 選んで直す → もう一度試す、を回す。解除したあとも、決めて保存することはできる（2026-12-29利用者合意）。
 /// 直したものは、アプリの許可（Apps）と仕事の範囲（Range）へ書き戻し、自分だけの許可の一覧は持たない。画面ごと外しても、直した設定はそのまま効く。
 /// </summary>
 public partial class MainForm
@@ -128,7 +128,9 @@ public partial class MainForm
         var btnStart = PageButton("試しを始める", 150);
         btnStart.Click += (_, _) => StartTrial();
         var ready = SetupProgress.AfterFixing(policy, trials)[0];
-        if (ready.State != SetupProgress.State.Done || policy == null)
+        bool isFixed = ready.State == SetupProgress.State.Done;
+        // 解除したあとも、お知らせや前の結果が残っていれば、ここで決めて保存できる。試すのは固定中だけ。
+        if (policy == null || !isFixed && (!SetupProgress.CanFixHere(policy) || trials.Count == 0 && NewNotices(policy, trials).Count == 0))
         {
             AddRow(page, new StepBar(0));
             notice.Text = ready.Text;
@@ -138,6 +140,7 @@ public partial class MainForm
             return outer;
         }
 
+        btnStart.Enabled = isFixed;
         Button? btnUndo = null;
         if (CanUndo(policy, record))
         {
@@ -241,7 +244,7 @@ public partial class MainForm
             }
             else
             {
-                Guide(btnStart, true);
+                Guide(btnStart, isFixed);
                 Bottom(btnUndo, btnClose, btnStart);
             }
         }
@@ -254,12 +257,16 @@ public partial class MainForm
             // 直したあとに、ほかの画面で変えていれば、その直しを確かめるようには勧めない。
             var standing = handled.Where(h => !h.Stale && lastFix?.Fixes.Any(f => f.Target.Equals(h.Key, StringComparison.OrdinalIgnoreCase)) == true && h.At == lastFix?.FixedAt).ToList();
             bool retry = lastFix is { Undone: false } && standing.Count > 0 && !(latest?.StartedAt > lastFix.FixedAt);
-            AddRow(page, new StepBar(retry ? 3 : 0));
+            AddRow(page, new StepBar(!isFixed && fresh.Count > 0 ? 2 : retry ? 3 : 0));
             int count = fresh.Sum(i => i.Times.Count);
             notice.Text = (retry ? $"{lastFix!.FixedAt:MM/dd HH:mm} に {string.Join("、", standing.Select(h => h.What).Distinct())} を直しました。もう一度試して、直ったか確かめてください。"
                     : fresh.Count > 0 ? $"まだ決めていないお知らせが {count}件あります。" : "対応が必要なお知らせはありません。") +
                 (fresh.Count > 0 ? (retry ? $"\nほかに、まだ決めていないお知らせが {count}件あります。" : $"\nまとめると {fresh.Count}種類です。このまま直すことも、もう一度試してから直すこともできます。")
                     : retry ? "" : "\n「試しを始める」を押して、いつもの仕事をひと通り行うと、止まったものをここで直せます。");
+            if (!isFixed)
+                notice.Text = "今は固定を解除しています。" + (fresh.Count > 0
+                    ? $"まだ決めていないお知らせが {count}件あります（まとめると {fresh.Count}種類）。\n「お知らせから直す」で、今のうちに決められます。決めた内容は、次に固定したときから効きます。"
+                    : "対応が必要なお知らせはありません。\n「これまでの扱い」から、決めなおすことはできます。決めた内容は、次に固定したときから効きます。");
             AddRow(page, notice);
             if (fresh.Count > 0)
             {
@@ -281,7 +288,8 @@ public partial class MainForm
                 AddDetail(list, row => (string)row.Tag!);
             }
             AddHistory();
-            AddRow(page, Note("「試しを始める」を押すと、この画面は閉じて、管理者の操作はできなくなります。いつもの仕事をひと通り行ってください。"));
+            AddRow(page, Note(isFixed ? "「試しを始める」を押すと、この画面は閉じて、管理者の操作はできなくなります。いつもの仕事をひと通り行ってください。"
+                : "「試しを始める」は、固定してから押せます。"));
             var buttons = new List<Button>();
             if (latest != null && open.Count > 0)
             {
@@ -291,9 +299,10 @@ public partial class MainForm
             }
             var btnNotices = PageButton("お知らせから直す", 150);
             btnNotices.Enabled = fresh.Count > 0;
+            Guide(btnNotices, !isFixed && fresh.Count > 0);
             btnNotices.Click += async (_, _) => await DecideAsync(null, fresh);
             buttons.Add(btnNotices);
-            Guide(btnStart, true);
+            Guide(btnStart, isFixed);
             buttons.Add(btnStart);
             Bottom(btnUndo, buttons.ToArray());
         }
@@ -467,7 +476,7 @@ public partial class MainForm
         if (_isBusy || StopWhileRestoring() || items.Count == 0) return;
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
-        if (policy == null || !SetupProgress.IsFixedHere(policy))
+        if (policy == null || !SetupProgress.CanFixHere(policy))
         {
             RefreshPage();
             return;
@@ -526,7 +535,7 @@ public partial class MainForm
             }
             using (var confirm = new FixConfirmForm("この内容で直します", "保存する", changes, KeepLines(items),
                        changes.Count == 0 ? "答えだけを保存します。使えるもの・使えないものは変わりません。"
-                           : $"保存すると、すぐに効きます。画面の記録・起動の固定は変わりません。うまくいかなければ「直す前に戻す」で、この{changes.Count}つを元に戻せます。"))
+                           : (policy.StartupFixed ? "保存すると、すぐに効きます。" : "今は固定を解除しているため、次に固定したときから効きます。") + $"画面の記録・起動の固定は変わりません。うまくいかなければ「直す前に戻す」で、この{changes.Count}つを元に戻せます。"))
                 if (confirm.ShowDialog(this) != DialogResult.OK)
                 {
                     if (wizard == null) return;
@@ -541,7 +550,8 @@ public partial class MainForm
             }
             KeepAnswers(trial, items, changes);
             if (trial != null && !single) _tryClosed = trial.StartedAt;
-            ShowInFront((changes.Count == 0 ? "答えを保存しました。" : "直しました。もう一度試して、開けるか確かめてください。") + SaveNotes(),
+            ShowInFront((changes.Count == 0 ? "答えを保存しました。" : policy.StartupFixed ? "直しました。もう一度試して、開けるか確かめてください。"
+                    : "保存しました。次に固定したときから効きます。\n固定したあとに試して、確かめてください。") + SaveNotes(),
                 MessageBoxButtons.OK, MessageBoxIcon.Information, "try-fix saved");
             break;
         }
@@ -615,7 +625,7 @@ public partial class MainForm
         if (ok) return true;
         bool same = Content(saved) == Content(before);
         ShowInFront(same ? "保存できなかったため、直す前のままです。答えは残っています。もう一度「保存する」を押せます。"
-                : "保存の途中で失敗しました。一部が変わっている可能性があります。\nもう一度保存するか、「起動の固定」で解除してから固定しなおしてください。",
+                : "保存の途中で失敗しました。一部が変わっている可能性があります。\n" + (before.StartupFixed ? "もう一度保存するか、「起動の固定」で解除してから固定しなおしてください。" : "もう一度保存してください。"),
             MessageBoxButtons.OK, MessageBoxIcon.Warning, "try-fix failed");
         return false;
     }
@@ -640,7 +650,7 @@ public partial class MainForm
         if (_isBusy || StopWhileRestoring()) return;
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
-        if (policy == null || !SetupProgress.IsFixedHere(policy) || !CanUndo(policy, record))
+        if (policy == null || !SetupProgress.CanFixHere(policy) || !CanUndo(policy, record))
         {
             RefreshPage();
             return;

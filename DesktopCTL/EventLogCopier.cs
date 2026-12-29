@@ -139,8 +139,15 @@ internal sealed class EventLogCopier
         if (string.IsNullOrWhiteSpace(text))
             text = "値=[" + string.Join(", ", record.Properties.Select(p => p.Value?.ToString())) + "]";
         string name = log.StartsWith("Microsoft-Windows-", StringComparison.Ordinal) ? log["Microsoft-Windows-".Length..] : $"{log}/{record.ProviderName}";
-        Write("Windows", $"{name} id={record.Id} {OneLine(text, 500)}", record.Level is 1 or 2 or 3, at);
+        Write("Windows", $"{name} id={record.Id} だれ={OwnerOf(record.UserId?.Value)} {OneLine(text, 500)}", record.Level is 1 or 2 or 3, at);
     }
+
+    /// <summary>
+    /// だれの分か。Windows 自身の名で残ったものは、サインインしている全員の記録に入るため、本人の出来事に見えないように「PC全体」と書く
+    /// （2026-12-29利用者合意。消すと、原因を探す手がかりまで失うため、残して印を付ける）。
+    /// </summary>
+    private string OwnerOf(string? sid) =>
+        sid != null && sid.StartsWith("S-1-5-21-", StringComparison.Ordinal) ? AccountOf(sid) : "PC全体";
 
     /// <summary>識別子（SID）をアカウントの名前にする。分からなければ識別子のまま。</summary>
     private string AccountOf(string? sid)

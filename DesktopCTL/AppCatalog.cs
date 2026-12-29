@@ -237,6 +237,13 @@ internal static class AppCatalog
     public static bool IsPartOfAllowed(string key, IEnumerable<AdminPolicy.AllowedApp> apps) =>
         apps.Any(a => a.Allowed && IsSameProgram(a.Key, key));
 
+    /// <summary>
+    /// 許可の一覧に1つのアプリとして載っていて、許可していないものか（2026-12-29利用者合意）。同じフォルダーに許可したアプリが
+    /// あっても、その部品とは見なさない（実機：PowerPoint が止まった理由を「Access が使おうとした」と出した）。
+    /// </summary>
+    public static bool IsListedNotAllowed(string path, IReadOnlyCollection<AdminPolicy.AllowedApp> apps) =>
+        !IsPartOfAllowed(path, apps) && apps.Any(a => !a.Allowed && IsSameProgram(a.Key, path));
+
     private static bool IsComponentOfAllowed(string key, IEnumerable<AdminPolicy.AllowedApp> apps) =>
         apps.Any(a => a.Allowed && a.Components.Any(c =>
             c.Kind == AppComposition.KindFile && AppComposition.SamePath(c.Path, key)));

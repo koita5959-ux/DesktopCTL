@@ -352,6 +352,9 @@ internal sealed class Watcher
             var block = Match(dialog, _blocks);
             // Windows の記録は遅れて読めることがあるため、5秒は待つ。
             if (block == null && DateTime.Now - seenAt < TimeSpan.FromSeconds(5)) continue;
+            // 窓とほぼ同時（実機では0.02秒以内）の記録でなければ、3秒は待って、もっと近い記録が読めるかを見る
+            // （2026-12-29実機：EmEditor の窓を、約2秒前に止まった Microsoft Store のものとして知らせた）。
+            if (block != null && dialog.At - block.At > TimeSpan.FromMilliseconds(500) && DateTime.Now - seenAt < TimeSpan.FromSeconds(3)) continue;
             _pending.Remove(item);
             if (block == null && !SaysBlocked(dialog.Title)) continue;
             Notice(dialog, block);
@@ -422,7 +425,8 @@ internal sealed class Watcher
             {
                 ExecutionLogger.Info($"Watcher: 知らせが閉じられた {entry.Name} OK={form.Accepted} 出していた秒={(DateTime.Now - at).TotalSeconds:F0}");
                 lock (_open) _open.Remove(key);
-                if (form.Accepted) OpenMain();
+                // 管理者が決めてあるものは、することが残っていないため、閉じるだけにする（2026-12-29利用者合意）。
+                if (form.Accepted && !entry.Decided) OpenMain();
                 form.Dispose();
             };
             form.Show();

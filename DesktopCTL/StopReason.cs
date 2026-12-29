@@ -47,7 +47,7 @@ internal sealed record StopReason(StopKind Kind, string Name, string? Owner = nu
             return new(StopKind.Tool, name);
         if (!isPackage && AppLockerRestriction.UserLocationReason(target) is { } place)
             return new(StopKind.Place, name, PlaceNote: place);
-        if (!isPackage && policy.Apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, target)) is { } owner)
+        if (!isPackage && !AppCatalog.IsListedNotAllowed(target, policy.Apps) && policy.Apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, target)) is { } owner)
             return new(StopKind.PartOfAllowed, name, owner.Name);
         return new(StopKind.NotAllowed, name);
     }

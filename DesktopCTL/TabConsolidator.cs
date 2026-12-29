@@ -124,6 +124,16 @@ namespace DesktopCTL
                 return new List<string>();
             }
 
+            // 2026-12-29 実機確認（FileMaker Pro 16）：起動センターの「ソリューション」「ホスト」という表示の切り替えを、
+            // 文書のタブと取り違えて「複数のタブが開かれている」と知らせていた。文書のタブを持たないため、最初から行わない。
+            if (WindowClassifier.IsFileMakerProcess(processName))
+            {
+                ExecutionLogger.Info(
+                    $"Tab inspection skipped for FileMaker (no document tabs) hwnd=0x{hWnd.ToInt64():X} title=\"{windowTitle}\"",
+                    category, step, processName);
+                return new List<string>();
+            }
+
             var result = RunProbeProcess<List<string>>(
                 TabProbeWorker.ModeNames, hWnd, processName, null, "GetTabNames", category, step);
 

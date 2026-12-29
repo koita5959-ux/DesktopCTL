@@ -72,7 +72,10 @@ public partial class MainForm
             IntegralHeight = false
         };
         _nav.DrawItem += DrawNavItem;
-        _nav.SelectedIndexChanged += (s, e) => ShowPage(_nav.SelectedIndex);
+        _nav.SelectedIndexChanged += (s, e) =>
+        {
+            if (!StaysForUnsaved()) ShowPage(_nav.SelectedIndex);
+        };
 
         _content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(20, 16, 20, 16) };
 
@@ -140,6 +143,20 @@ public partial class MainForm
         ExecutionLogger.Info($"MainForm: 画面を表示 account={account} adminAccount={_isAdminAccount} unlocked={_adminUnlocked}");
     }
 
+    /// <summary>「アプリの許可」に保存していない変更があれば、移る前に知らせる。移らないなら、選択を元の画面へ戻して true（2026-12-29利用者合意）。</summary>
+    private bool StaysForUnsaved()
+    {
+        if (_currentPage < 0 || _nav.SelectedIndex < 0 || _nav.SelectedIndex == _currentPage ||
+            _content.Controls.OfType<AppPermissionPanel>().FirstOrDefault() is not { HasUnsaved: true })
+            return false;
+        bool leaves = MessageBox.Show(this, "「アプリの許可」は、まだ保存していません。\nこのまま移ると、変えたチェックは消えます。\n\n保存しないで移りますか？",
+            Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        ExecutionLogger.Info($"MainForm: アプリの許可を保存していないと知らせた 移る={leaves}");
+        if (leaves) return false;
+        _nav.SelectedIndex = _currentPage;
+        return true;
+    }
+
     private void ShowPage(int index)
     {
         if (index < 0 || index >= _pages.Count || index == _currentPage)
@@ -200,7 +217,7 @@ public partial class MainForm
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
         _reviewPages = _pages.Select(p => p.Title).Where(t => SetupProgress.NeedsReview(policy, record, t)).ToHashSet();
-        _newNotices = SetupProgress.IsFixedHere(policy) ? NewNotices(policy!, TrialsHere()).Sum(i => i.Times.Count) : 0;
+        _newNotices = SetupProgress.CanFixHere(policy) ? NewNotices(policy!, TrialsHere()).Sum(i => i.Times.Count) : 0;
         _nav.Invalidate();
     }
 

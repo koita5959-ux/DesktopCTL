@@ -30,9 +30,16 @@ internal static class SetupProgress
 
     public static bool LaunchTestDone(Profile? record) => LaunchTestRecord.LoadFor(record) is { Entries.Count: > 0 };
 
-    /// <summary>このアカウントで固定中か（「試して直す」が使える条件）。</summary>
+    /// <summary>このアカウントで固定中か（「試しを始める」が使える条件）。</summary>
     public static bool IsFixedHere(AdminPolicy? policy) =>
         policy?.StartupFixed == true && string.Equals(policy.ManagedAccount, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 「試して直す」で決めて保存できるか。固定を解除したあとも、残っているお知らせと前の結果から直せる
+    /// （2026-12-29利用者合意。困って解除したときこそ直したい）。範囲だけを試している間は、終えてから。
+    /// </summary>
+    public static bool CanFixHere(AdminPolicy? policy) =>
+        IsFixedHere(policy) || policy is { StartupFixed: false, RangeTrial: false } && string.Equals(policy.ManagedAccount, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>固定する前に見るもの（画面の「固定する前の確認」）。</summary>
     public static List<Check> BeforeFixing(AdminPolicy? policy, Profile? record)

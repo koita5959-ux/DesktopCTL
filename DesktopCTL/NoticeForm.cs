@@ -53,7 +53,7 @@ internal sealed class NoticeForm : Form
         Line(entry.Decided ? "管理者が確認済みです。" : "理由：" + entry.Reason);
         string after = quiet ? "OK を押してください。DesktopCTL が開きます。" : "閉じて、作業を続けられます。";
         var ask = Line(entry.Decided
-            ? (quiet ? after : "閉じて、作業を続けてください。") + "\nあなたの操作の間違いではありません。"
+            ? "閉じて、作業を続けてください。\nあなたの操作の間違いではありません。"
             : "この画面を撮って、管理者に渡してください（Windows ＋ Shift ＋ S）。\n撮ったら" + after + "\nあなたの操作の間違いではありません。", bottom: 12);
         ask.BackColor = ColorTranslator.FromHtml("#E3EEEA");
         ask.Padding = new Padding(10, 8, 10, 8);
@@ -66,7 +66,7 @@ internal sealed class NoticeForm : Form
         Line($"{entry.At:yyyy/MM/dd HH:mm:ss}　アカウント {entry.Account}　PC {entry.Pc}　{entry.Version}" +
              (entry.Target.Length > 0 ? "\n" + entry.Target : "") +
              (entry.WindowTitle.Length > 0 ? $"\nWindows の表示：「{entry.WindowTitle}」" : ""), 8.5F, color: "#666666");
-        var close = new Button { Text = quiet ? "OK" : "閉じる", Size = new Size(110, 32), Anchor = AnchorStyles.Right, Margin = new Padding(0) };
+        var close = new Button { Text = quiet && !entry.Decided ? "OK" : "閉じる", Size = new Size(110, 32), Anchor = AnchorStyles.Right, Margin = new Padding(0) };
         close.Click += (_, _) => { Accepted = true; Close(); };
         page.Controls.Add(close);
         // Esc で DesktopCTL が開いてしまわないよう、見守り役の知らせでは割り当てない。

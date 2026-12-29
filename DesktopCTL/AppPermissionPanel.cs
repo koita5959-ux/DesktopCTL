@@ -47,6 +47,8 @@ internal sealed class AppPermissionPanel : UserControl
     // 確かめた・保存したときの内容を覚えておき、今の内容と同じかで判断する（変えて元に戻せば、済んだ状態に戻る）。
     private string? _triedContent;
     private string? _savedContent;
+    /// <summary>この画面を開いたときの内容（人がまだ何も変えていない状態）。</summary>
+    private string _openedContent = string.Empty;
     private DateTime? _triedAt;
     private List<string> _unconfirmed = new();
     /// <summary>記録しなおしたあとに開いたとき、チェックがどう変わったか（なければ空）。</summary>
@@ -252,6 +254,7 @@ internal sealed class AppPermissionPanel : UserControl
         Controls.Add(layout);
 
         LoadApps();
+        _openedContent = ContentOf(CurrentApps());
         _loading = false;
         UpdateSteps();
         // Windows の登録は遅れて終わることがあるため、この画面を開いたときにも見なおす（結果が出たら案内に足す）。
@@ -304,6 +307,20 @@ internal sealed class AppPermissionPanel : UserControl
             .Select(a => (a.Key + "|" + string.Join("|", a.Components.Select(c => c.Kind + ":" + c.Path)
                 .OrderBy(x => x, StringComparer.OrdinalIgnoreCase))).ToUpperInvariant())
             .OrderBy(x => x, StringComparer.Ordinal));
+
+    /// <summary>
+    /// 変えたか、関連チェックを済ませたのに、まだ保存していないか。別の画面へ移ると消えるため、移る前に知らせる
+    /// （2026-12-29利用者合意。実機で、付けたチェック11件が何も知らせずに消えた）。
+    /// </summary>
+    public bool HasUnsaved
+    {
+        get
+        {
+            if (_loading || _saving) return false;
+            string content = ContentOf(CurrentApps());
+            return content != _savedContent && (content != _openedContent || content == _triedContent);
+        }
+    }
 
     /// <summary>
     /// チェックが変わったあとに段階を合わせる。一覧を画面に出すときは、行を入れている途中でもチェックの知らせが来る
@@ -602,7 +619,10 @@ internal sealed class AppPermissionPanel : UserControl
 
     private void TryApps()
     {
+        // 構成を集めただけでは、人が変えたことにしない。
+        bool changed = HasUnsaved;
         ScanUnscanned();
+        if (!changed) _openedContent = ContentOf(CurrentApps());
         UpdateSteps();
         var apps = CurrentApps();
         using var form = new AppTrialForm(apps, AdminPolicy.Load(), _currentAccount, _test, _recordedAt, _launchedKeys);

@@ -169,14 +169,7 @@ internal sealed class AppTrialForm : Form
         {
             if (seenPaths.Contains(p.Path))
                 continue;
-            // そのプログラム自身と呼び出し元を近い順に見て、最初に見つかった「許可したアプリ」を、加える先の候補にする。
-            // 裏で動いていたものの呼び出し元のエクスプローラーは数えない。サインイン時の自動起動は、どのアプリも
-            // エクスプローラーが始めるため、関わりのない常駐アプリ（RustDesk など）まで加える候補になる（2026-12-24 実機）。
-            var owner = p.Parents
-                .Where(path => !p.AlreadyRunning || !Path.GetFileName(path).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase))
-                .Prepend(p.Path)
-                .Select(path => _apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, path)))
-                .FirstOrDefault(a => a != null);
+            var owner = OwnerOf(p);
             // 裏で動いていたものは、許可したアプリに関わるものだけを見る（ほかの常駐アプリまで並べない）。
             if (p.AlreadyRunning && owner == null)
                 continue;
@@ -203,7 +196,7 @@ internal sealed class AppTrialForm : Form
             // 今の許可範囲なら動くもの（止められたあとに許可したもの）は出さない。
             if (!seenPaths.Add(path) || PermissionJudge.Passes(path, _apps, _policy))
                 continue;
-            var owner = _apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, path));
+            var owner = AppCatalog.IsListedNotAllowed(path, _apps) ? null : _apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, path));
             rows.Add((path, owner, FromBlocked, "止められた：" + JudgeText(path)));
         }
 
@@ -251,6 +244,29 @@ internal sealed class AppTrialForm : Form
         _lblStatus.Text = blocked.Error ?? (canGoOn ? "" : "よければ「確認を終える」を押してください。");
         ExecutionLogger.Info($"AppTrial: 判定 passes={passes} stops={rows.Count} probes={Test?.Probes.Count ?? 0} unconfirmed=[{string.Join(", ", Unconfirmed)}] " +
                              $"[{string.Join(", ", rows.Select(r => (r.App?.Name ?? "-") + "=" + r.Path))}]");
+    }
+
+    /// <summary>
+    /// 加える先の候補。そのプログラム自身と呼び出し元を近い順に見て、最初に見つかった「許可したアプリ」。
+    /// 一覧にあってチェックしていないアプリと、そのアプリから動いた部品には、候補を出さない（2026-12-29利用者合意。前に自動で確かめて
+    /// チェックを外したアプリが、エクスプローラーの部品として加わるところだった）。ただし、許可したアプリが自分で動かした同じフォルダーの
+    /// もの（LibreOffice の soffice.exe など）は、一覧に別の名前であっても、そのアプリの部品とする。
+    /// </summary>
+    private AdminPolicy.AllowedApp? OwnerOf(LaunchTestRecord.SeenProgram p)
+    {
+        // 裏で動いていたものの呼び出し元のエクスプローラーは数えない。サインイン時の自動起動は、どのアプリも
+        // エクスプローラーが始めるため、関わりのない常駐アプリ（RustDesk など）まで加える候補になる（2026-12-24 実機）。
+        var chain = p.Parents
+            .Where(path => !p.AlreadyRunning || !Path.GetFileName(path).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase))
+            .Prepend(p.Path).ToList();
+        for (int i = 0; i < chain.Count; i++)
+        {
+            string path = chain[i];
+            if (!p.AlreadyRunning && AppCatalog.IsListedNotAllowed(path, _apps))
+                return _apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, path) && chain.Skip(i + 1).Any(caller => AppComposition.Covers(a, caller)));
+            if (_apps.FirstOrDefault(a => a.Allowed && AppComposition.Covers(a, path)) is { } owner) return owner;
+        }
+        return null;
     }
 
     /// <summary>許可したアプリのうち、動くところを確かめきれていないもの。基本の道具・Windows の中・ストアアプリは数えない。</summary>

@@ -409,8 +409,22 @@ public partial class MainForm
 
         // 記録があれば記録を表示する。画面の読み取りは「今の画面を記録する」を押したときだけ行い、
         // 事前には行わない（2026-12-16利用者指示）。
-        var record = LoadRecord();
-        if (record != null)
+        // 記録は1組だけで、固定する予定のアカウントのもの。ほかのアカウントでは一覧を出さず、起動テストも押せなくする
+        // （2026-12-29利用者合意。自分の記録と見まちがえ、起動テストで結果が書き換わるのを防ぐため）。
+        string? recordOwner = DesignatedAccount.Read();
+        bool isRecordOwner = string.Equals(recordOwner, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
+        var record = isRecordOwner ? LoadRecord() : null;
+        if (!isRecordOwner)
+        {
+            btnRecord.Enabled = btnTest.Enabled = false;
+            summary.Text = recordOwner == null
+                ? "固定する予定のアカウントが指定されていません。"
+                : $"このアカウント（{AccountRole.CurrentAccountName}）の記録はありません（固定する予定は {recordOwner}）。";
+            next.Text = recordOwner == null
+                ? "管理者のアカウントでインストーラーを実行し、固定する予定のアカウントを指定してください。"
+                : $"画面の記録と起動テストは、{recordOwner} で行ってください。";
+        }
+        else if (record != null)
         {
             summary.Text = $"記録日時 {record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件";
             FillEntryList(list, record.Entries);

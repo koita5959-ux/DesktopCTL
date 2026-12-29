@@ -1404,7 +1404,13 @@ namespace DesktopCTL
                         // 「見出しのファイル名と一致したときだけ採る」確認を通れば、どの
                         // ウィンドウの対象かを取り違えずに使える（2026-09-23実機確認：
                         // 記録がオフの端末でも、この経路で場所を取れた）。
-                        if (string.IsNullOrEmpty(filePath) &&
+                        // Access は、開くときの確認のメッセージで止まっている間（本体の窓が操作を受け付けない）、
+                        // 場所を答えない。この間だけ、起動時の指定で見分ける（2026-12-29実機：見分けられず、
+                        // 位置と大きさを戻さなかった。利用者合意）。
+                        bool accessIsWaiting =
+                            process.ProcessName.Equals("MSACCESS", StringComparison.OrdinalIgnoreCase) &&
+                            !NativeMethods.IsWindowEnabled(hWnd);
+                        if (string.IsNullOrEmpty(filePath) && !accessIsWaiting &&
                             MicrosoftOfficeDocumentCapturer.IsSupportedProcess(process.ProcessName))
                         {
                             ExecutionLogger.Info(

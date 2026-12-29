@@ -28,6 +28,38 @@ internal static class AppCatalog
         "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "iexplore.exe"
     };
 
+    /// <summary>Windows にブラウザーとして登録されている実行ファイル（Floorp・Waterfox など、上の名前にないもの。2026-12-29利用者合意）。</summary>
+    private static readonly Lazy<HashSet<string>> RegisteredBrowsers = new(() =>
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var hive in new[] { Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryHive.CurrentUser })
+            try
+            {
+                using var root = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, Microsoft.Win32.RegistryView.Registry64);
+                using var clients = root.OpenSubKey(@"SOFTWARE\Clients\StartMenuInternet");
+                foreach (var name in clients?.GetSubKeyNames() ?? Array.Empty<string>())
+                {
+                    using var open = clients!.OpenSubKey(name + @"\shell\open\command");
+                    if (open?.GetValue(null) is not string command) continue;
+                    command = Environment.ExpandEnvironmentVariables(command).Trim();
+                    int end = command.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                    if (end > 0) found.Add(command[..(end + 4)].TrimStart('"'));
+                }
+            }
+            catch (Exception ex)
+            {
+                ExecutionLogger.Info($"AppCatalog: 登録されたブラウザーを読めない hive={hive} error={ex.Message}");
+            }
+        ExecutionLogger.Info($"AppCatalog: 登録されたブラウザー [{string.Join(", ", found)}]");
+        return found;
+    });
+
+    /// <summary>登録されたブラウザーか、同じフォルダーにあるプライベートブラウジングの入口か（Firefox・Floorp など）。</summary>
+    private static bool IsRegisteredBrowser(string path) =>
+        RegisteredBrowsers.Value.Contains(path) ||
+        Path.GetFileName(path).Equals("private_browsing.exe", StringComparison.OrdinalIgnoreCase) &&
+        RegisteredBrowsers.Value.Any(b => string.Equals(Path.GetDirectoryName(b), Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase));
+
     /// <summary>基本の道具のうちストアアプリ（パッケージファミリー名と呼び名）。</summary>
     private static readonly (string Family, string Name)[] BasicStoreApps =
     {
@@ -176,7 +208,7 @@ internal static class AppCatalog
         }
         string expanded = Environment.ExpandEnvironmentVariables(key);
         if (IsUnder(expanded, Environment.GetFolderPath(Environment.SpecialFolder.Windows))) return CategorySystem;
-        if (BrowserExecutables.Contains(Path.GetFileName(expanded))) return CategoryBrowser;
+        if (BrowserExecutables.Contains(Path.GetFileName(expanded)) || IsRegisteredBrowser(expanded)) return CategoryBrowser;
         if (expanded.Contains(@"\Microsoft Office\", StringComparison.OrdinalIgnoreCase)) return CategoryOffice;
         if (expanded.Contains(@"\Adobe\", StringComparison.OrdinalIgnoreCase)) return CategoryAdobe;
         return CategoryOther;

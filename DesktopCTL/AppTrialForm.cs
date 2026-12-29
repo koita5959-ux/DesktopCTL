@@ -121,6 +121,11 @@ internal sealed class AppTrialForm : Form
         _probing = new CancellationTokenSource();
         _btnProbe.Enabled = _btnFinish.Enabled = _grid.Enabled = false;
         _btnCancel.Text = "中止";
+        MainForm.Guide(_btnFinish, false);
+        _lblStatus.Font = Font;
+        _lblStatus.ForeColor = SystemColors.GrayText;
+        var results = new List<LaunchTestRecord.ProbeResult>();
+        bool stopped = false, error = false;
         var test = Test ??= new LaunchTestRecord { RecordedAt = _recordedAt ?? default };
         if (test.StartedAt == default) test.StartedAt = _startedAt;
         // もう一度押したときは、確かめきれなかったものをやりなおす。
@@ -134,12 +139,16 @@ internal sealed class AppTrialForm : Form
             {
                 if (!FindUnconfirmed().Contains(targets[i]) || !tried.Add(targets[i].Key)) continue;
                 _lblStatus.Text = $"自動で確かめています（{i + 1}／{targets.Count}）：{targets[i].Name}　※終わるまで、マウスやキーボードの操作は控えてください。";
-                test.Probes.Add(await AppProbe.RunAsync(targets[i], test.Programs, _probing.Token));
+                var result = await AppProbe.RunAsync(targets[i], test.Programs, _probing.Token);
+                test.Probes.Add(result);
+                results.Add(result);
             }
+            stopped = _probing.IsCancellationRequested;
             if (_recordedAt != null) test.Save();
         }
         catch (Exception ex)
         {
+            error = true;
             ExecutionLogger.Error("AppTrial: 自動の確かめに失敗", ex);
             MessageBox.Show(this, "自動で確かめる処理を続けられませんでした。\n" + ex.Message, Program.DisplayName,
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -152,7 +161,24 @@ internal sealed class AppTrialForm : Form
             _btnFinish.Enabled = _grid.Enabled = true;
             Activate();
             Judge();
+            ShowProbed(results, stopped, error);
         }
+    }
+
+    /// <summary>自動の確認が終わったことを、一覧の上に出す（2026-12-29利用者の指摘。終わったことが伝わらなかった）。</summary>
+    private void ShowProbed(List<LaunchTestRecord.ProbeResult> results, bool stopped, bool error)
+    {
+        bool good = !stopped && !error && results.Count > 0 && results.All(r => r.Ok);
+        string names = string.Join("、", results.Where(r => r.Ok).Select(r => r.Name).Distinct());
+        string text = (error ? "自動の確認は、途中で止まりました" : stopped ? "自動の確認を、途中で中止しました" : (good ? "✓ " : "") + "自動の確認が終わりました") +
+            $"（{DateTime.Now:HH:mm}）" + (names.Length > 0 ? $"　開けました：{names}" : "") +
+            (results.Any(r => !r.Ok) ? "\n確かめきれなかったアプリは、上に出しています。" : "") +
+            (good && Unconfirmed.Count == 0 ? "\n次は「確認を終える」を押してください。" : "");
+        _lblStatus.Font = new Font(Font, FontStyle.Bold);
+        _lblStatus.ForeColor = good ? Color.FromArgb(0x1E, 0x7B, 0x34) : Color.FromArgb(0x9A, 0x5B, 0x00);
+        _lblStatus.Text = text + (_lblStatus.Text.StartsWith("よければ", StringComparison.Ordinal) || _lblStatus.Text.Length == 0 ? "" : "\n" + _lblStatus.Text);
+        MainForm.Guide(_btnFinish, good && Unconfirmed.Count == 0);
+        ExecutionLogger.Info($"AppTrial: 自動の確認の終わりを出した 件数={results.Count} 開けた={results.Count(r => r.Ok)} 中止={stopped} 失敗={error}");
     }
 
     /// <summary>集めたものを今の許可範囲で判定し、止まるはずのものを一覧にする。選びかけの内容は残す。</summary>

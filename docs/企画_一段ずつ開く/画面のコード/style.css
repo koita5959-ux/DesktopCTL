@@ -38,3 +38,4 @@ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #999}
 .big{font-size:16px;font-weight:700}
 .why{margin:6px 0 4px;border-color:#CCC}.why th{width:110px;color:var(--sub);vertical-align:top;border-bottom:1px solid #E5E5E5}.why td{border-bottom:1px solid #E5E5E5}
 .part{font-size:14px;font-weight:700;color:var(--head);border-bottom:2px solid var(--head);padding:4px 0;margin-top:4px}.part small{color:var(--sub);font-weight:400;font-size:12px}.part.later{margin:20px 0 8px;color:var(--view);border-color:var(--view)}
+.aim{display:flex;align-items:center;background:#fff;border:1px solid #BBB;border-radius:6px;margin-top:8px;padding:11px 14px}.aim.now{border:2px solid #0067C0}.aim .mk{font-size:26px;font-weight:700;width:44px}.aim .tx{flex:1;line-height:1.7}.aim .tx strong{font-size:15px}.aim .lk{color:#444}.aim .bt{margin-left:12px;white-space:nowrap}

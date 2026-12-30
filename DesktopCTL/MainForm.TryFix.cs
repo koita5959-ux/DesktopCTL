@@ -258,26 +258,29 @@ public partial class MainForm
             var standing = handled.Where(h => !h.Stale && lastFix?.Fixes.Any(f => f.Target.Equals(h.Key, StringComparison.OrdinalIgnoreCase)) == true && h.At == lastFix?.FixedAt).ToList();
             bool retry = lastFix is { Undone: false } && standing.Count > 0 && !(latest?.StartedAt > lastFix.FixedAt);
             AddRow(page, new StepBar(!isFixed && fresh.Count > 0 ? 2 : retry ? 3 : 0));
-            int count = fresh.Sum(i => i.Times.Count);
+            string Found(Finding f, string text) => fresh.Count(i => i.Finding == f) is > 0 and var n ? $"　{text} {n}件" : "";
+            string found = "記録から見つかったもの：" + (Found(Finding.Need, "改善が必要そう") + Found(Finding.Check, "確かめてほしい") + Found(Finding.AsDecided, "決めたとおり") + Found(Finding.Quiet, "気にしなくてよい")).Trim();
             notice.Text = (retry ? $"{lastFix!.FixedAt:MM/dd HH:mm} に {string.Join("、", standing.Select(h => h.What).Distinct())} を直しました。もう一度試して、直ったか確かめてください。"
-                    : fresh.Count > 0 ? $"まだ決めていないお知らせが {count}件あります。" : "対応が必要なお知らせはありません。") +
-                (fresh.Count > 0 ? (retry ? $"\nほかに、まだ決めていないお知らせが {count}件あります。" : $"\nまとめると {fresh.Count}種類です。このまま直すことも、もう一度試してから直すこともできます。")
+                    : fresh.Count > 0 ? found : "対応が必要なお知らせはありません。") +
+                (fresh.Count > 0 ? (retry ? "\n" + found : "\n行を選ぶと、見立ての理由と、できることが下に出ます。直すものは、あなたが選んで決めます。")
                     : retry ? "" : "\n「試しを始める」を押して、いつもの仕事をひと通り行うと、止まったものをここで直せます。");
             if (!isFixed)
                 notice.Text = "今は固定を解除しています。" + (fresh.Count > 0
-                    ? $"まだ決めていないお知らせが {count}件あります（まとめると {fresh.Count}種類）。\n「お知らせから直す」で、今のうちに決められます。決めた内容は、次に固定したときから効きます。"
+                    ? found + "\n「選んだものを直す」か「お知らせから直す」で、今のうちに決められます。決めた内容は、次に固定したときから効きます。"
                     : "対応が必要なお知らせはありません。\n「これまでの扱い」から、決めなおすことはできます。決めた内容は、次に固定したときから効きます。");
             AddRow(page, notice);
             if (fresh.Count > 0)
             {
-                AddRow(page, Heading($"対応が必要なもの（{fresh.Count}種類）"));
-                var list = TryList(("起きたこと", 215), ("何か", 220), ("理由", 185), ("回数", 45), ("最後", 90));
+                AddRow(page, Heading($"改善が必要か、確かめるもの（{fresh.Count}件）"));
+                var list = TryList(("見立て", 105), ("起きたこと", 190), ("きっかけ", 155), ("止まった理由", 160), ("回数", 42), ("最後", 95));
                 foreach (var i in fresh)
                 {
-                    var row = new ListViewItem(i.Title) { UseItemStyleForSubItems = false, ForeColor = i.Auto ? UndecidedColor : ForbidColor, Tag = DetailOf(i) };
-                    if (!i.Auto) row.Font = new Font(Font, FontStyle.Bold);
-                    var color = i.Auto ? UndecidedColor : SystemColors.ControlText;
-                    row.SubItems.Add(AboutOf(i), color, list.BackColor, Font);
+                    bool quiet = i.Finding is Finding.Quiet or Finding.AsDecided;
+                    var row = new ListViewItem(Irregularity.Word(i.Finding)) { UseItemStyleForSubItems = false, ForeColor = quiet ? UndecidedColor : i.Finding == Finding.Need ? ForbidColor : ReadOnlyColor, Tag = i };
+                    if (!quiet) row.Font = new Font(Font, FontStyle.Bold);
+                    var color = quiet ? UndecidedColor : SystemColors.ControlText;
+                    row.SubItems.Add(i.Title, color, list.BackColor, Font);
+                    row.SubItems.Add(i.Cause, color, list.BackColor, Font);
                     row.SubItems.Add(i.Known, color, list.BackColor, Font);
                     row.SubItems.Add($"{i.Times.Count}回", color, list.BackColor, Font);
                     row.SubItems.Add($"{i.Last:MM/dd HH:mm}", color, list.BackColor, Font);
@@ -285,7 +288,14 @@ public partial class MainForm
                 }
                 FitHeight(list, 8);
                 AddRow(page, list);
-                AddDetail(list, row => (string)row.Tag!);
+                AddDetail(list, row => DetailOf((FixItem)row.Tag!));
+                var btnPicked = PageButton("選んだものを直す", 160);
+                btnPicked.Enabled = false;
+                async Task Picked() { if (list.SelectedItems.Count > 0) await DecideAsync(null, new() { (FixItem)list.SelectedItems[0].Tag! }, single: true); }
+                list.SelectedIndexChanged += (_, _) => btnPicked.Enabled = list.SelectedItems.Count > 0;
+                list.DoubleClick += async (_, _) => await Picked();
+                btnPicked.Click += async (_, _) => await Picked();
+                AddRow(page, ButtonRow(btnPicked));
             }
             AddHistory();
             AddRow(page, Note(isFixed ? "「試しを始める」を押すと、この画面は閉じて、管理者の操作はできなくなります。いつもの仕事をひと通り行ってください。"
@@ -334,7 +344,14 @@ public partial class MainForm
             list.SelectedIndexChanged += (_, _) => btnAgain.Enabled = Selected() != null;
             list.DoubleClick += async (_, _) => await Again();
             btnAgain.Click += async (_, _) => await Again();
-            AddRow(page, ButtonRow(btnAgain));
+            // あとから開けたものだけを、1つずつ閉じる（企画「一段ずつ開く」9章）。ほかの画面でそのあとに決めたことは変えない。
+            var btnShut = PageButton("選んだものを開ける前に戻す", 210);
+            btnShut.Enabled = false;
+            List<string> Steps() => list.SelectedItems.Count > 0 && list.SelectedItems[0].Tag is HandledRow { Stale: false, Key.Length: > 0 } h
+                ? policy.Opened.Where(s => s.IsOpen && (s.Target.Equals(h.Key, StringComparison.OrdinalIgnoreCase) || s.Items.Any(i => !i.Closed && i.Key.Equals(h.Key, StringComparison.OrdinalIgnoreCase)))).Select(s => s.Id).ToList() : new();
+            list.SelectedIndexChanged += (_, _) => btnShut.Enabled = Steps().Count > 0;
+            btnShut.Click += async (_, _) => await ShutAsync(Steps());
+            AddRow(page, ButtonRow(btnShut, btnAgain));
         }
 
         // 一覧の列に入りきらない分を、選んだ行について下に出す。
@@ -356,13 +373,13 @@ public partial class MainForm
 
     /// <summary>「対応が必要なもの」で選んだ1つの、詳しい内容。</summary>
     private static string DetailOf(FixItem i) =>
-        $"{i.Title}\n何か：{AboutOf(i)}\n理由：{i.Reason?.Reason ?? i.Known}" + (i.Auto ? "サインインのすぐあとに、自動で動こうとしたものです。" : "") +
+        $"見立て：{Irregularity.Word(i.Finding)}。{i.Why}\n{i.Title}" + (i.Story.Length > 0 ? "\n流れ：\n" + i.Story : "") + $"\n何か：{AboutOf(i)}\n止まった理由：{i.Reason?.Reason ?? i.Known}" +
         $"\n起きた時刻：{string.Join("、", i.Times.OrderByDescending(t => t).Take(5).Select(t => $"{t:MM/dd HH:mm:ss}"))}" + (i.Times.Count > 5 ? $" ほか（全部で{i.Times.Count}回）" : "") +
         (i.Target.Length > 0 ? $"\n場所：{i.Target}" : "") +
-        "\nどうするか：" + (i.Auto ? "仕事で使っていなければ、このままで構いません。「お知らせから直す」を押すと、「使わない」として下の「これまでの扱い」へ移ります。"
-            : i.Reason?.CanUse == true ? "「お知らせから直す」を押して、使えるようにするか、使わないかを決めます。"
-            : i.Reason?.PlaceNote is { } place ? $"使えるようにはできません（{place}）。「お知らせから直す」で確認済みにします。"
-            : "「お知らせから直す」を押すと、できることを見られます。");
+        "\nどうするか：" + (i.Auto ? "仕事で使っていなければ、このままで構いません。「選んだものを直す」で「使わない」を選ぶと、下の「これまでの扱い」へ移ります。"
+            : i.Reason?.CanUse == true ? "「選んだものを直す」を押して、使えるようにするか、使わないかを決めます。"
+            : i.Reason?.PlaceNote is { } place ? $"使えるようにはできません（{place}）。「選んだものを直す」で確認済みにします。"
+            : "「選んだものを直す」を押すと、できることを見られます。");
 
     /// <summary>止まったものの種類の数と、「困った」の数（自動で動いただけのものは数えない）。</summary>
     internal static (int Stopped, int Troubled) Counts(TrialRecord t) =>
@@ -644,6 +661,33 @@ public partial class MainForm
 
     /// <summary>戻せるのは直前の1回分。直したあとに画面を記録しなおしていたら、今の記録と食い違うため戻さない。</summary>
     private static bool CanUndo(AdminPolicy policy, Profile? record) => policy.Before is { } b && !(record?.UpdatedAt > b.At);
+
+    /// <summary>あとから開けたもののうち、選んだ分だけを閉じる。</summary>
+    private async Task ShutAsync(List<string> ids)
+    {
+        if (_isBusy || ids.Count == 0 || StopWhileRestoring()) return;
+        var policy = AdminPolicy.Load();
+        var record = LoadRecord();
+        if (policy == null || !SetupProgress.CanFixHere(policy))
+        {
+            RefreshPage();
+            return;
+        }
+        var layout = PcLayout.Read();
+        var (next, kept) = OpenedSteps.Undo(policy, ids, record, LaunchTestRecord.LoadFor(record), layout);
+        var changes = FixDraft.Diff(policy, next, record, layout);
+        string keptText = kept.Count == 0 ? "" : "\n\n次のものは、記録した画面で使うため閉じません。\n" + string.Join("\n", kept.Distinct());
+        if (changes.Count == 0)
+        {
+            MessageBox.Show(this, "閉じるものはありません。" + keptText, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        using (var confirm = new FixConfirmForm("開ける前に戻します", "戻す", changes, new(), "選んだ分だけを閉じます。そのあとに、ほかで決めたことは変わりません。" + keptText))
+            if (confirm.ShowDialog(this) != DialogResult.OK) return;
+        if (!await SaveFixAsync(policy, next, "開けたものを戻す")) return;
+        ShowInFront("開ける前に戻しました。" + SaveNotes(), MessageBoxButtons.OK, MessageBoxIcon.Information, "try-fix shut");
+        RefreshPage();
+    }
 
     private async Task UndoFixAsync()
     {

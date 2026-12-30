@@ -91,6 +91,8 @@ internal sealed class AdminPolicy
     public List<Decision> Decisions { get; set; } = new();
     /// <summary>直す直前の設定。1回分だけ。ほかの画面から保存しなおしたら消す。</summary>
     public BeforeFix? Before { get; set; }
+    /// <summary>あとから開けたものの控え（OpenedStep）。判定には使わない。ここにない許可は、はじめに決めたもの。</summary>
+    public List<OpenedStep> Opened { get; set; } = new();
 
     public bool HasDecision(string target, string answer) => Decisions.Any(d => d.Answer == answer && IsMine(d, target));
 
@@ -428,6 +430,7 @@ internal sealed class AdminPolicy
     public void Save()
     {
         EnsureProtectedDirectory();
+        OpenedSteps.Reconcile(this);
         // 許可範囲を AppLocker へ揃える。前回の識別子は、受け取った内容ではなく保存済みのファイルから取る。
         var saved = Load();
         // 試しは、範囲だけの保存（試しの始めと終わり）でしか続けない。固定・解除では必ず終わる。

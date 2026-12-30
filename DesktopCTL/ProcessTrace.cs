@@ -30,14 +30,23 @@ internal sealed class ProcessTrace : IDisposable
     private readonly List<(string Name, ulong Trace, Thread Thread)> _running = new();
     private readonly HashSet<string> _problems = new();
 
-    public ProcessTrace() => _callback = OnRecord;
+    private readonly string _tail;
+    private readonly bool _kills;
+
+    /// <param name="tail">受け口の名前に付ける印。別の記録役と同時に動いても、互いの受け口を止めないように分ける。</param>
+    /// <param name="kills">だれが止めたかも受け取るか。</param>
+    public ProcessTrace(string tail = "", bool kills = true)
+    {
+        (_tail, _kills) = (tail, kills);
+        _callback = OnRecord;
+    }
 
     /// <summary>受け取りを始める。前に止まりきらなかった自分の受け口があれば、片付けてから始める。</summary>
     public void Start()
     {
-        StopSessions();
+        StopSessions(_tail);
         // だれが止めたかは、始まり・終わりより先に受け取れるようにしておく。取れなくても、始まり・終わりは残す。
-        try
+        if (_kills) try
         {
             ulong kill = StartSession(KillSession, Guid.NewGuid(), RealTime, 0);
             int code = EnableTraceEx2(kill, AuditGuid, 1, 5, ulong.MaxValue, 0, 0, IntPtr.Zero);
@@ -45,8 +54,8 @@ internal sealed class ProcessTrace : IDisposable
             Open(KillSession);
         }
         catch (Win32Exception ex) { Problem($"だれが止めたかの知らせを受け取れない {ex.Message}"); }
-        StartSession(ProcessSession, Guid.NewGuid(), RealTime | SystemLogger, 0x1 /* PROCESS */);
-        Open(ProcessSession);
+        StartSession(ProcessSession + _tail, Guid.NewGuid(), RealTime | SystemLogger, 0x1 /* PROCESS */);
+        Open(ProcessSession + _tail);
     }
 
     /// <summary>受け取りきれずに失われた知らせの数。</summary>
@@ -68,7 +77,7 @@ internal sealed class ProcessTrace : IDisposable
 
     public void Dispose()
     {
-        StopSessions();
+        StopSessions(_tail);
         foreach (var (_, trace, thread) in _running)
         {
             // 受け口を止めると、たまっている分を渡し終えてから、読み取りが自分で終わる。
@@ -79,9 +88,9 @@ internal sealed class ProcessTrace : IDisposable
     }
 
     /// <summary>自分の名前の受け口を止める（初期化・アンインストールからも呼ぶ）。</summary>
-    public static void StopSessions()
+    public static void StopSessions(string tail = "")
     {
-        foreach (string name in new[] { ProcessSession, KillSession })
+        foreach (string name in new[] { ProcessSession + tail, KillSession + tail })
         {
             IntPtr p = NewProperties(name, Guid.Empty, 0, 0);
             try { ControlTrace(0, name, p, 1 /* STOP */); }

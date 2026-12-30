@@ -217,7 +217,7 @@ public partial class MainForm
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
         _reviewPages = _pages.Select(p => p.Title).Where(t => SetupProgress.NeedsReview(policy, record, t)).ToHashSet();
-        _newNotices = SetupProgress.CanFixHere(policy) ? NewNotices(policy!, TrialsHere()).Sum(i => i.Times.Count) : 0;
+        _newNotices = SetupProgress.CanFixHere(policy) ? NewNotices(policy!, TrialsHere()).Count(i => i.Finding <= Finding.Check) : 0;
         _nav.Invalidate();
     }
 
@@ -785,7 +785,7 @@ public partial class MainForm
             FillEntryList(list, record.Entries);
 
         // 固定中の知らせの控え。撮り忘れても、同じ知らせをもう一度出して撮れる（2026-12-28利用者合意）。
-        var notices = NoticeLog.Read().Where(n => n.Account.Equals(AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase)).ToList();
+        var notices = NoticeLog.Read().Where(n => n.Kind != NoticeLog.KindBack && n.Account.Equals(AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase)).ToList();
         AddRow(page, Heading($"お知らせの記録（{notices.Count} 件）"));
         var noticeList = AddRow(page, NoticeList(notices));
         noticeList.Dock = DockStyle.Top;

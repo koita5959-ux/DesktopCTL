@@ -137,6 +137,7 @@ internal sealed class FixWizardForm : Form
         var reason = item.Reason!;
         string x = item.Name;
         Line("使おうとして、止まったもの" + TimesOf(item), gray: true);
+        if (item.Story.Length > 0 || item.Finding == Finding.Need) Line($"見立て：{Irregularity.Word(item.Finding)}。{item.Why}" + (item.Story.Length > 0 ? "\n" + item.Story : ""));
         switch (reason.Kind)
         {
             case StopKind.Tool:
@@ -144,7 +145,7 @@ internal sealed class FixWizardForm : Form
                 Question($"{x} を、この仕事で使いますか？");
                 Line("PCの設定や制限を変えられる道具のため、止めています。仕事に要るときだけ「使う」を選んでください。");
                 Card(FixAnswer.Use, "使う", $"{x} を開けるようになります。使う人もこの道具を動かせるため、固定の守りは弱くなります。" + AlsoText(item));
-                Card(FixAnswer.Leave, "使わない", "止めたままにします。次に止まったときは、「管理者が確認済みです」とだけ出します。");
+                Card(FixAnswer.Leave, "使わない", "止めたままにします。次からのお知らせは、「管理者が確認済みです」だけの短いものになるか、出なくなります。");
                 break;
             case StopKind.Place:
                 Explain($"{x} は、だれでも書きかえられる場所に入っているため、使えるようにできません。",
@@ -167,13 +168,13 @@ internal sealed class FixWizardForm : Form
             case StopKind.Denied:
                 Question($"{x} は「使えない」に決めてあります。使えるようにしますか？");
                 Card(FixAnswer.Use, "使えるようにする", "開けるようになります。" + AlsoText(item));
-                Card(FixAnswer.Leave, "使えないまま", "決めたとおり止めます。次に止まったときは、「管理者が確認済みです」とだけ出します。");
+                Card(FixAnswer.Leave, "使えないまま", "決めたとおり止めます。次からのお知らせは、「管理者が確認済みです」だけの短いものになるか、出なくなります。");
                 break;
             default:
                 Question($"{x} を、この仕事で使いますか？");
                 Line(reason.Reason);
                 Card(FixAnswer.Use, "使う", $"{x} を開けるようになります。" + AlsoText(item));
-                Card(FixAnswer.Leave, "使わない", "止めたままにします。次に止まったときは、「管理者が確認済みです」とだけ出します。");
+                Card(FixAnswer.Leave, "使わない", "止めたままにします。次からのお知らせは、「管理者が確認済みです」だけの短いものになるか、出なくなります。");
                 break;
         }
         LaterCard();

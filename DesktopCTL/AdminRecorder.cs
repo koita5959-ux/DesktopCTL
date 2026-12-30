@@ -35,10 +35,13 @@ internal sealed class AdminRecorder
 
     public static bool IsRunning()
     {
-        var found = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(ExeName));
-        foreach (var p in found) p.Dispose();
-        return found.Length > 0;
+        try { return IsTaskRunning(TaskName); }
+        catch (Exception) { return false; }
     }
+
+    internal static bool IsTaskRunning(string task) => (int)Scheduler().GetFolder("\\").GetTask(task).State == 4;
+
+    internal static void RunTask(string task) => Scheduler().GetFolder("\\").GetTask(task).Run(null);
 
     /// <summary>動かす。管理者の許可は要らない（だれでも動かせるようにタスクを登録してある。中身は変えられない）。</summary>
     public static bool Launch()
@@ -46,7 +49,7 @@ internal sealed class AdminRecorder
         if (IsRunning()) return true;
         try
         {
-            Scheduler().GetFolder("\\").GetTask(TaskName).Run(null);
+            RunTask(TaskName);
             ExecutionLogger.Info("AdminRecorder: 管理者の権限の記録役を起動");
             return true;
         }
@@ -105,7 +108,8 @@ internal sealed class AdminRecorder
         {
             if (!IsInstalledCopy)
                 throw new InvalidOperationException($"置き場所が違う {Environment.ProcessPath}");
-            Register(InstalledExe, appDir);
+            RegisterTask(TaskName, "DesktopCTL のシステムログ記録。記録していないときは、すぐ終わります。", InstalledExe, $"{Argument} \"{appDir}\"");
+            FlowRecorder.Register(InstalledExe, appDir);
             ExecutionLogger.Info($"AdminRecorder: 登録した exe={InstalledExe} app={appDir}");
             // 記録中に更新したときは、そのまま続ける。
             if (SystemLog.AnyRequested(StateDirectoryOf(appDir))) Launch();
@@ -118,12 +122,12 @@ internal sealed class AdminRecorder
         }
     }
 
-    private static void Register(string exe, string appDir)
+    internal static void RegisterTask(string task, string about, string exe, string arguments)
     {
         static string X(string s) => System.Security.SecurityElement.Escape(s);
         string xml = $"""
             <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-              <RegistrationInfo><Description>DesktopCTL のシステムログ記録。記録していないときは、すぐ終わります。</Description></RegistrationInfo>
+              <RegistrationInfo><Description>{X(about)}</Description></RegistrationInfo>
               <Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
               <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
               <Settings>
@@ -135,27 +139,27 @@ internal sealed class AdminRecorder
                 <Priority>6</Priority>
                 <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
               </Settings>
-              <Actions Context="Author"><Exec><Command>{X(exe)}</Command><Arguments>{X($"{Argument} \"{appDir}\"")}</Arguments></Exec></Actions>
+              <Actions Context="Author"><Exec><Command>{X(exe)}</Command><Arguments>{X(arguments)}</Arguments></Exec></Actions>
             </Task>
             """;
         // 管理者と Windows は全部、サインインしている人は「見る・動かす」だけ。
-        Scheduler().GetFolder("\\").RegisterTask(TaskName, xml, 6 /* 作るか置きかえる */, "SYSTEM", null, 5 /* Windows 自身 */,
+        Scheduler().GetFolder("\\").RegisterTask(task, xml, 6 /* 作るか置きかえる */, "SYSTEM", null, 5 /* Windows 自身 */,
             "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;AU)");
+    }
+
+    internal static bool DeleteTask(string task)
+    {
+        var folder = Scheduler().GetFolder("\\");
+        try { folder.GetTask(task); }
+        catch (Exception ex) when (ex is FileNotFoundException or COMException) { return false; }
+        folder.DeleteTask(task, 0);
+        return true;
     }
 
     /// <summary>登録・動いている本体・記録を消す（初期化とアンインストール）。</summary>
     public static string Remove()
     {
-        bool found = System.IO.Directory.Exists(LogHome);
-        var folder = Scheduler().GetFolder("\\");
-        bool registered = true;
-        try { folder.GetTask(TaskName); }
-        catch (Exception ex) when (ex is FileNotFoundException or COMException) { registered = false; }
-        if (registered)
-        {
-            folder.DeleteTask(TaskName, 0);
-            found = true;
-        }
+        bool found = System.IO.Directory.Exists(LogHome) | DeleteTask(TaskName) | FlowRecorder.RemoveTask();
         foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(ExeName)))
             using (p)
             {
@@ -164,6 +168,7 @@ internal sealed class AdminRecorder
                 found = true;
             }
         ProcessTrace.StopSessions();
+        found |= FlowRecorder.RemoveFiles();
         if (System.IO.Directory.Exists(LogHome))
             System.IO.Directory.Delete(LogHome, recursive: true);
         return found ? "登録と記録を消しました。" : "登録はありません。";
@@ -382,7 +387,7 @@ internal sealed class AdminRecorder
         }
     }
 
-    private static string? PathOf(int pid)
+    internal static string? PathOf(int pid)
     {
         IntPtr handle = OpenProcess(0x1000 /* QUERY_LIMITED_INFORMATION */, false, pid);
         if (handle == IntPtr.Zero) return null;

@@ -50,7 +50,8 @@ internal sealed class NoticeForm : Form
         }
 
         Line(Heading(entry), 13F, FontStyle.Bold);
-        Line(entry.Decided ? "管理者が確認済みです。" : "理由：" + entry.Reason);
+        Line(entry.Decided ? "管理者が確認済みです。" : "理由：" + (entry.Opened.Length > 0 ? $"このファイルやアプリが使う「{entry.Name}」が、止まりました。" : "") + entry.Reason +
+             (entry.Also.Count > 0 ? "\nほかに止まったもの：" + string.Join("、", entry.Also) : ""));
         string after = quiet ? "OK を押してください。DesktopCTL が開きます。" : "閉じて、作業を続けられます。";
         var ask = Line(entry.Decided
             ? "閉じて、作業を続けてください。\nあなたの操作の間違いではありません。"
@@ -64,6 +65,7 @@ internal sealed class NoticeForm : Form
             Line(entry.Fix, 9.5F, bottom: 8);
         }
         Line($"{entry.At:yyyy/MM/dd HH:mm:ss}　アカウント {entry.Account}　PC {entry.Pc}　{entry.Version}" +
+             (entry.Opened.Length > 0 ? "\n開いたもの：" + entry.Opened : "") +
              (entry.Target.Length > 0 ? "\n" + entry.Target : "") +
              (entry.WindowTitle.Length > 0 ? $"\nWindows の表示：「{entry.WindowTitle}」" : ""), 8.5F, color: "#666666");
         var close = new Button { Text = quiet && !entry.Decided ? "OK" : "閉じる", Size = new Size(110, 32), Anchor = AnchorStyles.Right, Margin = new Padding(0) };
@@ -76,8 +78,9 @@ internal sealed class NoticeForm : Form
 
     private static string Heading(NoticeLog.Entry entry) => entry.Kind switch
     {
+        NoticeLog.KindApp when entry.Opened.Length > 0 && !entry.Decided => Irregularity.Quote(entry.Opened) + (entry.WindowTitle.Length > 0 ? "を開けませんでした" : "を開きましたが、途中で止まったものがあります"),
         NoticeLog.KindApp when entry.Decided => $"「{entry.Name}」は、使わないことに決めてあります",
-        NoticeLog.KindApp => $"「{entry.Name}」は、このPCでは止めてあります",
+        NoticeLog.KindApp or NoticeLog.KindBack => $"「{entry.Name}」は、このPCでは止めてあります",
         NoticeLog.KindScreen => $"「{entry.Name}」を開けませんでした",
         _ => "Windows が、アプリを止めた知らせを出しています"
     };

@@ -14,6 +14,8 @@ internal static class NoticeLog
     public const string KindApp = "止まったアプリ";
     public const string KindMessage = "Windows の知らせ";
     public const string KindScreen = "開けなかった画面";
+    /// <summary>知らせの窓は出さず、一覧にだけ出すもの。</summary>
+    public const string KindBack = "裏で止まったもの";
     private const int MaxEntries = 500;
 
     public sealed class Entry
@@ -38,6 +40,23 @@ internal static class NoticeLog
         public bool Auto { get; set; }
         /// <summary>管理者が「使わない」と決めてあるもの（短い知らせにする）。</summary>
         public bool Decided { get; set; }
+
+        // ここから下は、流れの記録（FlowRecorder）で分かったこと。分からなければ空。
+        /// <summary>だれのために動こうとしたか（Irregularity の ByPerson など）。</summary>
+        public string Source { get; set; } = string.Empty;
+        /// <summary>人が開いたファイルかアプリの場所と、開いた時刻。</summary>
+        public string Opened { get; set; } = string.Empty;
+        public DateTime? OpenedAt { get; set; }
+        /// <summary>裏で使おうとしたアプリの名前。</summary>
+        public string Caller { get; set; } = string.Empty;
+        /// <summary>同じ1回の中で、続けて止まった回数。</summary>
+        public int Times { get; set; } = 1;
+        /// <summary>同じ1回の中で、ほかに止まったもの。</summary>
+        public List<string> Also { get; set; } = new();
+        /// <summary>そのあとに開いた画面（アプリの名前と、すぐ閉じたか）。</summary>
+        public List<string> Windows { get; set; } = new();
+        /// <summary>開いたアプリが、画面を出さないまま終わった。</summary>
+        public bool Vanished { get; set; }
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()

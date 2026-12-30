@@ -41,12 +41,22 @@ internal sealed class FixItem
     /// <summary>サインインのすぐあとに、自動で動こうとしただけのもの（聞かない）。</summary>
     public bool Auto { get; init; }
     public string Known { get; init; } = string.Empty;
+    /// <summary>見立てと、その理由（Irregularity）。</summary>
+    public Finding Finding { get; init; } = Finding.Check;
+    public string Why { get; init; } = string.Empty;
+    /// <summary>流れで分かったこと（いつ・何を開いて・そのあとどの画面が開いたか）。新しい順に3件まで。</summary>
+    public string Story { get; init; } = string.Empty;
     /// <summary>前に決めた答えの言葉。まだなら null。</summary>
     public string? Decided { get; set; }
     public FixAnswer? Answer { get; set; }
 
     /// <summary>Repeats＝「困った」を押していないときにも止まっている（関係がうすい）。</summary>
     public sealed record Candidate(string Target, StopReason Reason, DateTime At, bool Repeats);
+
+    /// <summary>一覧の「きっかけ」。</summary>
+    public string Cause { get; init; } = string.Empty;
+    /// <summary>人が開いたことは一度もなく、アプリが裏で使おうとしただけのもの。</summary>
+    public bool Back { get; init; }
 
     public DateTime Last => Times.Count > 0 ? Times.Max() : DateTime.MinValue;
 
@@ -55,7 +65,7 @@ internal sealed class FixItem
         ItemKind.Trouble => "困った：" + TrialRecord.TroubleText(Trouble!.Kind),
         ItemKind.Used => Name,
         ItemKind.Screen => $"{Name} を開けなかった",
-        _ => Auto ? $"{Name} が止まった" : $"{Name} が開けなかった"
+        _ => Auto || Back ? $"{Name} が止まった" : $"{Name} が開けなかった"
     };
 
     // ===== 作る =====
@@ -76,23 +86,35 @@ internal sealed class FixItem
             var times = group.Select(n => n.At).OrderBy(t => t).ToList();
             if (first.Kind == NoticeLog.KindScreen)
             {
-                items.Add(new FixItem { Kind = ItemKind.Screen, Key = group.Key, Name = first.AppId.Length > 0 ? AppNames.Of(first.AppId, first.Name, policy.Apps) : first.Name, Target = first.Target, Times = times, Known = "PCの起動のときに、開けませんでした" });
+                items.Add(new FixItem { Kind = ItemKind.Screen, Key = group.Key, Name = first.AppId.Length > 0 ? AppNames.Of(first.AppId, first.Name, policy.Apps) : first.Name, Target = first.Target, Times = times, Known = "PCの起動のときに、開けませんでした", Finding = Finding.Need, Why = "記録した画面を、PCの起動のときに開けませんでした。" });
                 continue;
             }
             var reason = StopReason.Of(policy, first.Target);
             if (reason.Kind == StopKind.AllowedButStopped && times[^1] < savedAt) continue;
             bool auto = first.Target.Length > 0 && reason.Kind != StopKind.AllowedButStopped &&
                         group.All(n => n.Auto || n.Reason.Contains(AutoText, StringComparison.Ordinal));
+            var entries = group.ToList();
+            var (finding, why) = Irregularity.Judge(entries, reason);
+            if (auto) (finding, why) = (Finding.Quiet, "人が開いたものではなく、裏で自動で動こうとしただけです。");
             items.Add(new FixItem
             {
-                Kind = ItemKind.Stop, Key = group.Key, Target = first.Target, Name = reason.Name, Times = times, Reason = reason, Auto = auto,
-                Known = auto ? "自動で動こうとしたもの。仕事には関係ありません" : reason.Short,
+                Kind = ItemKind.Stop, Key = group.Key, Target = first.Target, Name = reason.Name, Times = times, Reason = reason, Auto = auto, Finding = finding, Why = why, Story = StoryOf(entries), Cause = CauseOf(entries), Back = entries.All(e => e.Source == Irregularity.ByApp),
+                Known = auto ? "裏で自動で動こうとしたもの" : reason.Short,
                 Decided = first.Target.Length > 0 && reason.Kind != StopKind.AllowedButStopped && policy.HasDecision(first.Target, Decision.Leave)
                     ? auto ? "このまま" : "使わない" : null
             });
         }
-        return items.OrderBy(i => i.Auto).ThenBy(i => i.Times[0]).ToList();
+        return items.OrderBy(i => i.Auto).ThenBy(i => i.Finding).ThenBy(i => i.Times[0]).ToList();
     }
+
+    private static string CauseOf(List<NoticeLog.Entry> entries) => entries.OrderByDescending(e => e.At).Select(e =>
+        e.Opened.Length > 0 ? Irregularity.Quote(e.Opened) + "を開いた" : e.Caller.Length > 0 ? e.Caller + "（裏で）" : e.Auto ? "自動" : "開こうとした").First();
+
+    private static string StoryOf(List<NoticeLog.Entry> entries) => string.Join("\n", entries.Where(e => e.Opened.Length > 0 || e.Caller.Length > 0).OrderByDescending(e => e.At).Take(3).Select(e =>
+        (e.Opened.Length > 0 ? $"{e.OpenedAt ?? e.At:MM/dd HH:mm:ss} に {Irregularity.Quote(e.Opened)}を開いた → 止まった" : $"{e.At:MM/dd HH:mm:ss} に {e.Caller} が裏で使おうとした → 止まった") +
+        (e.Times > 1 ? $"（続けて{e.Times}回）" : "") +
+        (e.Also.Count > 0 ? $"。一緒に止まったもの：{string.Join("、", e.Also)}" : "") +
+        (e.Windows.Count > 0 && e.Opened.Length > 0 ? $"。そのあと開いた画面：{string.Join("、", e.Windows)}" : "")));
 
     /// <summary>試し1回分から、聞くことを並べる。上＝止まったものと「困った」、下＝使えたもの。</summary>
     public static List<FixItem> FromTrial(TrialRecord trial, AdminPolicy policy, Profile? record)
@@ -193,8 +215,12 @@ internal sealed class FixDraft
     {
         var draft = new FixDraft(policy, record, layout);
         foreach (var item in items.Where(i => i.Answer != null))
+        {
+            var before = AdminPolicy.FromJson(draft.Policy.ToSingleLineJson())!;
             if (draft.Apply(item, blocked) is { } why)
                 return (draft, why);
+            OpenedSteps.Record(before, draft.Policy, item);
+        }
         return (draft, null);
     }
 

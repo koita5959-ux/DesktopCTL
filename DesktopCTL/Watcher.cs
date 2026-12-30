@@ -9,7 +9,8 @@ namespace DesktopCTL;
 /// <summary>
 /// 見守り役（2026-12-28利用者合意。docs/仕様書_見守り役_v1.md）。固定中、固定したアカウントの間だけ裏で動く（--watch）。
 /// ・知らせるだけで、何も止めない・閉じない・消さない。止めるのは Windows（AppLocker とアクセス権）なので、落ちても守りは弱まらない
-/// ・知らせるのは、アプリが止まり、そのことで Windows が窓を出したときだけ。裏で止まっただけのものは current.log に残すだけ
+/// ・窓で知らせるのは、アプリが止まって Windows が窓を出したときと、人が開いたファイルの中で止まったとき（FlowRecorder の記録から分かる）。
+///   アプリが裏で使おうとして止まったものは、窓を出さず「試して直す」の一覧にだけ出す（2026-12-30利用者合意。見立ては Irregularity）
 /// ・落ちたアプリ・応答しなくなったアプリ・版の変化も、裏で控えに残す（SupportLog。知らせは出さない。2026-12-29利用者合意）
 /// ・開発用の記録役（SystemLogRecorder）とは分ける。あちらは開発側の詳しい調査用で、公開する版では外す
 /// ・固定の解除と、アカウントの違いに自分で気づいて終わる。更新とアンインストールでは、インストーラーが名前で終わらせる
@@ -21,7 +22,7 @@ internal sealed class Watcher
     private const int PollMs = 500;
 
     /// <summary>止まった記録1つ。</summary>
-    internal sealed record Block(DateTime At, string Target, bool IsPackage);
+    internal sealed record Block(DateTime At, string Target, bool IsPackage, int Pid = 0);
 
     /// <summary>
     /// Windows が出した窓。At は、窓を出したプログラムが始まった時刻か、窓に気づいた時刻。
@@ -134,6 +135,11 @@ internal sealed class Watcher
         // 途中で起動しなおしても、このサインインで知らせたものは、もう一度出さない。
         foreach (var e in NoticeLog.Read().Where(e => e.Shown && e.At >= _since))
             _shown.Add(KeyOf(e.Target, e.WindowTitle));
+        foreach (var e in NoticeLog.Read().Where(e => e.At >= _since))
+        {
+            _written.Add((e.At, e.Target));
+            if (e.OpenedAt is { } opened) _before.Add((opened, e.Target));
+        }
         using var context = new ApplicationContext();
         using var ui = new Control();
         _ui = ui;
@@ -167,8 +173,11 @@ internal sealed class Watcher
         int round = 0;
         while (!_stop.WaitOne(0))
         {
+            Guard("操作", NoteInput);
             Guard("窓", PollWindows);
             if (round % 2 == 0) Guard("記録", PollEvents);
+            if (round % 2 == 0) Guard("流れ", PollFlow);
+            if (round % 120 == 0) Guard("流れの記録役", () => _flowRunning = FlowRecorder.EnsureRunning());
             Guard("照らし合わせ", MatchPending);
             if (round % 4 == 0)
             {
@@ -176,6 +185,7 @@ internal sealed class Watcher
                 Guard("設定", () => wanted = PollPolicy());
                 if (!wanted) return;
             }
+            if (round % 2 == 0) Guard("見立て", SettleStops);
             Guard("知らせ", ShowNext);
             // サインインの直後の混み合う間を避けて1分後と、そのあとは6時間ごと。
             if (round % 43200 == 120) Guard("版", () => SupportLog.NoteVersions(_policy));
@@ -216,9 +226,11 @@ internal sealed class Watcher
     private void PollWindows()
     {
         var now = new HashSet<(IntPtr, int)>();
+        var visible = new HashSet<(IntPtr, int)>();
         NativeMethods.EnumWindows((hWnd, _) =>
         {
             if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+            NoteWindow(hWnd, visible);
             var text = new StringBuilder(256);
             NativeMethods.GetClassName(hWnd, text, text.Capacity);
             string cls = text.ToString();
@@ -253,6 +265,9 @@ internal sealed class Watcher
             return true;
         }, IntPtr.Zero);
         _windows = now;
+        foreach (var gone in _seenWindows.Where(w => w.Value is { ClosedAt: null } && !visible.Contains(w.Key))) gone.Value!.ClosedAt = DateTime.Now;
+        foreach (var key in _seenWindows.Keys.Where(k => !visible.Contains(k)).ToList()) _seenWindows.Remove(key);
+        _opened.RemoveAll(w => w.At < DateTime.Now.AddMinutes(-5));
         _firstScan = false;
     }
 
@@ -308,7 +323,7 @@ internal sealed class Watcher
                 string? package = data["Package"].FirstOrDefault();
                 string? target = package ?? data["FullFilePath"].FirstOrDefault(s => s.Length > 0) ?? data["FilePath"].FirstOrDefault();
                 if (string.IsNullOrWhiteSpace(target)) continue;
-                var block = new Block(record.TimeCreated ?? DateTime.Now, target, package != null);
+                var block = new Block(record.TimeCreated ?? DateTime.Now, target, package != null, int.TryParse(data["TargetProcessId"].FirstOrDefault(), out int pid) ? pid : 0);
                 _blocks.Add(block);
                 // 知らせないものも残す。知らせる・知らせないの分け方を、持ち帰った記録で見直すため。
                 ExecutionLogger.Detail(() => $"Watcher: 止まった {block.At:HH:mm:ss.fff} {target} 最後の操作からの秒={SecondsSinceInput():F1}（読んだとき）");
@@ -355,6 +370,8 @@ internal sealed class Watcher
             // 窓とほぼ同時（実機では0.02秒以内）の記録でなければ、3秒は待って、もっと近い記録が読めるかを見る
             // （2026-12-29実機：EmEditor の窓を、約2秒前に止まった Microsoft Store のものとして知らせた）。
             if (block != null && dialog.At - block.At > TimeSpan.FromMilliseconds(500) && DateTime.Now - seenAt < TimeSpan.FromSeconds(3)) continue;
+            // 何を開いたかは、流れの記録が1秒ほど遅れて届く。
+            if (block is { Pid: > 0 } && _flowRunning && StopOf(block) == null && DateTime.Now - seenAt < TimeSpan.FromSeconds(3)) continue;
             _pending.Remove(item);
             if (block == null && !SaysBlocked(dialog.Title)) continue;
             Notice(dialog, block);
@@ -377,6 +394,12 @@ internal sealed class Watcher
             entry.Reason += "\nサインインのすぐあとに、自動で動こうとしたものです。";
             entry.Auto = true;
         }
+        if (block != null)
+        {
+            _noticed.Add(block);
+            entry.Source = Irregularity.ByPerson;
+            if (StopOf(block) is { Rooted: true } stop) (entry.Opened, entry.OpenedAt) = (stop.Opened, stop.RootAt);
+        }
         // 「試して直す」で「使わない」「このまま」に決めたもの。自動で動いただけなら窓を出さず、そうでなければ短い知らせにする。
         entry.Decided = block != null && reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave);
         // 人が開こうとしたものは毎回知らせる（2026-12-28 利用者の指摘。2回目から何も出ず、止まった理由が分からなかった）。
@@ -393,6 +416,172 @@ internal sealed class Watcher
         ExecutionLogger.Info($"Watcher: {how} {name} target={entry.Target} 窓=「{dialog.Title}」 " +
                              $"止まった時刻={block?.At:HH:mm:ss.fff} 窓の時刻={dialog.At:HH:mm:ss.fff} 人の操作={dialog.ByHand}");
         if (entry.Shown) _queue.Add(entry);
+    }
+
+    // ===== 流れの見立て =====
+    // 窓が出なくても、開いたファイルの中で止まったものと、アプリが裏で使おうとして止まったものを拾う（2026-12-30利用者合意）。
+
+    /// <summary>止まってから、続きの止まりと、開いた窓を待つ秒数。</summary>
+    private const int SettleSeconds = 4;
+    private const int MaxSameBack = 10;
+
+    private sealed class OpenedWindow
+    {
+        public DateTime At;
+        public DateTime? ClosedAt;
+        public string Path = string.Empty;
+    }
+
+    private readonly FlowRecorder.Reader _flow = new();
+    private bool _flowRunning;
+    private readonly List<(FlowLine Line, DateTime ReadAt)> _stops = new();
+    /// <summary>窓の知らせで扱い終えた、止まった記録。</summary>
+    private readonly HashSet<Block> _noticed = new();
+    /// <summary>もうお知らせの記録に書いたもの（途中で起動しなおしたとき、2回書かない）。</summary>
+    private readonly HashSet<(DateTime, string)> _written = new();
+    /// <summary>起動しなおす前に書いた分の、開いた時刻と相手。1回の中で続けて止まった分は、はじめの1つしか書いていないため。</summary>
+    private readonly HashSet<(DateTime, string)> _before = new();
+    private readonly Dictionary<string, int> _backs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(IntPtr, int), OpenedWindow?> _seenWindows = new();
+    private readonly List<OpenedWindow> _opened = new();
+
+    private static bool SameStop(Block block, FlowLine line) => block.Pid == line.Pid && (block.At - line.At).Duration() < TimeSpan.FromSeconds(5);
+    private FlowLine? StopOf(Block block) => _stops.Select(s => s.Line).FirstOrDefault(l => SameStop(block, l));
+
+    /// <summary>人が最後に触った時刻の控え（直近の10分）。何を押したかは分からないし、残さない。</summary>
+    private readonly List<DateTime> _inputs = new();
+
+    private void NoteInput()
+    {
+        double seconds = SecondsSinceInput();
+        if (seconds < 0) return;
+        var at = DateTime.Now.AddSeconds(-seconds);
+        if (_inputs.Count == 0 || at - _inputs[^1] > TimeSpan.FromMilliseconds(100)) _inputs.Add(at);
+        if (_inputs.Count > 1200) _inputs.RemoveRange(0, 200);
+    }
+
+    /// <summary>サインインのときの自動の起動か。サインインから1分以内で、開く直前に人が触っていないもの。</summary>
+    private bool IsAuto(FlowLine line) => line.Rooted && line.RootAt - _signedIn < TimeSpan.FromSeconds(60) &&
+        !_inputs.Any(i => i >= line.RootAt.AddSeconds(-3) && i <= line.RootAt.AddSeconds(0.5));
+
+    private void PollFlow()
+    {
+        foreach (var line in _flow.Next().Where(l => l.At >= _since && l.Chain.Count > 0))
+        {
+            _stops.Add((line, DateTime.Now));
+            ExecutionLogger.Detail(() => $"Watcher: 流れ {line.At:HH:mm:ss.fff} {string.Join(" ← ", line.Chain.Select(Path.GetFileName))} 開いたもの={line.Opened} 開いた時刻={(line.Rooted ? $"{line.RootAt:HH:mm:ss.fff}" : "-")} 自動={IsAuto(line)}");
+        }
+    }
+
+    /// <summary>新しく開いた窓の、アプリと時刻だけを覚える（題名は残さない）。Windows 自身の窓は除く。</summary>
+    private void NoteWindow(IntPtr hWnd, HashSet<(IntPtr, int)> visible)
+    {
+        NativeMethods.GetWindowThreadProcessId(hWnd, out uint pid);
+        var key = (hWnd, (int)pid);
+        if (_seenWindows.ContainsKey(key)) { visible.Add(key); return; }
+        if (NativeMethods.GetWindowTextLength(hWnd) == 0) return;   // 題名が付くまで待つ。
+        visible.Add(key);
+        string? path = _firstScan || pid == Environment.ProcessId ? null : AppObserver.PathOf((int)pid);
+        if (path == null || path.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows) + "\\", StringComparison.OrdinalIgnoreCase))
+        {
+            _seenWindows[key] = null;
+            return;
+        }
+        var window = new OpenedWindow { At = DateTime.Now, Path = path };
+        _seenWindows[key] = window;
+        _opened.Add(window);
+    }
+
+    private List<string> WindowsAfter(DateTime at) => _opened.Where(w => w.At >= at)
+        .GroupBy(w => w.Path, StringComparer.OrdinalIgnoreCase)
+        .Select(g => AppNames.Of(g.Key, apps: _policy.Apps) + (g.All(w => w.ClosedAt - w.At < TimeSpan.FromSeconds(5)) ? "（すぐに閉じた）" : "")).ToList();
+
+    private static bool IsAlive(int pid, DateTime startedAt)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return (process.StartTime - startedAt).Duration() < TimeSpan.FromSeconds(5);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    /// <summary>落ち着いた分から、1回の出来事ごとにまとめて、お知らせの記録へ書く。</summary>
+    private void SettleStops()
+    {
+        var old = _stops.Where(s => DateTime.Now - s.ReadAt >= TimeSpan.FromSeconds(SettleSeconds)).ToList();
+        if (old.Count == 0) return;
+        // 窓との照らし合わせが済んでいないものは、そちらを先にする。
+        var waiting = _pending.Select(p => Match(p.Dialog, _blocks)).OfType<Block>().ToHashSet();
+        foreach (var group in old.GroupBy(s => (s.Line.RootPid, s.Line.RootAt)).ToList())
+        {
+            // 同じ1回の続きは、まだ新しいものも一緒にする。
+            var members = _stops.Where(s => (s.Line.RootPid, s.Line.RootAt) == group.Key).ToList();
+            var found = members.Select(m => (m.Line, Block: _blocks.FirstOrDefault(b => SameStop(b, m.Line)))).ToList();
+            if (found.Any(f => f.Block != null && waiting.Contains(f.Block))) continue;
+            foreach (var m in members) _stops.Remove(m);
+            foreach (var f in found.Where(f => f.Block == null))
+                ExecutionLogger.Detail(() => $"Watcher: 流れにあるが、Windows の止めた記録が見つからない pid={f.Line.Pid} {f.Line.Chain[0]}");
+            Report(found.Where(f => f.Block != null && !_noticed.Contains(f.Block) && !_written.Contains((f.Block.At, f.Block.Target)) &&
+                                     !(f.Block.At < _startedAt && _before.Contains((f.Line.RootAt, f.Block.Target))))
+                .Select(f => (f.Line, f.Block!)).ToList());
+        }
+    }
+
+    private void Report(List<(FlowLine Line, Block Block)> stops)
+    {
+        var person = new List<NoticeLog.Entry>();
+        foreach (var group in stops.GroupBy(s => (Of: Irregularity.SourceOf(s.Line, IsAuto(s.Line)), Target: s.Block.Target.ToUpperInvariant())))
+        {
+            var (line, block) = group.First();
+            var (source, caller) = group.Key.Of;
+            var windows = line.Rooted ? WindowsAfter(line.RootAt) : new();
+            // 開いたアプリが、ほかのプログラムへ渡そうとして止められ、画面を出さずに消えたもの。使う人には、何も起きなかったように見える。
+            bool vanished = line.Rooted && !IsAuto(line) && line.RootAt > _startedAt && windows.Count == 0 && !IsAlive(line.RootPid, line.RootAt) &&
+                            (source == Irregularity.ByPerson && line.Chain.Count > 1 || source == Irregularity.ByApp && line.Chain.Count == 2);
+            if (vanished) source = Irregularity.ByPerson;
+            var reason = StopReason.Of(_policy, block.Target, block.IsPackage);
+            var entry = new NoticeLog.Entry
+            {
+                At = block.At, Kind = source == Irregularity.ByPerson && line.Chain.Count > 1 ? NoticeLog.KindApp : NoticeLog.KindBack, Name = reason.Name, Reason = reason.Reason, Fix = reason.Fix,
+                Target = block.Target, Source = source, Times = group.Count(), Windows = windows, Vanished = vanished,
+                Caller = source == Irregularity.ByApp ? AppNames.Of(caller, apps: _policy.Apps) : string.Empty,
+                Decided = reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave)
+            };
+            if (line.Rooted) entry.OpenedAt = line.RootAt;
+            if (source == Irregularity.ByPerson) entry.Opened = line.Opened.Length > 0 ? line.Opened : line.Chain.Count > 1 ? line.Chain[^1] : string.Empty;
+            entry.Auto = source == Irregularity.ByWindows || source == Irregularity.ByApp && block.At - _signedIn < TimeSpan.FromSeconds(60);
+            if (entry.Kind == NoticeLog.KindApp)
+            {
+                person.Add(entry);
+                continue;
+            }
+            // 裏のものは同じことを何度も繰り返すため、1つにつき、このサインインで10件まで。
+            string key = $"{entry.Source}|{entry.Caller}|{entry.Target}";
+            if ((_backs[key] = _backs.GetValueOrDefault(key) + 1) > MaxSameBack) continue;
+            Write(entry, "一覧にだけ出す");
+        }
+        if (person.Count == 0) return;
+        // 1回の出来事で、知らせの窓は1つ。決めていないものを先に出す。すべて決めてあれば、開いたもの自体は動くため、窓は出さない。
+        var main = person.FirstOrDefault(e => !e.Decided);
+        foreach (var e in person) e.Also = person.Where(o => o != e).Select(o => o.Name).Distinct().ToList();
+        if (main != null)
+        {
+            string key = KeyOf(main.Target, main.WindowTitle);
+            bool showing = _queue.Any(q => KeyOf(q.Target, q.WindowTitle).Equals(key, StringComparison.OrdinalIgnoreCase));
+            lock (_open) showing |= _open.Contains(key, StringComparer.OrdinalIgnoreCase);
+            main.Shown = !showing;
+            _shown.Add(key);
+        }
+        foreach (var e in person) Write(e, e.Shown ? "知らせる" : e.Decided ? "記録だけ（決めてある）" : "記録だけ（同じ知らせが出ているか、まとめて知らせた）");
+        if (main is { Shown: true }) _queue.Add(main);
+    }
+
+    private void Write(NoticeLog.Entry entry, string how)
+    {
+        _written.Add((entry.At, entry.Target));
+        NoticeLog.Add(entry);
+        ExecutionLogger.Info($"Watcher: 流れから {how} {entry.Name} target={entry.Target} だれのため={entry.Source} 開いたもの={entry.Opened} 使おうとしたアプリ={entry.Caller} 回数={entry.Times} そのあとの画面=[{string.Join(", ", entry.Windows)}] 画面が出ないまま終わった={entry.Vanished}");
     }
 
     // ===== 知らせの窓 =====

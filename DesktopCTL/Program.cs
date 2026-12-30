@@ -69,6 +69,8 @@ static class Program
         {
             if (args.Length >= 3 && args[1] == AdminRecorder.Argument)
                 Environment.ExitCode = AdminRecorder.Run(args);
+            else if (args.Length >= 3 && args[1] == FlowRecorder.Argument)
+                Environment.ExitCode = FlowRecorder.Run(args);
             else if (args.Length >= 3 && args[1] == AdminRecorder.InstallArgument)
                 Environment.ExitCode = AdminRecorder.RunInstall(args);
             return;

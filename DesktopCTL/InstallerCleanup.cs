@@ -346,6 +346,13 @@ internal static class InstallerCleanup
             return ok ? message : throw new InvalidOperationException(message);
         });
 
+        // 2-2c. 「使わない」と決めたストアアプリの、裏で動く設定（印をたどって、書く前の値へ）
+        allOk &= Step(lines, "「使わない」アプリが自動で動く設定", () =>
+        {
+            var (ok, message) = BackgroundAppFixer.RemoveAll();
+            return ok ? message : throw new InvalidOperationException(message);
+        });
+
         // 2-3. システムログ記録の、管理者の権限で動く記録役（C:\Program Files に置いたもの）
         allOk &= Step(lines, "管理者の権限の記録役", AdminRecorder.Remove);
 

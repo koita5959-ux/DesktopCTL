@@ -328,6 +328,7 @@ internal sealed class AdminPolicy
             StartupRegistration.ApplyCommon(false);
             ExecutionLogger.Info("Release: フォルダーの守り " + WorkRangeFixer.RemoveAll().Message);
             ExecutionLogger.Info("Release: サイト・USB " + UserRangeFixer.RemoveAll().Message);
+            ExecutionLogger.Info("Release: 「使わない」アプリの自動の動き " + BackgroundAppFixer.RemoveAll().Message);
             WriteReleaseEvent(0, "管理者の設定がないため、自動起動の登録だけを消しました。");
             return 0;
         }
@@ -454,6 +455,8 @@ internal sealed class AdminPolicy
         RangeMessages = RangeLater && StartupFixed
             ? new List<string> { "仕事の範囲は、まだ効かせていません。" }
             : WorkRangeFixer.Reconcile(this).Concat(UserRangeFixer.Reconcile(this)).ToList();
+        // 「使わない」と決めたストアアプリが、裏で自動で動かないようにする（固定中だけ。ほかでは元へ戻す）。
+        RangeMessages.AddRange(BackgroundAppFixer.Reconcile(this));
         RangeOnly = false;
         RangeLater = false;
         RestoreOriginals = false;

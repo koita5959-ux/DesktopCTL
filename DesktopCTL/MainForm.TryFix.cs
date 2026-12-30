@@ -579,7 +579,8 @@ public partial class MainForm
         items.Where(i => i.Answer != null).Select(i => (i, i.Answer!.Code) switch
         {
             ({ Kind: FixItem.ItemKind.Used }, FixAnswer.Keep) => $"{i.Name}：使えるまま",
-            ({ Kind: FixItem.ItemKind.Stop, Auto: true }, FixAnswer.Leave) => $"{i.Name}：止めたまま（お知らせも出しません）",
+            ({ Kind: FixItem.ItemKind.Stop, Auto: true }, FixAnswer.Leave) => $"{i.Name}：止めたまま（お知らせも出しません" + (BackgroundAppFixer.Covers(i.Target) ? "。Windows が自動で動かすのも止めます）" : "）"),
+            ({ Kind: FixItem.ItemKind.Stop, Reason.Kind: not StopKind.AllowedButStopped }, FixAnswer.Leave) when BackgroundAppFixer.Covers(i.Target) => $"{i.Name}：止めたまま（Windows が自動で動かすのも止めます）",
             ({ Kind: FixItem.ItemKind.Stop }, FixAnswer.Leave) or ({ Kind: FixItem.ItemKind.Stop, Reason.Kind: StopKind.Tool or StopKind.Place }, FixAnswer.Noted) => $"{i.Name}：止めたまま",
             (_, FixAnswer.Leave) => $"{i.Title}：このまま",
             (_, FixAnswer.Later) => $"{i.Title}：あとで決める",

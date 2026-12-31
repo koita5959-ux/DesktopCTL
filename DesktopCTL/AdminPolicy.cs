@@ -329,6 +329,7 @@ internal sealed class AdminPolicy
             ExecutionLogger.Info("Release: フォルダーの守り " + WorkRangeFixer.RemoveAll().Message);
             ExecutionLogger.Info("Release: サイト・USB " + UserRangeFixer.RemoveAll().Message);
             ExecutionLogger.Info("Release: 「使わない」アプリの自動の動き " + BackgroundAppFixer.RemoveAll().Message);
+            ExecutionLogger.Info("Release: エクスプローラーの一覧の共有 " + ExplorerEntryFixer.RemoveAll().Message);
             WriteReleaseEvent(0, "管理者の設定がないため、自動起動の登録だけを消しました。");
             return 0;
         }
@@ -457,6 +458,8 @@ internal sealed class AdminPolicy
             : WorkRangeFixer.Reconcile(this).Concat(UserRangeFixer.Reconcile(this)).ToList();
         // 「使わない」と決めたストアアプリが、裏で自動で動かないようにする（固定中だけ。ほかでは元へ戻す）。
         RangeMessages.AddRange(BackgroundAppFixer.Reconcile(this));
+        // エクスプローラーの左の一覧に、共有フォルダーを出す（固定中だけ。共有フォルダーができたあとに揃える）。
+        RangeMessages.AddRange(ExplorerEntryFixer.Reconcile(this));
         RangeOnly = false;
         RangeLater = false;
         RestoreOriginals = false;

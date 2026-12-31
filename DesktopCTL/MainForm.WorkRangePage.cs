@@ -75,7 +75,7 @@ public partial class MainForm
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var page = NewPage("仕事の範囲");
         outer.Controls.Add(page, 0, 0);
-        AddRow(page, Note("固定している間、仕事で使う場所の「ほか」をどのくらい守るかを決めます。強さを1つ選んで「保存」するだけで使えます。", gray: false));
+        AddRow(page, Note("固定している間、オペレーターがどこで作業し、ほかをどのくらい守るかを決めます。強さを1つ選んで「保存」するだけで使えます。", gray: false));
 
         var notice = NoticeLabel();
         AddRow(page, notice);
@@ -85,14 +85,14 @@ public partial class MainForm
 
         // ----- フォルダーの守り -----
         AddRow(page, Heading("フォルダーの守り"));
-        var strengths = new TableLayoutPanel { Dock = DockStyle.Top, Height = 78, ColumnCount = 4, RowCount = 1, MaximumSize = new Size(800, 78), Margin = new Padding(0, 0, 0, 8) };
+        var strengths = new TableLayoutPanel { Dock = DockStyle.Top, Height = 90, ColumnCount = 4, RowCount = 1, MaximumSize = new Size(800, 90), Margin = new Padding(0, 0, 0, 8) };
         var radios = new List<StrengthButton>();
         foreach (var (value, name, text) in new[]
                  {
-                     (Strength.None, "なし", "今までどおり"),
-                     (Strength.Weak, "弱い", "ほかは見るだけ"),
-                     (Strength.Medium, "中", "ほかは開けない\nデスクトップは見るだけ"),
-                     (Strength.Strong, "強い", "中に加えて、ドキュメント・\nピクチャも見るだけ")
+                     (Strength.None, "なし", "どこでも作業できる\n今までどおり"),
+                     (Strength.Weak, "弱い", "作業は共有とデスクトップ\nほかは見るだけ"),
+                     (Strength.Medium, "中", "作業は共有とデスクトップ\nほかは開けない"),
+                     (Strength.Strong, "強い", "作業は共有だけ\nほかは開けない\nデスクトップなどは見るだけ")
                  })
         {
             strengths.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
@@ -106,7 +106,7 @@ public partial class MainForm
 
         // ----- 仕事で使う場所 -----
         AddRow(page, Heading("仕事で使う場所"));
-        AddRow(page, Note("記録した画面から自動で入ります。扱いを変えたり、足したりできます。"));
+        AddRow(page, Note("作業する場所は、共有が先、次にデスクトップです。記録した画面の場所も自動で入ります。扱いを変えたり、足したりできます。"));
         var list = new ListView { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, Dock = DockStyle.Top, Height = 170, Margin = new Padding(0, 0, 0, 8) };
         list.Columns.Add("場所", 300);
         list.Columns.Add("扱い", 90);
@@ -188,7 +188,7 @@ public partial class MainForm
             list.Items.Clear();
             foreach (var item in plan.Items())
             {
-                var row = new ListViewItem(layout.DisplayName(item.Path)) { Tag = item, UseItemStyleForSubItems = false };
+                var row = new ListViewItem(item.Name ?? layout.DisplayName(item.Path)) { Tag = item, UseItemStyleForSubItems = false };
                 // 変えられない場所でも、使えるものはグレーの「使える」と出す（「―」では使えないように見える。2026-12-27利用者の案）。
                 // アプリの場所も変えられないため、同じグレーにする。
                 bool asBefore = PcLayout.StaysAsBefore(item.Reason);
@@ -196,7 +196,7 @@ public partial class MainForm
                 row.SubItems.Add(asBefore ? WorkRangePlan.Word(Level.None) : item.Reason != null ? "―" : WorkRangePlan.Word(item.Level),
                     item.Reason != null || fixedApp ? UndecidedColor : LevelColor(item.Level),
                     list.BackColor, new Font(Font, FontStyle.Bold));
-                row.SubItems.Add(item.Reason != null ? $"※{item.Reason}　{item.From}"
+                row.SubItems.Add(item is { Name: not null, Reason: null or PcLayout.ReasonShared } ? item.From : item.Reason != null ? $"※{item.Reason}　{item.From}"
                     : fixedApp && plan.Recorded.Any(r => PcLayout.Same(r.Folder, item.Path)) ? $"※許可したアプリの場所のため変えられません　{item.From}" : item.From);
                 if (item.Reason != null && !asBefore) row.ForeColor = UndecidedColor;
                 if (item.Path == keep) row.Selected = true;

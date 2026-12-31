@@ -189,6 +189,9 @@ internal static class SettingsCheck
         yield return new Item("「使わない」アプリの自動の動き", () => BackgroundAppFixer.State(sid.Value),
             Expected: BackgroundAppFixer.Wanted(policy).Count > 0 ? null : "ない", Note: "はじめから「なし」のものには印がない");
 
+        yield return new Item("エクスプローラーの一覧の共有", () => ExplorerEntryFixer.State(sid.Value),
+            Expected: ExplorerEntryFixer.Wanted(policy) != null ? "ある" : "ない");
+
         // ----- Windows の制限（AppLocker） -----
         var restriction = policy.Restriction;
         foreach (var (type, label) in new[] { ("Exe", "実行ファイル"), ("Appx", "ストアアプリ") })

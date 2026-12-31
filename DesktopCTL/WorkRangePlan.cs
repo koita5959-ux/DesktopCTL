@@ -13,8 +13,8 @@ internal sealed class WorkRangePlan
     /// <summary>記録した画面が使う場所。</summary>
     public sealed record RecordedPlace(string Folder, string Name, string App, string? Reason);
 
-    /// <summary>「仕事で使う場所」の1行。Reason があれば、決められない場所。</summary>
-    public sealed record Item(string Path, Level Level, string From, bool Added, bool Changed, bool IsApp, string? Reason);
+    /// <summary>「仕事で使う場所」の1行。Reason があれば、決められない場所。Name は、いつも先頭に出す作業場所の呼び名。</summary>
+    public sealed record Item(string Path, Level Level, string From, bool Added, bool Changed, bool IsApp, string? Reason, string? Name = null);
 
     private readonly PcLayout _layout;
     private readonly WorkRange _range;
@@ -122,7 +122,7 @@ internal sealed class WorkRangePlan
         }
         foreach (var path in _layout.OwnFolders) Own(path, Level.None);
         foreach (var path in _layout.Documents) Own(path, strength == Strength.Strong ? Level.ReadOnly : Level.None);
-        if (_layout.Desktop.Length > 0) Own(_layout.Desktop, strength >= Strength.Medium ? Level.ReadOnly : Level.None);
+        if (_layout.Desktop.Length > 0) Own(_layout.Desktop, strength == Strength.Strong ? Level.ReadOnly : Level.None);
         foreach (var r in Recorded.Where(r => r.Reason == null && chosen.ContainsKey(r.Folder)))
             chosen[r.Folder] = Level.None;
         // ネットワークの場所は一覧に出すだけで、守りの計算には入れない。
@@ -223,7 +223,38 @@ internal sealed class WorkRangePlan
             AddWide(path);
         foreach (var place in _range.Places.Where(p => !IsNetwork(p.Path) && !items.Any(i => PcLayout.Same(i.Path, p.Path))))
             items.Add(new Item(place.Path, ProhibitionJudge.ForPlace(place.Path, rows), "足した場所", true, false, false, null));
+        AddWorkplaces(items, rows);
         return items;
+    }
+
+    /// <summary>
+    /// 作業する場所を、いつも先頭に出す：共有フォルダーが先、次にデスクトップ（2026-12-31利用者合意）。
+    /// 記録した画面や足した場所と同じ所なら、1行にまとめる。
+    /// </summary>
+    private void AddWorkplaces(List<Item> items, List<AdminPolicy.Prohibition> rows)
+    {
+        string Take(string path)
+        {
+            var same = items.Where(i => PcLayout.Same(i.Path, path)).ToList();
+            items.RemoveAll(same.Contains);
+            return string.Concat(same.Where(i => !i.Added && !i.IsApp).Select(i => "　" + i.From));
+        }
+        int at = 0;
+        if (_layout.Shared.Length > 0)
+        {
+            string from = Take(_layout.Shared);
+            items.Insert(at++, new Item(_layout.Shared, Level.None, "まずここで作業します（いつも使えます）" + from,
+                false, false, false, PcLayout.ReasonShared, Path.GetFileName(_layout.Shared)));
+        }
+        if (_layout.Desktop.Length > 0)
+        {
+            string from = Take(_layout.Desktop);
+            var level = ProhibitionJudge.ForPlace(_layout.Desktop, rows);
+            bool changed = _range.Places.Any(p => PcLayout.Same(p.Path, _layout.Desktop));
+            items.Insert(at, new Item(_layout.Desktop, level,
+                (level == Level.None ? "途中のものを広げる場所です" : "ここには保存できません。共有で作業します") + (changed && from.Length == 0 ? "・変更した" : "") + from,
+                false, changed, false, _layout.RefuseReason(_layout.Desktop), "デスクトップ"));
+        }
     }
 
     private bool IsNetwork(string path) => _layout.RefuseReason(path) == PcLayout.ReasonNetwork;
@@ -297,7 +328,7 @@ internal sealed class WorkRangePlan
         // 場所はフォルダーの名前だけにし、同じ名前が2つあるときだけ全体を出す。
         static string Short(string path) => path.Length <= 3 ? path : Path.GetFileName(path.TrimEnd('\\')) is { Length: > 0 } name ? name : path;
         var twice = items.GroupBy(i => Short(i.Path), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        string NameOf(Item i) => (twice.Contains(Short(i.Path)) ? i.Path : i.Path.Length == 3 ? _layout.DisplayName(i.Path) : Short(i.Path)) +
+        string NameOf(Item i) => i.Name ?? (twice.Contains(Short(i.Path)) ? i.Path : i.Path.Length == 3 ? _layout.DisplayName(i.Path) : Short(i.Path)) +
                                  (i.Reason == PcLayout.ReasonNetwork ? "（共有）" : "");
         List<string> Names(Level level) => items.Where(i => (i.Reason != null ? Level.None : i.Level) == level).Select(NameOf).Distinct().ToList();
         List<string> usable = Names(Level.None), readOnly = Names(Level.ReadOnly), forbidden = Names(Level.Forbid);

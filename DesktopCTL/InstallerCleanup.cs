@@ -353,6 +353,13 @@ internal static class InstallerCleanup
             return ok ? message : throw new InvalidOperationException(message);
         });
 
+        // 2-2d. エクスプローラーの左の一覧の「共有」（印をたどって消す。共有フォルダーは残す）
+        allOk &= Step(lines, "エクスプローラーの一覧の「共有」", () =>
+        {
+            var (ok, message) = ExplorerEntryFixer.RemoveAll();
+            return ok ? message : throw new InvalidOperationException(message);
+        });
+
         // 2-3. システムログ記録の、管理者の権限で動く記録役（C:\Program Files に置いたもの）
         allOk &= Step(lines, "管理者の権限の記録役", AdminRecorder.Remove);
 

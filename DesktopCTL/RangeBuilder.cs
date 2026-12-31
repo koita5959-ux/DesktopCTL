@@ -11,7 +11,7 @@ internal static class RangeBuilder
     /// <param name="chosen">人が決めた場所と扱い（None＝使える）。</param>
     /// <param name="automatic">記録した画面の場所と、許可したアプリの場所。</param>
     /// <param name="elsewhere">「ほか」の場所：C 以外の内蔵ドライブ（別の Windows を除く）と、C の直下に作ったフォルダー。</param>
-    /// <param name="desktop">デスクトップ。「中」から見るだけ。</param>
+    /// <param name="desktop">デスクトップ。「強い」で見るだけ（共有の次の作業場所のため、「中」では止めない。2026-12-31利用者合意）。</param>
     /// <param name="documents">ドキュメント・ピクチャ。「強い」で見るだけ。</param>
     public static List<AdminPolicy.Prohibition> Places(Strength strength,
         IReadOnlyDictionary<string, ProhibitionJudge.Level> chosen,
@@ -23,10 +23,8 @@ internal static class RangeBuilder
         if (strength != Strength.None)
             outside.AddRange(elsewhere.Select(d => Row(d,
                 strength == Strength.Weak ? ProhibitionJudge.Level.ReadOnly : ProhibitionJudge.Level.Forbid)));
-        if (strength >= Strength.Medium)
-            outside.Add(Row(desktop, ProhibitionJudge.Level.ReadOnly));
         if (strength == Strength.Strong)
-            outside.AddRange(documents.Select(f => Row(f, ProhibitionJudge.Level.ReadOnly)));
+            outside.AddRange(documents.Prepend(desktop).Where(f => f.Length > 0).Select(f => Row(f, ProhibitionJudge.Level.ReadOnly)));
 
         // 人が決めた禁止は、記録より強い。その中にある記録の場所は、例外にしない。
         var auto = automatic.Where(a => !human.Any(h => Same(h.Target, a)) && !humanBans.Any(h => Contains(h.Target, a)))

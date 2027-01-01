@@ -3,7 +3,7 @@ DesktopCTL の許可範囲を、Windows の実行判定（AppLocker）へ書き�
 管理者の権限で動く補助役（AppLockerRestriction.cs）が、admin\work に置いて実行する。
 docs/許可範囲リスト仕様_v0.1.md 6章・6-2 に従う。
 
-・書くのは「実行ファイル」と「ストアアプリ」の2種類だけ。モードは記録だけ（監査）か、実際に止める（mode=enforce）
+・書くのは「実行ファイル」「ストアアプリ」「インストーラー（.msi など）」の3種類。モードは記録だけ（監査）か、実際に止める（mode=enforce）
 ・管理者（Administrators）の全許可と、起動アカウント以外の標準ユーザー（otherAccounts）の全許可を必ず一緒に書く
 ・起動アカウントには仮の②（Windows の中・Windows の部品のストアアプリ。windowsExceptions と設定は例外）を書く
 ・一覧から作るルールは、起動アカウントの SID だけに向ける
@@ -96,8 +96,9 @@ try {
 
     $exe = Get-Collection $root 'Exe'
     $appx = Get-Collection $root 'Appx'
+    $msi = Get-Collection $root 'Msi'
     # 取り除いた後に残っているのは、DesktopCTL 以外のルール
-    $foreign = [ordered]@{ Exe = (Get-RuleElements $exe).Count; Appx = (Get-RuleElements $appx).Count }
+    $foreign = [ordered]@{ Exe = (Get-RuleElements $exe).Count; Appx = (Get-RuleElements $appx).Count; Msi = (Get-RuleElements $msi).Count }
     foreach ($type in $foreign.Keys) {
         if ($foreign[$type] -gt 0) {
             $out.warnings += "このPCには、DesktopCTL 以外の AppLocker のルールがあります（$type に $($foreign[$type]) 本）。それには触れず、モードも変えません。"
@@ -130,6 +131,13 @@ try {
         foreach ($p in @('%SYSTEM32%\dwm.exe', '%SYSTEM32%\fontdrvhost.exe')) {
             $out.adminRuleIds += Add-Rule $exe 'FilePathRule' "$prefix 全許可 Windows 自身 $p" 'S-1-1-0' "<FilePathCondition Path=""$p"" />"
         }
+
+        # --- 2b-3. インストーラー（.msi など）。起動アカウントには入れさせない（2027-01-02利用者合意：インストールと更新は管理者が行う）。
+        #     ほかの人と Windows 自身は今までどおり。入れ終えたアプリの修復に使う、Windows の控えの場所だけは全員に通す（利用者は書けない） ---
+        foreach ($who in @(@{ name = '管理者'; sid = $adminSid }, @{ name = 'SYSTEM'; sid = 'S-1-5-18' }, @{ name = 'LOCAL SERVICE'; sid = 'S-1-5-19' }, @{ name = 'NETWORK SERVICE'; sid = 'S-1-5-20' }) + @($in.otherAccounts | Where-Object { $_ })) {
+            $out.adminRuleIds += Add-Rule $msi 'FilePathRule' "$prefix 全許可 $($who.name)（インストーラー）" $who.sid '<FilePathCondition Path="*" />'
+        }
+        $out.adminRuleIds += Add-Rule $msi 'FilePathRule' "$prefix 入れ終えたアプリの修復" 'S-1-1-0' '<FilePathCondition Path="%WINDIR%\Installer\*" />'
 
         # --- 2c. 仮の②：Windows の中（起動アカウント）。制限を外せる道具・利用者が書ける場所は例外で止める ---
         $sid = $in.userSid
@@ -236,7 +244,7 @@ try {
     }
 
     # --- 4. モード（DesktopCTL 以外のルールがない種類だけ決める） ---
-    foreach ($pair in @(@('Exe', $exe), @('Appx', $appx))) {
+    foreach ($pair in @(@('Exe', $exe), @('Appx', $appx), @('Msi', $msi))) {
         $type = $pair[0]; $col = $pair[1]
         if ($foreign[$type] -eq 0) {
             $mode = if ($in.action -ne 'apply') { 'NotConfigured' } elseif ($in.mode -eq 'enforce') { 'Enabled' } else { 'AuditOnly' }
@@ -276,7 +284,7 @@ try {
         }
     } elseif ($in.resetService) {
         # インストーラーの初期化：DesktopCTL 以外のルールがなく、自動起動になっているときだけ Windows 標準（手動）に戻す
-        if (($foreign.Exe + $foreign.Appx) -eq 0 -and "$($svc.StartType)" -eq 'Automatic') {
+        if (($foreign.Exe + $foreign.Appx + $foreign.Msi) -eq 0 -and "$($svc.StartType)" -eq 'Automatic') {
             $sc = & sc.exe config AppIDSvc start= demand 2>&1
             if ($LASTEXITCODE -ne 0) { $out.warnings += "Application Identity を Windows 標準（手動）に戻せない: $sc" }
         }

@@ -191,6 +191,24 @@ internal static class AppCatalog
             ? RestrictedFamilies.Contains(family)
             : RestrictedExecutables.Contains(Path.GetFileName(key));
 
+    private static readonly string[] InstallPackages = { "Microsoft.WindowsStore", "Microsoft.DesktopAppInstaller" };
+    private static readonly System.Text.RegularExpressions.Regex InstallNames = new(
+        "setup|install|updat|upgrade|^AdobeARM|^jusched|^jucheck|^squirrel|^unins\\d*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public const string InstallReason = "アプリを入れる・更新するためのもので、管理者が行います";
+
+    /// <summary>入れるだけのためのもの（ストア・アプリ インストーラー・.msi など）か。だれの許可があっても、固定中は使わせない（2027-01-02利用者合意）。</summary>
+    public static bool IsInstallTool(string target) => target.Contains('\\')
+        ? Path.GetExtension(target).ToLowerInvariant() is ".msi" or ".msp" or ".mst"
+        : InstallPackages.Contains(target.Split('_', '!')[0], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 入れる・更新するためのものに見えるか。名前で見るだけなので、お知らせから「使う」を選ばせないことにだけ使い、止めるかどうかは決めない
+    /// （更新係を通って始まるアプリがあるため。要るものは、管理者が「アプリの許可」で選べる）。
+    /// </summary>
+    public static bool LooksLikeInstall(string target) => IsInstallTool(target) ||
+        target.Contains('\\') && (InstallNames.IsMatch(Path.GetFileNameWithoutExtension(target)) || Path.GetExtension(target).Equals(".tmp", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>画面に出す名前。</summary>
     public static string NameOf(string key, IEnumerable<AdminPolicy.AllowedApp> apps) => AppNames.Of(key, apps: apps);
 
@@ -307,7 +325,7 @@ internal static class AppCatalog
         {
             string? reason = policy.Restriction?.Skipped
                                  .FirstOrDefault(s => s.Key.Equals(app.Key, StringComparison.OrdinalIgnoreCase))?.Reason
-                             ?? AppLockerRestriction.UserLocationReason(app.Key);
+                             ?? AppLockerRestriction.CannotAllowReason(app.Key);
             return reason == null ? (true, "許可") : (false, "許可したが使えない：" + reason);
         }
         if (FamilyOf(app.Key) is { } family)

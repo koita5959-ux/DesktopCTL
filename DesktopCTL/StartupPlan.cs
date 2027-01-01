@@ -18,6 +18,8 @@ internal sealed class StartupChoice
     public List<string> Known { get; set; } = new();
     /// <summary>確かめたときに、登録のほかに自分で動いていたもの（StartupPlan.KeyOf）。</summary>
     public List<string> Seen { get; set; } = new();
+    /// <summary>控えたときに許可してあったアプリ（StartupPlan.KeyOf）。あとから許可したものを「決めた」と見るため。以前の版の控えは null。</summary>
+    public List<string>? Allowed { get; set; }
     /// <summary>アプリの許可を初めて保存するまで預かる、「続ける」にしたプログラム。</summary>
     public List<string> Pending { get; set; } = new();
 }
@@ -51,6 +53,7 @@ internal static class StartupPlan
         var reason = StopReason.Of(policy, program);
         if (reason.Kind == StopKind.AllowedButStopped) return null;
         if (reason.Kind == StopKind.Tool) return $"{reason.Name} で動く台本のため、今は「続ける」を選べません。";
+        if (reason.Kind == StopKind.Install) return $"{reason.Name} は、更新のためのものです。更新は管理者が行うため、「続ける」を選べません。止めたままで構いません。";
         if (!reason.CanUse) return $"{reason.Name}：{reason.PlaceNote ?? reason.Short}。そのため「続ける」を選べません。";
         return ProhibitionJudge.ForPlace(program, rows) == ProhibitionJudge.Level.Forbid
             ? $"{reason.Name} は「仕事の範囲」で「開けない」にした場所にあるため、続けても動きません。先に「仕事の範囲」でその場所を変えてください。" : null;
@@ -63,9 +66,24 @@ internal static class StartupPlan
     /// <summary>控えたあとに増えた起動項目か。控えがなければ、比べるものがないため false。</summary>
     public static bool IsNew(StartupChoice? choice, SignInItems.Item item) => choice != null && !choice.Known.Contains(IdOf(item));
 
-    /// <summary>画面で「新しく増えた」と出すか。許可したアプリが自分で足す、決まった時刻の予定（ブラウザーや Office の更新など）は数えない。</summary>
-    public static bool IsNewHere(AdminPolicy? policy, SignInItems.Item item) =>
-        policy != null && IsNew(policy.Startup, item) && !(item.Task && !item.IsScript && AppCatalog.IsPathUsable(policy, item.Program));
+    /// <summary>
+    /// 画面で「新しく増えた」と出すか。許可したアプリが自分で足す、決まった時刻の予定（ブラウザーや Office の更新など）と、ほかの画面で
+    /// もう決めたものは数えない。found は、増えたことに気づいた日時（PcState.StartupFound）。
+    /// </summary>
+    public static bool IsNewHere(AdminPolicy? policy, SignInItems.Item item, IReadOnlyDictionary<string, DateTime> found) =>
+        policy != null && IsNew(policy.Startup, item) && !(item.Task && !item.IsScript && AppCatalog.IsPathUsable(policy, item.Program)) &&
+        !IsDecided(policy, item.Program, item.IsScript ? found.TryGetValue(IdOf(item), out var at) ? at : DateTime.MaxValue : null);
+
+    /// <summary>
+    /// 「試して直す」や「アプリの許可」で、もう決めたか。決めたことはここへ写さず、いつも設定から読む（直す前に戻せば、決めていない状態に戻る）。
+    /// 台本は道具（PowerShell など）が同じでも別のもののため、since（気づいた日時）よりあとに決めたものだけを数える。
+    /// </summary>
+    public static bool IsDecided(AdminPolicy policy, string program, DateTime? since = null)
+    {
+        string key = KeyOf(program);
+        return policy.LeftAt(t => KeyOf(t) == key) >= (since ?? DateTime.MinValue) ||
+               policy.Startup?.Allowed is { } before && OwnerOf(policy, program) is { } owner && !before.Contains(KeyOf(owner.Key));
+    }
 
     /// <summary>登録にないのに自分で動いたものが、確かめたときにはなかったものか。確かめていなければ false。</summary>
     public static bool IsNewOther(StartupChoice? choice, string target) => choice?.CheckedAt != null && !choice.Seen.Contains(KeyOf(target));

@@ -22,7 +22,14 @@ public partial class MainForm
     /// <summary>一覧の1行。Program が空なら、知らせるだけの行。</summary>
     private sealed record StartupRow(string Doing, string Name, string Program, bool Keeps, bool CanChange, string Why, bool New, bool? Same, string Detail);
 
-    internal static int CountNewStartup(AdminPolicy? policy) => policy?.Startup == null ? 0 : SignInItems.ReadAll().Count(i => StartupPlan.IsNewHere(policy, i));
+    internal static int CountNewStartup(AdminPolicy? policy) => NewStartup(policy).Count;
+
+    private static List<SignInItems.Item> NewStartup(AdminPolicy? policy)
+    {
+        if (policy?.Startup == null) return new();
+        var found = PcState.StartupFound();
+        return SignInItems.ReadAll().Where(i => StartupPlan.IsNewHere(policy, i, found)).ToList();
+    }
 
     /// <summary>固定したあとに動くか。アプリの許可をまだ保存していない間は、預けてある分と、記録した画面のアプリも数える。</summary>
     private static bool KeepsRunning(AdminPolicy policy, Profile? record, string program) =>
@@ -74,13 +81,14 @@ public partial class MainForm
         }
 
         var all = SignInItems.ReadAll();
-        StartupRow Registered(SignInItems.Item i) => RowOf(i.Program, i.Name, i, StartupPlan.IsNewHere(policy, i));
+        var fresh = NewStartup(policy).Select(StartupPlan.IdOf).ToHashSet();
+        StartupRow Registered(SignInItems.Item i) => RowOf(i.Program, i.Name, i, fresh.Contains(StartupPlan.IdOf(i)));
         var items = all.Where(i => !i.Task).Select(Registered).ToList();
         var others = all.Where(i => i.Task).Select(Registered).ToList();
         var known = all.Select(i => StartupPlan.KeyOf(i.Program)).ToHashSet();
         foreach (var o in report?.Others ?? new())
             if (known.Add(StartupPlan.KeyOf(o.Path)))
-                others.Add(RowOf(o.Path, AppNames.Of(o.Path, apps: policy.Apps), null, policy.Startup?.CheckedAt != null && StartupPlan.IsNewOther(policy.Startup, o.Path)));
+                others.Add(RowOf(o.Path, AppNames.Of(o.Path, apps: policy.Apps), null, StartupPlan.IsNewOther(policy.Startup, o.Path) && !StartupPlan.IsDecided(policy, o.Path)));
         // 固定中に、Windows が自分で動かそうとして止まったもの。1つずつ決めることはないため、1行にまとめる。
         var windows = NoticeLog.Read().Where(n => n.Account.Equals(AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase) && n.Auto && n.SignIn.Length == 0 &&
                 n.Source == Irregularity.ByWindows && n.Target.Length > 0 && !known.Contains(StartupPlan.KeyOf(n.Target)))

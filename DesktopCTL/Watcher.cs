@@ -34,6 +34,7 @@ internal sealed class Watcher
     {
         ("Microsoft-Windows-AppLocker/EXE and DLL", "EventID=8004"),
         ("Microsoft-Windows-AppLocker/Packaged app-Execution", "EventID=8022"),
+        (BlockedAppLog.InstallLog, "EventID=8007"),
         (ProblemLog, "Provider[@Name='Application Error' or @Name='Application Hang'] and (EventID=1000 or EventID=1002)")
     };
     /// <summary>落ちた・応答しなくなった記録があるところ。</summary>
@@ -189,13 +190,25 @@ internal sealed class Watcher
             }
             if (round % 2 == 0) Guard("見立て", SettleStops);
             if (!_resultNoted && DateTime.Now - _signedIn >= TimeSpan.FromSeconds(StartupCheck.Seconds)) Guard("起動の結果", NoteStartup);
+            if (_stateDue is { } due && DateTime.Now >= due) Guard("PC状況", NotePcState);
             Guard("知らせ", ShowNext);
             // サインインの直後の混み合う間を避けて1分後と、そのあとは6時間ごと。
             if (round % 43200 == 120) Guard("版", () => SupportLog.NoteVersions(_policy));
+            if (round > 0 && round % 43200 == 0) _stateDue = DateTime.Now;
             if (round > 0 && round % 3600 == 0) ExecutionLogger.Detail(() => "Watcher: 重さ " + Load());
             round++;
             _stop.WaitOne(PollMs);
         }
+    }
+
+    private DateTime? _stateDue;
+
+    /// <summary>PC状況の記録を書きかえる（サインインから2分後・設定が変わったあと・6時間ごと）。読むのに時間がかかることがあるため、見回りを待たせない。</summary>
+    private void NotePcState()
+    {
+        _stateDue = null;
+        var (policy, items) = (_policy, SignInItems.ReadAll());
+        _ = Task.Run(() => PcState.Update(policy, items, "見守り役"));
     }
 
     private bool _resultNoted;
@@ -230,6 +243,9 @@ internal sealed class Watcher
         if (AdminPolicy.Load() is not { } policy) return File.Exists(AdminPolicy.PolicyPath);
         _policyTime = time;
         _policy = policy;
+        // サインインから2分は、起動のときの準備がまだ途中のため待つ。
+        var settled = _signedIn.AddSeconds(StartupCheck.Seconds);
+        _stateDue = settled > DateTime.Now ? settled : DateTime.Now.AddSeconds(5);
         if (IsWanted(policy)) return true;
         ExecutionLogger.Info("Watcher: 固定が解除されたため終わる");
         return false;
@@ -336,7 +352,7 @@ internal sealed class Watcher
                 string? target = package ?? data["FullFilePath"].FirstOrDefault(s => s.Length > 0) ?? data["FilePath"].FirstOrDefault();
                 if (string.IsNullOrWhiteSpace(target)) continue;
                 var block = new Block(record.TimeCreated ?? DateTime.Now, target, package != null, int.TryParse(data["TargetProcessId"].FirstOrDefault(), out int pid) ? pid : 0);
-                _blocks.Add(block);
+                if (log == BlockedAppLog.InstallLog) NoticeInstall(block); else _blocks.Add(block);
                 // 知らせないものも残す。知らせる・知らせないの分け方を、持ち帰った記録で見直すため。
                 ExecutionLogger.Detail(() => $"Watcher: 止まった {block.At:HH:mm:ss.fff} {target} 最後の操作からの秒={SecondsSinceInput():F1}（読んだとき）");
             }
@@ -392,6 +408,20 @@ internal sealed class Watcher
 
     private static string KeyOf(string target, string title) => target.Length > 0 ? target : "窓:" + title;
 
+    private Block? _lastInstall;
+
+    /// <summary>
+    /// インストーラー（.msi など）が止まったとき。Windows の窓は別の部品が出し、流れの記録にも出ないため、止まった記録から直に知らせる。
+    /// 1回開くと続けて何度も記録されるため、10秒以内の同じものは1回と数える。
+    /// </summary>
+    private void NoticeInstall(Block block)
+    {
+        bool same = _lastInstall is { } last && last.Target.Equals(block.Target, StringComparison.OrdinalIgnoreCase) && block.At - last.At < TimeSpan.FromSeconds(10);
+        _lastInstall = block;
+        if (same || !AppCatalog.IsInstallTool(block.Target)) return;
+        Notice(new Dialog(block.At, "msiexec", string.Empty, string.Empty, ByHand: SecondsSinceInput() is >= 0 and <= 10), block);
+    }
+
     private void Notice(Dialog dialog, Block? block)
     {
         var reason = StopReason.Of(_policy, block?.Target, block?.IsPackage == true);
@@ -425,7 +455,7 @@ internal sealed class Watcher
             }
         }
         // 「試して直す」で「使わない」「このまま」に決めたもの。自動で動いただけなら窓を出さず、そうでなければ短い知らせにする。
-        entry.Decided = block != null && reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave);
+        entry.Decided = block != null && !entry.NewItem && reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave);
         // 人が開こうとしたものは毎回知らせる（2026-12-28 利用者の指摘。2回目から何も出ず、止まった理由が分からなかった）。
         // 同じ知らせがまだ出ているか待っている間と、自動で動いたものの2回目からは、記録だけにする。
         string key = KeyOf(entry.Target, entry.WindowTitle);
@@ -513,7 +543,8 @@ internal sealed class Watcher
     private void NoteRegistered(NoticeLog.Entry entry, SignInItems.Item registered)
     {
         entry.SignIn = registered.Label;
-        entry.NewItem = StartupPlan.IsNew(_policy.Startup, registered);
+        entry.NewItem = StartupPlan.IsNew(_policy.Startup, registered) && StartupPlan.IsNewHere(_policy, registered, PcState.StartupFound());
+        if (entry.NewItem) entry.Decided = false;   // 前に決めた「使わない」は、同じ道具で動く別の台本への答え。
         entry.Reason += $"\nサインインのときに自動で動くように登録された「{registered.Label}」が動こうとして、止まりました。" +
                         (entry.NewItem ? "\n「スタートアップ」を決めたあとに、新しく増えた起動項目です。" : "");
     }

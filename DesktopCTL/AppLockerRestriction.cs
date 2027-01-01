@@ -242,6 +242,8 @@ internal static class AppLockerRestriction
     /// </summary>
     public static string? CannotAllowReason(string key)
     {
+        if (AppCatalog.IsInstallTool(key))
+            return AppCatalog.InstallReason;
         if (!key.Contains('\\'))
             return null;
         // 置き場所と署名では分けない（2026-12-22利用者合意）。使えないのはユーザーのフォルダーにあるものだけ。
@@ -252,6 +254,8 @@ internal static class AppLockerRestriction
     private static object BuildRow(AdminPolicy.AllowedApp app, List<AdminPolicy.AllowedApp> apps)
     {
         string key = app.Key;
+        if (AppCatalog.IsInstallTool(key))
+            return new { key, name = app.Name, kind = "skip", path = (string?)null, pfn = (string?)null, unsignedRule = AppCatalog.InstallReason };
         // ストアアプリ（AppUserModelId = パッケージファミリー名!アプリID）
         if (!key.Contains('\\') && key.Contains('!'))
             return new { key, name = app.Name, kind = "appx", path = (string?)null, pfn = key[..key.IndexOf('!')], unsignedRule = (string?)null };

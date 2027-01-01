@@ -12,6 +12,8 @@ namespace DesktopCTL;
 internal static class BlockedAppLog
 {
     private const int MaxEvents = 5000;
+    /// <summary>インストーラー（.msi など）の記録。</summary>
+    public const string InstallLog = "Microsoft-Windows-AppLocker/MSI and Script";
 
     public sealed record Item(string Name, string Target, bool IsPackage, bool Stopped, int Count, DateTime Last);
 
@@ -43,7 +45,8 @@ internal static class BlockedAppLog
         foreach (var (log, query) in new[]
                  {
                      ("Microsoft-Windows-AppLocker/EXE and DLL", "*[System[(EventID=8003 or EventID=8004)]]"),
-                     ("Microsoft-Windows-AppLocker/Packaged app-Execution", "*[System[(EventID=8021 or EventID=8022)]]")
+                     ("Microsoft-Windows-AppLocker/Packaged app-Execution", "*[System[(EventID=8021 or EventID=8022)]]"),
+                     (InstallLog, "*[System[(EventID=8006 or EventID=8007)]]")
                  })
         {
             try
@@ -59,7 +62,7 @@ internal static class BlockedAppLog
                     string? package = data["Package"].FirstOrDefault();
                     string? target = package ?? data["FullFilePath"].FirstOrDefault(s => s.Length > 0) ?? data["FilePath"].FirstOrDefault();
                     if (string.IsNullOrWhiteSpace(target)) continue;
-                    bool stopped = record.Id is 8004 or 8022;
+                    bool stopped = record.Id is 8004 or 8007 or 8022;
                     var key = (target.ToUpperInvariant(), stopped);
                     if (!found.TryGetValue(key, out var tally))
                     {
@@ -99,7 +102,7 @@ internal static class BlockedAppLog
         string sid = identity.User!.Value;
         var result = new List<(DateTime At, string Target)>();
         string time = $"TimeCreated[@SystemTime>='{from.ToUniversalTime():yyyy-MM-ddTHH:mm:ss.fffZ}' and @SystemTime<='{to.ToUniversalTime():yyyy-MM-ddTHH:mm:ss.fffZ}']";
-        foreach (var (log, id) in new[] { ("Microsoft-Windows-AppLocker/EXE and DLL", 8004), ("Microsoft-Windows-AppLocker/Packaged app-Execution", 8022) })
+        foreach (var (log, id) in new[] { ("Microsoft-Windows-AppLocker/EXE and DLL", 8004), ("Microsoft-Windows-AppLocker/Packaged app-Execution", 8022), (InstallLog, 8007) })
         {
             try
             {

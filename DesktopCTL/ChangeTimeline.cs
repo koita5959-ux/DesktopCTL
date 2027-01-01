@@ -114,6 +114,11 @@ internal static class ChangeTimeline
         }
     }
 
+    /// <summary>PC状況の記録から、固定したときからの変化を並べる。「今」は、決めた結果で書きかわる（PcState）。</summary>
+    public static IEnumerable<TimelineRow> FromPcState(PcState.Store? store) => (store?.Changes ?? new()).Select(c =>
+        new TimelineRow(c.At, c.Title, c.Before.Length + c.After.Length > 0 ? $"{c.Before} → {c.After}" : "―", c.Now, c.Open, false,
+            $"{c.Title}\n今：{c.Now}{Line("関わり", c.Effect)}{Line("場所", c.Target)}\n（気づいた日時です。比べたのは {store!.BaseAt:yyyy/MM/dd HH:mm} の状態です）"));
+
     /// <summary>記録した画面が、すべて開いた起動か。</summary>
     internal static bool IsGoodStart(SupportLog.Entry e) => e.Kind == SupportLog.KindStart && e.Finished && e.Unopened.Count == 0;
 

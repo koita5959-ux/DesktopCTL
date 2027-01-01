@@ -194,7 +194,7 @@ internal static class SettingsCheck
 
         // ----- Windows の制限（AppLocker） -----
         var restriction = policy.Restriction;
-        foreach (var (type, label) in new[] { ("Exe", "実行ファイル"), ("Appx", "ストアアプリ") })
+        foreach (var (type, label) in new[] { ("Exe", "実行ファイル"), ("Appx", "ストアアプリ"), ("Msi", "インストーラー") })
         {
             string? mode = restriction?.Collections
                 .FirstOrDefault(c => c.Key.Equals(type, StringComparison.OrdinalIgnoreCase)).Value;
@@ -246,7 +246,7 @@ internal static class SettingsCheck
     {
         int count = 0;
         using var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
-        foreach (var type in new[] { "Exe", "Appx" })
+        foreach (var type in new[] { "Exe", "Appx", "Msi" })
         {
             using var collection = root.OpenSubKey(RestrictionKey + type);
             if (collection == null) continue;

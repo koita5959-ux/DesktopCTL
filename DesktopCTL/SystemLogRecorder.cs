@@ -511,6 +511,7 @@ internal sealed class SystemLogRecorder
         // 何が動き、何が止められたか。もとの記録は約1MBで、短い時間で古いものから消える。
         ("Microsoft-Windows-AppLocker/EXE and DLL", string.Empty),
         ("Microsoft-Windows-AppLocker/Packaged app-Execution", string.Empty),
+        ("Microsoft-Windows-AppLocker/MSI and Script", string.Empty),
         // エクスプローラーの立ち上がりの工程。
         ("Microsoft-Windows-Shell-Core/Operational", string.Empty),
         ("Microsoft-Windows-Winlogon/Operational", string.Empty),

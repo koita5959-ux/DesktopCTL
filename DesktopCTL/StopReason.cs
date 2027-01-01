@@ -11,6 +11,8 @@ internal enum StopKind
     Denied,
     /// <summary>PCの設定や制限を変えられる道具。</summary>
     Tool,
+    /// <summary>アプリを入れる・更新するためのもの。管理者が行う。</summary>
+    Install,
     /// <summary>許可に入れられない場所にある。</summary>
     Place,
     /// <summary>許可してあるのに止まった。</summary>
@@ -43,6 +45,8 @@ internal sealed record StopReason(StopKind Kind, string Name, string? Owner = nu
         // 制限を変えられる道具でも、管理者が許可したものは「止めてある」と言わない。
         if (isPackage ? AppCatalog.IsPackageUsable(policy, target) : AppCatalog.IsPathUsable(policy, target))
             return new(StopKind.AllowedButStopped, name);
+        if (AppCatalog.LooksLikeInstall(target))
+            return new(StopKind.Install, name);
         if (restricted)
             return new(StopKind.Tool, name);
         if (!isPackage && AppLockerRestriction.UserLocationReason(target) is { } place)
@@ -64,6 +68,7 @@ internal sealed record StopReason(StopKind Kind, string Name, string? Owner = nu
         StopKind.Unknown => "どのアプリが止まったかは、Windows の記録から見分けられませんでした。",
         StopKind.Denied => "「仕事の範囲」で「使えない」に決めてあります。",
         StopKind.Tool => "PCの設定や制限を変えられる道具のため、止めてあります。",
+        StopKind.Install => "アプリを入れる・更新するためのものです。インストールと更新は管理者が行うため、止めてあります。このまま仕事を続けてください。",
         StopKind.AllowedButStopped => "許可してありますが、Windows が止めました。",
         StopKind.Place => "「アプリの許可」に入れられない場所にあるアプリです。",
         StopKind.PartOfAllowed => $"{Owner} は使えます。{Owner} が使おうとしたものが「アプリの許可」に入っていないため、Windows が止めました。",
@@ -81,6 +86,7 @@ internal sealed record StopReason(StopKind Kind, string Name, string? Owner = nu
         StopKind.Unknown => "どのアプリかは、見分けられませんでした",
         StopKind.Denied => "「使えない」に決めてあります",
         StopKind.Tool => "PCの設定を変えられる道具のため、止めています",
+        StopKind.Install => "入れる・更新するためのものは、管理者が行います",
         StopKind.AllowedButStopped => "許可してありますが、止まりました",
         StopKind.Place => "許可に入れられない場所にあります",
         StopKind.PartOfAllowed => $"{Owner} の一部のようです",

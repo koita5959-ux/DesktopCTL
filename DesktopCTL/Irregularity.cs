@@ -56,6 +56,9 @@ internal static class Irregularity
     {
         // 流れの記録がない分（前の版のもの、記録役が動いていないPC）は、窓が出た＝人が開いたと見る。
         var person = entries.Where(e => !e.Auto && e.Source is ByPerson or "").OrderBy(e => e.At).ToList();
+        if (reason.Kind == StopKind.Install)
+            return person.Count > 0 ? (Finding.Check, "人が、アプリを入れる・更新しようとして止まりました。仕事に要るものなら、管理者が固定を解除して行ってください。")
+                : (Finding.AsDecided, "アプリの更新が裏で動こうとしました。更新は管理者が行う決まりのとおり、止まっています。");
         if (person.Count > 0)
         {
             var retried = person.GroupBy(e => e.Opened.Length > 0 ? e.Opened : e.Target, StringComparer.OrdinalIgnoreCase)

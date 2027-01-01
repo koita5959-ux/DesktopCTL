@@ -674,6 +674,7 @@ public partial class MainForm
             fixArea.Controls.Add(notice);
             fixArea.Controls.Add(ButtonRow(btnFit));
         }
+        if (!isFixed) fixArea.Controls.Add(Note(PcState.Announce, gray: false));
         fixArea.Controls.Add(ButtonRow(btnFix, btnRestart, btnRelease));
         fixArea.Controls.Add(lblBusy);
         setBusy = message =>
@@ -766,6 +767,7 @@ public partial class MainForm
             var pending = current.Startup?.Pending ?? new();
             current.Startup = NewStartupChoice(StartupCheck.Load(), byHand: false);
             current.Startup.Pending = pending;
+            current.Startup.Allowed = current.Apps.Where(a => a.Allowed).Select(a => StartupPlan.KeyOf(a.Key)).Distinct().ToList();
         }
         current.StartupFixed = startupFixed;
         // Windowsの制限は固定と一緒に実際に止め、解除で取り除く（2026-12-17利用者合意）。

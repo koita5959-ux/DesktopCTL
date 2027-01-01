@@ -282,6 +282,14 @@ public partial class MainForm : Form
 
     private async Task<bool> SavePolicyCoreAsync(AdminPolicy policy, string purpose)
     {
+        bool wasFixed = SetupProgress.IsFixedHere(AdminPolicy.Load());
+        // 決めた結果を、PC状況の記録に反映する（2027-01-02利用者合意）。保存は待たせない。
+        void NotePcState()
+        {
+            if (_isAdminAccount || AdminPolicy.Load() is not { } saved) return;
+            var items = SignInItems.ReadAll();
+            _ = Task.Run(() => PcState.Update(saved, items, purpose, justFixed: !wasFixed && SetupProgress.IsFixedHere(saved)));
+        }
         try
         {
             // 自分の分を保存するときは、許可の画面を出す前に確かめる（書く側でも、もう一度確かめる）。
@@ -298,6 +306,7 @@ public partial class MainForm : Form
             {
                 policy.Save();
                 ExecutionLogger.Info($"{purpose}: 管理者の設定を直接保存");
+                NotePcState();
                 return true;
             }
 
@@ -315,6 +324,7 @@ public partial class MainForm : Form
                 ShowInFront("保存できませんでした。ログを確認してください。",
                     MessageBoxButtons.OK, MessageBoxIcon.Error, "policy not saved");
             }
+            else NotePcState();
             return ok;
         }
         catch (PolicyBlockedException ex)

@@ -208,6 +208,11 @@ public partial class MainForm
             }
             blockedTab.Text = $"実際に止まったもの（{blocked.Items.Count}）";
             timeline.AddRange(ChangeTimeline.Build(policy, record, changes, notices, blocked.Items, trials, support));
+            if (account != null)
+            {
+                timeline.AddRange(ChangeTimeline.FromPcState(PcState.Load(account)));
+                timeline.Sort((a, b) => b.At.CompareTo(a.At));
+            }
             foreach (var t in timeline)
                 timelineList.Items.Add(new ListViewItem(new[] { $"{t.At:MM/dd HH:mm}", t.What, t.Change, t.Now })
                 {

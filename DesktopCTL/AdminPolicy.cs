@@ -111,6 +111,10 @@ internal sealed class AdminPolicy
 
     public void Forget(string target) => Decisions.RemoveAll(d => IsMine(d, target));
 
+    /// <summary>「使わない」と決めた日時。target は、決めた相手の見分け。決めていなければ null。</summary>
+    public DateTime? LeftAt(Func<string, bool> target) => Decisions.Where(d => d.Answer == Decision.Leave &&
+        string.Equals(d.Account, ManagedAccount, StringComparison.OrdinalIgnoreCase) && target(d.Target)).Select(d => (DateTime?)d.At).Max();
+
     private bool IsMine(Decision d, string target) =>
         d.Target.Equals(target, StringComparison.OrdinalIgnoreCase) && string.Equals(d.Account, ManagedAccount, StringComparison.OrdinalIgnoreCase);
 

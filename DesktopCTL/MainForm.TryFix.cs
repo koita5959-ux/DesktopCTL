@@ -379,6 +379,7 @@ public partial class MainForm
         "\nどうするか：" + (i.Auto ? "仕事で使っていなければ、このままで構いません。「選んだものを直す」で「使わない」を選ぶと、下の「これまでの扱い」へ移ります。"
             : i.Reason?.CanUse == true ? "「選んだものを直す」を押して、使えるようにするか、使わないかを決めます。"
             : i.Reason?.Kind == StopKind.Tool ? "止めたままで構いません。「選んだものを直す」で確認済みにします。この仕事にどうしても要るときだけ、「アプリの許可」で選べます。"
+            : i.Reason?.Kind == StopKind.Install ? "止めたままで構いません。要るときは、固定を解除し、管理者のアカウントで入れるか更新してください。「選んだものを直す」で確認済みにします。"
             : i.Reason?.PlaceNote is { } place ? $"使えるようにはできません（{place}）。「選んだものを直す」で確認済みにします。"
             : "「選んだものを直す」を押すと、できることを見られます。");
 
@@ -582,7 +583,7 @@ public partial class MainForm
             ({ Kind: FixItem.ItemKind.Used }, FixAnswer.Keep) => $"{i.Name}：使えるまま",
             ({ Kind: FixItem.ItemKind.Stop, Auto: true }, FixAnswer.Leave) => $"{i.Name}：止めたまま（お知らせも出しません" + (BackgroundAppFixer.Covers(i.Target) ? "。Windows が自動で動かすのも止めます）" : "）"),
             ({ Kind: FixItem.ItemKind.Stop, Reason.Kind: not StopKind.AllowedButStopped }, FixAnswer.Leave) when BackgroundAppFixer.Covers(i.Target) => $"{i.Name}：止めたまま（Windows が自動で動かすのも止めます）",
-            ({ Kind: FixItem.ItemKind.Stop }, FixAnswer.Leave) or ({ Kind: FixItem.ItemKind.Stop, Reason.Kind: StopKind.Tool or StopKind.Place }, FixAnswer.Noted) => $"{i.Name}：止めたまま",
+            ({ Kind: FixItem.ItemKind.Stop }, FixAnswer.Leave) or ({ Kind: FixItem.ItemKind.Stop, Reason.Kind: StopKind.Tool or StopKind.Place or StopKind.Install }, FixAnswer.Noted) => $"{i.Name}：止めたまま",
             (_, FixAnswer.Leave) => $"{i.Title}：このまま",
             (_, FixAnswer.Later) => $"{i.Title}：あとで決める",
             _ => ""

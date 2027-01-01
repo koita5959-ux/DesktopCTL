@@ -1034,6 +1034,36 @@ internal sealed class AppPermissionPanel : UserControl
         return result;
     }
 
+    /// <summary>
+    /// 今この一覧に並ぶ、入っているアプリ（PcState が、増えた・なくなったを見るため）。一覧と同じ読み方をし、ここで決められないものを
+    /// 「まだ決めていない」と言わないようにする。Windows の部品を使うため、専用のスレッドで読む。
+    /// </summary>
+    internal static List<(string Key, string Name)> Listed()
+    {
+        var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Exception? problem = null;
+        bool done = false;
+        var reader = new Thread(() =>
+        {
+            try
+            {
+                var (store, desktop) = EnumerateAllApps();
+                if (store.Count == 0) throw new IOException("「すべてのアプリ」の一覧を読めなかった");
+                foreach (var folder in new[] { Environment.SpecialFolder.CommonPrograms, Environment.SpecialFolder.Programs })
+                    foreach (var (target, name, _) in EnumerateShortcuts(Environment.GetFolderPath(folder), desktop)) found.TryAdd(Normalize(target), name);
+                foreach (var (aumid, name) in store) found.TryAdd(aumid, name);
+                foreach (var (exe, name, folder) in InstalledApps.Registered())
+                    if (!found.Keys.Any(k => AppCatalog.IsUnder(k, Normalize(folder))) && AppCatalog.CompanionFolder(exe) != null) found.TryAdd(Normalize(exe), name);
+                done = true;
+            }
+            catch (Exception ex) { problem = ex; }
+        }) { IsBackground = true };
+        reader.SetApartmentState(ApartmentState.STA);
+        reader.Start();
+        if (!reader.Join(15000) || !done) throw new IOException(problem?.Message ?? "15秒で読み終わらなかった");
+        return found.Select(f => (f.Key, f.Value)).ToList();
+    }
+
     // ===== 並べ替え =====
 
     private void SortBy(int column, bool keepDirection = false)

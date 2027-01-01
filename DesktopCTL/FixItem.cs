@@ -99,19 +99,21 @@ internal sealed class FixItem
             if (auto) (finding, why) = (Finding.Quiet, "人が開いたものではなく、裏で自動で動こうとしただけです。");
             // 登録された起動項目と、Windows が自分で動かすもの。「スタートアップ」で見せてあり、決めることはない（お知らせの記録には残る。
             // 企画_スタートアップ 4章）。控えたときになかったものだけは、決めてもらう。
-            bool added = entries.Any(e => e.NewItem && e.At > policy.Startup?.SavedAt);
+            var newer = entries.Where(e => e.NewItem && e.At > policy.Startup?.SavedAt).ToList();
+            // 増えたものが出てくる前に決めた「使わない」は、その増えたものへの答えではない（同じ PowerShell で動く、別の台本など）。
+            bool added = newer.Count > 0 && !(policy.LeftAt(t => t.Equals(first.Target, StringComparison.OrdinalIgnoreCase)) >= newer.GroupBy(e => e.SignIn).Max(g => g.Min(e => e.At)));
             bool startup = auto && !added && (entries.All(e => e.SignIn.Length > 0) ||
                 entries.All(e => e.SignIn.Length > 0 || e.Source == Irregularity.ByWindows) && !StartupPlan.IsNewOther(policy.Startup, first.Target));
             if (added)
             {
                 auto = false;
-                (finding, why) = (Finding.Check, $"「スタートアップ」を決めたあとに、新しく増えた起動項目です（{entries.First(e => e.NewItem).SignIn}）。だれが、何のために入れたかを確かめてください。");
+                (finding, why) = (Finding.Check, $"「スタートアップ」を決めたあとに、新しく増えた起動項目です（{newer.MaxBy(e => e.At)!.SignIn}）。だれが、何のために入れたかを確かめてください。");
             }
             items.Add(new FixItem
             {
                 Kind = ItemKind.Stop, Key = group.Key, Target = first.Target, Name = reason.Name, Times = times, Reason = reason, Auto = auto, Finding = finding, Why = why, Story = StoryOf(entries), Cause = CauseOf(entries), Back = added || entries.All(e => e.Source == Irregularity.ByApp),
                 Known = added ? "新しく増えた起動項目" : auto ? "裏で自動で動こうとしたもの" : reason.Short,
-                Decided = startup ? "止めたまま" : first.Target.Length > 0 && reason.Kind != StopKind.AllowedButStopped && policy.HasDecision(first.Target, Decision.Leave)
+                Decided = startup ? "止めたまま" : !added && first.Target.Length > 0 && reason.Kind != StopKind.AllowedButStopped && policy.HasDecision(first.Target, Decision.Leave)
                     ? auto ? "このまま" : "使わない" : null
             });
         }
@@ -288,6 +290,7 @@ internal sealed class FixDraft
             }
             else if (StartupPlan.OwnerOf(draft.Policy, program) is { } owner && draft.ChangeApp(owner.Key, false) is { } why) return (draft, why);
         }
+        next.Allowed = draft.Policy.Apps.Where(a => a.Allowed).Select(a => StartupPlan.KeyOf(a.Key)).Distinct().ToList();
         draft.Policy.Startup = next;
         return (draft, null);
     }

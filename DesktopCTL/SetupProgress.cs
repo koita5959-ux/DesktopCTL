@@ -25,6 +25,7 @@ internal static class SetupProgress
     {
         Apps => policy?.Apps.Count > 0 && record?.UpdatedAt > (policy.AppsSavedAt ?? policy.UpdatedAt),
         Range => policy?.RangeSavedAt != null && record?.UpdatedAt > policy.RangeSavedAt,
+        "スタートアップ" => policy?.Startup?.ByHand == true && record?.UpdatedAt > policy.Startup.SavedAt,
         _ => false
     };
 
@@ -79,6 +80,8 @@ internal static class SetupProgress
         }
         // 再起動してから気づくのではなく、固定する前に分かるようにする（2027-01-01利用者合意）。許可するかは聞かない。
         var stopped = SignInItems.Stopped(SignInItems.Read(), policy);
+        if (MainForm.CountNewStartup(policy) is > 0 and var added)
+            list.Add(new("スタートアップ", State.Notice, $"{added} 件が、前に決めたあとに新しく増えています（「スタートアップ」で確かめられます）"));
         if (SignInItems.Risk(stopped, record) != null)
             list.Add(new(SignIn, State.Notice, "固定すると、記録した画面が開けなくなるかもしれません（下の説明）", Warn: true));
         else if (stopped.Count > 0)

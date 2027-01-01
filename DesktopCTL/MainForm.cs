@@ -576,7 +576,7 @@ public partial class MainForm : Form
             var signInItems = SignInItems.Read();
             SignInItems.Log("画面の記録", signInItems, AdminPolicy.Load(), profile);
             string signInRisk = SignInItems.Risk(SignInItems.Stopped(signInItems, AdminPolicy.Load()), profile) is { } risk
-                ? "\n\n※" + risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすことをおすすめします。" : string.Empty;
+                ? "\n\n※" + risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすことをおすすめします。起動テストのあとに、左の「スタートアップ」でも確かめられます。" : string.Empty;
             ShowInFront($"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。{signInRisk}", MessageBoxButtons.OK, MessageBoxIcon.Information, "record saved");
 
             // 固定中なら、タスクバーの並びも新しい記録から作り直す（段階A。次の起動から反映）。

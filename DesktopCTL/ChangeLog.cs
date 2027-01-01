@@ -13,7 +13,7 @@ namespace DesktopCTL;
 internal static class ChangeLog
 {
     public const string KindApp = "アプリの許可", KindRange = "仕事の範囲", KindFix = "起動の固定", KindAccount = "起動アカウント",
-        KindDecision = "お知らせの扱い", KindRecord = "画面の記録";
+        KindDecision = "お知らせの扱い", KindRecord = "画面の記録", KindStartup = "スタートアップ";
     private const int MaxEntries = 2000;
 
     public sealed class Entry
@@ -106,6 +106,8 @@ internal static class ChangeLog
         CompareApps(before, after, Changed);
         CompareRange(before.Range, after.Range, Changed);
         CompareDecisions(before, after, Changed);
+        static string Startup(StartupChoice? s) => s == null ? "まだなし" : $"{s.SavedAt:yyyy/MM/dd HH:mm}　起動項目 {s.Known.Count} 件";
+        Changed(KindStartup, after.Startup?.ByHand == true ? "スタートアップの決定" : "スタートアップの控え", Startup(before.Startup), Startup(after.Startup));
         Changed(KindFix, "起動の固定", before.StartupFixed ? "固定中" : "解除中", after.StartupFixed ? "固定中" : "解除中");
         return result;
     }

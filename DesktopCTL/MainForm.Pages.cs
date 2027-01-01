@@ -117,6 +117,7 @@ public partial class MainForm
         else if (CanManage)
         {
             _pages.Add(("画面の記録", BuildRecordPage));
+            _pages.Add((StartupTitle, BuildStartupPage));
             _pages.Add(("アプリの許可", () => new AppPermissionPanel(async p =>
             {
                 p.Before = null;   // 古い形へ戻して、今の設定と食い違うのを防ぐ。
@@ -152,15 +153,16 @@ public partial class MainForm
         ExecutionLogger.Info($"MainForm: 画面を表示 account={account} adminAccount={_isAdminAccount} unlocked={_adminUnlocked}");
     }
 
-    /// <summary>「アプリの許可」に保存していない変更があれば、移る前に知らせる。移らないなら、選択を元の画面へ戻して true（2026-12-29利用者合意）。</summary>
+    /// <summary>「アプリの許可」か「スタートアップ」に保存していない変更があれば、移る前に知らせる。移らないなら、選択を元の画面へ戻して true（2026-12-29利用者合意）。</summary>
     private bool StaysForUnsaved()
     {
-        if (_currentPage < 0 || _nav.SelectedIndex < 0 || _nav.SelectedIndex == _currentPage ||
-            _content.Controls.OfType<AppPermissionPanel>().FirstOrDefault() is not { HasUnsaved: true })
+        if (_currentPage < 0 || _nav.SelectedIndex < 0 || _nav.SelectedIndex == _currentPage) return false;
+        bool startup = _pages[_currentPage].Title == StartupTitle && _startupChoices.Count > 0;
+        if (!startup && _content.Controls.OfType<AppPermissionPanel>().FirstOrDefault() is not { HasUnsaved: true })
             return false;
-        bool leaves = MessageBox.Show(this, "「アプリの許可」は、まだ保存していません。\nこのまま移ると、変えたチェックは消えます。\n\n保存しないで移りますか？",
+        bool leaves = MessageBox.Show(this, $"「{_pages[_currentPage].Title}」は、まだ保存していません。\nこのまま移ると、{(startup ? "選んだ内容" : "変えたチェック")}は消えます。\n\n保存しないで移りますか？",
             Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
-        ExecutionLogger.Info($"MainForm: アプリの許可を保存していないと知らせた 移る={leaves}");
+        ExecutionLogger.Info($"MainForm: {_pages[_currentPage].Title}を保存していないと知らせた 移る={leaves}");
         if (leaves) return false;
         _nav.SelectedIndex = _currentPage;
         return true;
@@ -207,7 +209,7 @@ public partial class MainForm
 
     /// <summary>「画面の記録」から、起動テストが要る先の画面へ進んだか。</summary>
     internal static bool SkipsLaunchTest(string from, string to) =>
-        from is "画面の記録" &&
+        from is "画面の記録" or StartupTitle &&
         to is "アプリの許可" or "仕事の範囲" or "起動の固定";
 
     /// <summary>起動テストがまだなら、先に行うよう知らせる（2026-12-28利用者の依頼。画面の中の案内だけでは伝わらなかった）。画面はそのまま見られる。</summary>
@@ -236,6 +238,7 @@ public partial class MainForm
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
         _reviewPages = _pages.Select(p => p.Title).Where(t => SetupProgress.NeedsReview(policy, record, t)).ToHashSet();
+        _newStartup = CountNewStartup(policy);
         _newNotices = SetupProgress.CanFixHere(policy) ? NewNotices(policy!, TrialsHere()).Count(i => i.Finding <= Finding.Check) : 0;
         _nav.Invalidate();
     }
@@ -256,7 +259,7 @@ public partial class MainForm
         TextRenderer.DrawText(e.Graphics, _nav.Items[e.Index].ToString(), font, textBounds, Color.Black,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left);
         string title = _nav.Items[e.Index].ToString()!;
-        string mark = _reviewPages.Contains(title) ? "見直し" : title == TryFixTitle && _newNotices > 0 ? $"新しい {_newNotices}件" : string.Empty;
+        string mark = _reviewPages.Contains(title) ? "見直し" : title == TryFixTitle && _newNotices > 0 ? $"新しい {_newNotices}件" : title == StartupTitle && _newStartup > 0 ? $"新しい {_newStartup}件" : string.Empty;
         if (mark.Length == 0) return;
         int left = textBounds.Left + TextRenderer.MeasureText(e.Graphics, title, font).Width;
         using var small = new Font(Font.FontFamily, Font.Size - 0.75F);
@@ -481,7 +484,9 @@ public partial class MainForm
             next.Text = test is not { Entries.Count: > 0 }
                 ? "次は「起動テスト」を押して、元どおりに開くかを確かめてください。"
                 : test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal) == record.Entries.Count
-                    ? "記録と起動テストが完了しました。左の「アプリの許可」へ進んでください。"
+                    ? SignInItems.Risk(SignInItems.Stopped(SignInItems.Read(), AdminPolicy.Load()), record) != null
+                        ? "記録と起動テストが完了しました。起動のときに動くものを使う画面があるため、左の「スタートアップ」へ進んでください。"
+                        : "記録と起動テストが完了しました。左の「アプリの許可」へ進んでください。"
                     : "記録どおりに開かないものがあります。画面を整えて記録しなおすか、問題なければ「アプリの許可」へ進んでください。";
         }
         else
@@ -647,7 +652,7 @@ public partial class MainForm
             if (SignInItems.Risk(signIn, record) is { } risk)
             {
                 var warn = NoticeLabel();
-                warn.Text = risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすと、この心配はなくなります。";
+                warn.Text = risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすと、この心配はなくなります。起動のときに何が準備されているかは、左の「スタートアップ」で確かめられます。";
                 warn.Visible = true;
                 fixArea.Controls.Add(warn);
             }
@@ -755,6 +760,13 @@ public partial class MainForm
         var current = (startupFixed ? AdminPolicy.Load() : AdminPolicy.LoadActive()) ?? new AdminPolicy();
         if (startupFixed)
             current.ManagedAccount = AccountRole.CurrentAccountName;
+        // 「スタートアップ」を決めていなければ、今の登録だけを控える。あとから増えたものを見分けるため。
+        if (startupFixed && current.Startup?.ByHand != true)
+        {
+            var pending = current.Startup?.Pending ?? new();
+            current.Startup = NewStartupChoice(StartupCheck.Load(), byHand: false);
+            current.Startup.Pending = pending;
+        }
         current.StartupFixed = startupFixed;
         // Windowsの制限は固定と一緒に実際に止め、解除で取り除く（2026-12-17利用者合意）。
         current.RestrictionEnforced = startupFixed;

@@ -19,6 +19,7 @@ internal sealed class AppPermissionPanel : UserControl
     private const string SourceSystem = "system";
     private const string SourceBasic = "basic";
     private const string SourceInstalled = "installed";
+    private const string SourceStartup = "startup";
     /// <summary>前の記録にあって、今の記録にはないもの。</summary>
     private const string SourcePast = "past";
 
@@ -763,6 +764,15 @@ internal sealed class AppPermissionPanel : UserControl
         foreach (var (alias, owner) in aliasOwners)
             if (saved.TryGetValue(alias, out bool aliasAllowed) && aliasAllowed)
                 saved[owner] = true;
+        // 「スタートアップ」で先に「続ける」と決めたもの。最初の保存で、アプリの許可になる。
+        if (policy.Apps.Count == 0)
+            foreach (var program in policy.Startup?.Pending ?? new())
+            {
+                if (FixDraft.KeyFor(program, policy.Apps) is not { } found) continue;
+                string key = candidates.Keys.FirstOrDefault(k => AppCatalog.IsSameProgram(k, Normalize(found))) ?? Normalize(found);
+                if (!candidates.ContainsKey(key)) candidates[key] = new Candidate(key, AppNames.Of(program), SourceStartup, key, AppCatalog.CategoryOf(key));
+                saved[key] = true;
+            }
         var remembered = candidates.Values.Where(c => c.Source == SourceRemembered).ToList();
         if (recordedAgain)
             saved = KeepHumanChanges(policy.Apps, saved, remembered.Select(c => c.Key).ToList());
@@ -858,6 +868,7 @@ internal sealed class AppPermissionPanel : UserControl
         SourceBasic => "基本の道具",
         SourcePast => "前の記録",
         SourceInstalled => "インストールの登録",
+        SourceStartup => "スタートアップ",
         _ => "スタートメニュー"
     };
 
@@ -1134,6 +1145,7 @@ internal sealed class AppPermissionPanel : UserControl
         policy.Apps = apps;
         policy.AppsSavedAt = DateTime.Now;
         policy.AppsTriedAt = _triedAt;
+        policy.Startup?.Pending.Clear();   // ここからは、アプリの許可が正。
         if (lifted.Count > 0)
         {
             foreach (var a in lifted)

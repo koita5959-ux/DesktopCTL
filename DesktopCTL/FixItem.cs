@@ -86,7 +86,8 @@ internal sealed class FixItem
             var times = group.Select(n => n.At).OrderBy(t => t).ToList();
             if (first.Kind == NoticeLog.KindScreen)
             {
-                items.Add(new FixItem { Kind = ItemKind.Screen, Key = group.Key, Name = first.AppId.Length > 0 ? AppNames.Of(first.AppId, first.Name, policy.Apps) : first.Name, Target = first.Target, Times = times, Known = "PCの起動のときに、開けませんでした", Finding = Finding.Need, Why = "記録した画面を、PCの起動のときに開けませんでした。" });
+                string hint = SignInItems.HintFor(first.Target, policy);
+                items.Add(new FixItem { Kind = ItemKind.Screen, Key = group.Key, Name = first.AppId.Length > 0 ? AppNames.Of(first.AppId, first.Name, policy.Apps) : first.Name, Target = first.Target, Times = times, Known = "PCの起動のときに、開けませんでした", Finding = Finding.Need, Why = "記録した画面を、PCの起動のときに開けませんでした。" + hint });
                 continue;
             }
             var reason = StopReason.Of(policy, first.Target);
@@ -96,13 +97,21 @@ internal sealed class FixItem
             var entries = group.ToList();
             var (finding, why) = Irregularity.Judge(entries, reason);
             if (auto) (finding, why) = (Finding.Quiet, "人が開いたものではなく、裏で自動で動こうとしただけです。");
-            // サインインの台本が、道具を使おうとしただけのもの。固定する前に見せてあり、決めることはない（お知らせの記録には残る）。
-            bool script = auto && reason.Kind == StopKind.Tool && entries.All(e => e.SignIn.Length > 0);
+            // 登録された起動項目と、Windows が自分で動かすもの。「スタートアップ」で見せてあり、決めることはない（お知らせの記録には残る。
+            // 企画_スタートアップ 4章）。控えたときになかったものだけは、決めてもらう。
+            bool added = entries.Any(e => e.NewItem && e.At > policy.Startup?.SavedAt);
+            bool startup = auto && !added && (entries.All(e => e.SignIn.Length > 0) ||
+                entries.All(e => e.SignIn.Length > 0 || e.Source == Irregularity.ByWindows) && !StartupPlan.IsNewOther(policy.Startup, first.Target));
+            if (added)
+            {
+                auto = false;
+                (finding, why) = (Finding.Check, $"「スタートアップ」を決めたあとに、新しく増えた起動項目です（{entries.First(e => e.NewItem).SignIn}）。だれが、何のために入れたかを確かめてください。");
+            }
             items.Add(new FixItem
             {
-                Kind = ItemKind.Stop, Key = group.Key, Target = first.Target, Name = reason.Name, Times = times, Reason = reason, Auto = auto, Finding = finding, Why = why, Story = StoryOf(entries), Cause = CauseOf(entries), Back = entries.All(e => e.Source == Irregularity.ByApp),
-                Known = auto ? "裏で自動で動こうとしたもの" : reason.Short,
-                Decided = script ? "止めたまま" : first.Target.Length > 0 && reason.Kind != StopKind.AllowedButStopped && policy.HasDecision(first.Target, Decision.Leave)
+                Kind = ItemKind.Stop, Key = group.Key, Target = first.Target, Name = reason.Name, Times = times, Reason = reason, Auto = auto, Finding = finding, Why = why, Story = StoryOf(entries), Cause = CauseOf(entries), Back = added || entries.All(e => e.Source == Irregularity.ByApp),
+                Known = added ? "新しく増えた起動項目" : auto ? "裏で自動で動こうとしたもの" : reason.Short,
+                Decided = startup ? "止めたまま" : first.Target.Length > 0 && reason.Kind != StopKind.AllowedButStopped && policy.HasDecision(first.Target, Decision.Leave)
                     ? auto ? "このまま" : "使わない" : null
             });
         }
@@ -255,6 +264,32 @@ internal sealed class FixDraft
             default:
                 return null;
         }
+    }
+
+    /// <summary>
+    /// 「スタートアップ」で変えた分を、設定の写しに当てる（保存はしない）。「続ける」の正はアプリの許可だけなので、許可の一覧を直す。
+    /// 許可をまだ一度も保存していないときは、一覧が空で判定できないため、Pending に預ける。
+    /// </summary>
+    public static (FixDraft Draft, string? Why) ForStartup(AdminPolicy policy, Profile? record, PcLayout layout, IReadOnlyDictionary<string, bool> choices, StartupChoice next)
+    {
+        var draft = new FixDraft(policy, record, layout);
+        next.Pending = policy.Startup?.Pending.ToList() ?? new();
+        foreach (var (program, keep) in choices)
+        {
+            if (keep && StartupPlan.WhyNotKeep(draft.Policy, program, draft.Plan(draft.Policy).Rows()) is { } cannot) return (draft, cannot);
+            if (policy.Apps.Count == 0)
+            {
+                next.Pending.RemoveAll(p => AppComposition.SamePath(p, program));
+                if (keep) next.Pending.Add(program);
+            }
+            else if (keep)
+            {
+                if (draft.Use(program, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { program }) is { } why) return (draft, why);
+            }
+            else if (StartupPlan.OwnerOf(draft.Policy, program) is { } owner && draft.ChangeApp(owner.Key, false) is { } why) return (draft, why);
+        }
+        draft.Policy.Startup = next;
+        return (draft, null);
     }
 
     private string? ChangeApp(string key, bool usable)

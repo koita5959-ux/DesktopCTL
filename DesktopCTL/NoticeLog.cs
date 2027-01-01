@@ -59,6 +59,8 @@ internal static class NoticeLog
         public bool Vanished { get; set; }
         /// <summary>サインインのときに動くように登録されたものなら、その名前（SignInItems）。</summary>
         public string SignIn { get; set; } = string.Empty;
+        /// <summary>「スタートアップ」を決めたあとに、新しく増えた起動項目か。</summary>
+        public bool NewItem { get; set; }
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()

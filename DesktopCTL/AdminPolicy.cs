@@ -98,6 +98,8 @@ internal sealed class AdminPolicy
     public BeforeFix? Before { get; set; }
     /// <summary>あとから開けたものの控え（OpenedStep）。判定には使わない。ここにない許可は、はじめに決めたもの。</summary>
     public List<OpenedStep> Opened { get; set; } = new();
+    /// <summary>「スタートアップ」で決めたこと（StartupPlan）。一度も決めていなければ null。</summary>
+    public StartupChoice? Startup { get; set; }
 
     public bool HasDecision(string target, string answer) => Decisions.Any(d => d.Answer == answer && IsMine(d, target));
 
@@ -424,7 +426,7 @@ internal sealed class AdminPolicy
     {
         nameof(Apps), nameof(AppsSavedAt), nameof(AppsTriedAt),
         nameof(Range), nameof(RangeSavedAt), nameof(RangeRows), nameof(RangeEntrances), nameof(RangeAutoPlaces), nameof(RangeSentence),
-        nameof(Decisions), nameof(Before), nameof(Opened)
+        nameof(Decisions), nameof(Before), nameof(Opened), nameof(Startup)
     }.Select(n => typeof(AdminPolicy).GetProperty(n)!).ToArray();
 
     /// <summary>人ごとの分を、from のものに置きかえる（null は、まだ何も決めていない状態）。</summary>

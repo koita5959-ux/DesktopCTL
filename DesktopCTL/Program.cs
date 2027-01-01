@@ -166,6 +166,13 @@ static class Program
             return;
         }
 
+        // 「スタートアップ」の控え（StartupCheck 参照）。「確かめなおす（再起動）」のあとのサインインで、1回だけ動く。
+        if (args.Length >= 2 && args[1] == StartupCheck.Argument)
+        {
+            StartupCheck.Run();
+            return;
+        }
+
         AppPaths.Initialize();
         ExecutionLogger.Info($"=== Main開始: args=[{string.Join(", ", args)}] version={typeof(Program).Assembly.GetName().Version} ===");
         ExecutionLogger.Detail(() => $"環境 account={AccountRole.CurrentAccountName} elevated={AccountRole.IsElevated()} os={Environment.OSVersion.Version} " +

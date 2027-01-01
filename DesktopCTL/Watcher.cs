@@ -128,7 +128,7 @@ internal sealed class Watcher
     private void RunCore()
     {
         ExecutionLogger.Info($"Watcher: === 見守り役の開始 version={Program.DisplayName} サインイン={_signedIn:HH:mm:ss} 拾い始め={_since:HH:mm:ss} ===");
-        _signInItems = SignInItems.Read();
+        _signInItems = SignInItems.ReadAll();
         SignInItems.Log("見守り役の開始", _signInItems, _policy, null);
         NoticeLog.Trim();
         SupportLog.Trim();
@@ -188,6 +188,7 @@ internal sealed class Watcher
                 if (!wanted) return;
             }
             if (round % 2 == 0) Guard("見立て", SettleStops);
+            if (!_resultNoted && DateTime.Now - _signedIn >= TimeSpan.FromSeconds(StartupCheck.Seconds)) Guard("起動の結果", NoteStartup);
             Guard("知らせ", ShowNext);
             // サインインの直後の混み合う間を避けて1分後と、そのあとは6時間ごと。
             if (round % 43200 == 120) Guard("版", () => SupportLog.NoteVersions(_policy));
@@ -195,6 +196,15 @@ internal sealed class Watcher
             round++;
             _stop.WaitOne(PollMs);
         }
+    }
+
+    private bool _resultNoted;
+
+    /// <summary>サインインから2分後に1回だけ、「スタートアップ」の○△を残す。途中から動き始めたとき（固定した直後など）は、起動の結果ではないため残さない。</summary>
+    private void NoteStartup()
+    {
+        _resultNoted = true;
+        if (_startedAt - _signedIn < TimeSpan.FromSeconds(StartupCheck.Seconds)) StartupCheck.NoteResult(_policy);
     }
 
     private readonly Dictionary<string, string> _lastErrors = new();
@@ -402,6 +412,18 @@ internal sealed class Watcher
             entry.Source = Irregularity.ByPerson;
             if (StopOf(block) is { Rooted: true } stop) (entry.Opened, entry.OpenedAt) = (stop.Opened, stop.RootAt);
         }
+        // 登録された起動項目と、Windows が自分で動かすものは、止まっても窓を出さない（企画_スタートアップ 4章）。新しく増えたものは知らせる。
+        bool startup = false;
+        if (block != null && StopOf(block) is { } line)
+        {
+            var registered = RegisteredOf(line);
+            if (registered != null || !dialog.ByHand && Irregularity.SourceOf(line, IsAuto(line)).Source == Irregularity.ByWindows)
+            {
+                (entry.Auto, entry.Source, entry.Opened) = (true, Irregularity.ByWindows, string.Empty);
+                if (registered != null) NoteRegistered(entry, registered);
+                startup = registered != null ? !entry.NewItem : !StartupPlan.IsNewOther(_policy.Startup, block.Target);
+            }
+        }
         // 「試して直す」で「使わない」「このまま」に決めたもの。自動で動いただけなら窓を出さず、そうでなければ短い知らせにする。
         entry.Decided = block != null && reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave);
         // 人が開こうとしたものは毎回知らせる（2026-12-28 利用者の指摘。2回目から何も出ず、止まった理由が分からなかった）。
@@ -410,9 +432,10 @@ internal sealed class Watcher
         bool first = _shown.Add(key);
         bool waiting = _queue.Any(q => KeyOf(q.Target, q.WindowTitle).Equals(key, StringComparison.OrdinalIgnoreCase));
         lock (_open) waiting |= _open.Contains(key, StringComparer.OrdinalIgnoreCase);
-        entry.Shown = !(entry.Decided && entry.Auto) && !waiting && (first || dialog.ByHand);
+        entry.Shown = !startup && !(entry.Decided && entry.Auto) && !waiting && (first || dialog.ByHand && !entry.NewItem);
         NoticeLog.Add(entry);
         string how = entry.Shown ? "知らせる"
+            : startup ? "記録だけ（起動項目か、Windows が自分で動かすもの）"
             : entry.Decided && entry.Auto ? "記録だけ（このままに決めてある）"
             : waiting ? "記録だけ（同じ知らせが出ている）" : "記録だけ（このサインインで知らせ済み）";
         ExecutionLogger.Info($"Watcher: {how} {name} target={entry.Target} 窓=「{dialog.Title}」 " +
@@ -466,20 +489,46 @@ internal sealed class Watcher
     /// サインインのときの自動の起動か。サインインから1分以内で、開く直前に人が触っていないもの。
     /// 登録されたものは、そのとき人が別の所を触っていても、自動と見る（2027-01-01 標準_B 実機。台本を、人が開いたものと取り違えた）。
     /// </summary>
-    private bool IsAuto(FlowLine line) => RegisteredOf(line) != null || line.Rooted && line.RootAt - _signedIn < TimeSpan.FromSeconds(60) &&
+    private bool IsAuto(FlowLine line) => RegisteredOf(line) != null || Repeats(line, false) || line.Rooted && line.RootAt - _signedIn < TimeSpan.FromSeconds(60) &&
         !_inputs.Any(i => i >= line.RootAt.AddSeconds(-3) && i <= line.RootAt.AddSeconds(0.5));
 
     private List<SignInItems.Item> _signInItems = new();
 
-    /// <summary>サインインから2分以内に動いた、登録されたもの（登録されたものは、少し遅れて順に動く）。</summary>
+    /// <summary>
+    /// 登録されたものが動いたか。サインインから2分以内（登録されたものは、少し遅れて順に動く）か、そのあとも決まった間隔で
+    /// 繰り返しているもの（2027-01-01 標準_B 実機。30秒ごとに止まるものを、毎回、人が開いたものと取り違えた）。
+    /// </summary>
     private SignInItems.Item? RegisteredOf(FlowLine line) =>
-        line.Rooted && line.RootAt - _signedIn < TimeSpan.FromMinutes(2) ? SignInItems.Match(_signInItems, line) : null;
+        line.Rooted && (line.RootAt - _signedIn < TimeSpan.FromMinutes(2) || Repeats(line, true)) ? SignInItems.Match(_signInItems, line) : null;
+
+    /// <summary>開かれたものごとの、始まった時刻（新しい10回）。</summary>
+    private readonly Dictionary<string, List<DateTime>> _rootStarts = new();
+
+    private static string RootKey(FlowLine line) => StartupPlan.KeyOf(line.Chain[^1]) + "|" + line.Opened.ToUpperInvariant();
+
+    private bool Repeats(FlowLine line, bool registered) =>
+        line.Rooted && _rootStarts.TryGetValue(RootKey(line), out var starts) && starts.Contains(line.RootAt) && StartupPlan.Repeats(starts, registered);
+
+    /// <summary>登録された起動項目の名前と、新しく増えたものかを、お知らせに書く。</summary>
+    private void NoteRegistered(NoticeLog.Entry entry, SignInItems.Item registered)
+    {
+        entry.SignIn = registered.Label;
+        entry.NewItem = StartupPlan.IsNew(_policy.Startup, registered);
+        entry.Reason += $"\nサインインのときに自動で動くように登録された「{registered.Label}」が動こうとして、止まりました。" +
+                        (entry.NewItem ? "\n「スタートアップ」を決めたあとに、新しく増えた起動項目です。" : "");
+    }
 
     private void PollFlow()
     {
         foreach (var line in _flow.Next().Where(l => l.At >= _since && l.Chain.Count > 0))
         {
             _stops.Add((line, DateTime.Now));
+            if (line.Rooted)
+            {
+                if (!_rootStarts.TryGetValue(RootKey(line), out var starts)) _rootStarts[RootKey(line)] = starts = new();
+                if (!starts.Contains(line.RootAt)) starts.Add(line.RootAt);
+                if (starts.Count > 10) starts.RemoveAt(0);
+            }
             ExecutionLogger.Detail(() => $"Watcher: 流れ {line.At:HH:mm:ss.fff} {string.Join(" ← ", line.Chain.Select(Path.GetFileName))} 開いたもの={line.Opened} 開いた時刻={(line.Rooted ? $"{line.RootAt:HH:mm:ss.fff}" : "-")} 自動={IsAuto(line)}");
         }
     }
@@ -559,11 +608,7 @@ internal sealed class Watcher
                 Caller = source == Irregularity.ByApp ? AppNames.Of(caller, apps: _policy.Apps) : string.Empty,
                 Decided = reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave)
             };
-            if (RegisteredOf(line) is { } registered)
-            {
-                entry.SignIn = registered.Label;
-                entry.Reason += $"\nサインインのときに自動で動くように登録された「{registered.Label}」が動こうとして、止まりました。";
-            }
+            if (RegisteredOf(line) is { } registered) NoteRegistered(entry, registered);
             if (line.Rooted) entry.OpenedAt = line.RootAt;
             if (source == Irregularity.ByPerson) entry.Opened = line.Opened.Length > 0 ? line.Opened : line.Chain.Count > 1 ? line.Chain[^1] : string.Empty;
             entry.Auto = source == Irregularity.ByWindows || source == Irregularity.ByApp && block.At - _signedIn < TimeSpan.FromSeconds(60);
@@ -575,7 +620,10 @@ internal sealed class Watcher
             // 裏のものは同じことを何度も繰り返すため、1つにつき、このサインインで10件まで。
             string key = $"{entry.Source}|{entry.Caller}|{entry.Target}";
             if ((_backs[key] = _backs.GetValueOrDefault(key) + 1) > MaxSameBack) continue;
-            Write(entry, "一覧にだけ出す");
+            // 新しく増えた起動項目は、このサインインで1回だけ知らせる。
+            entry.Shown = entry.NewItem && !entry.Decided && _shown.Add(KeyOf(entry.Target, entry.WindowTitle));
+            Write(entry, entry.Shown ? "新しく増えた起動項目として知らせる" : "一覧にだけ出す");
+            if (entry.Shown) _queue.Add(entry);
         }
         if (person.Count == 0) return;
         // 1回の出来事で、知らせの窓は1つ。決めていないものを先に出す。すべて決めてあれば、開いたもの自体は動くため、窓は出さない。

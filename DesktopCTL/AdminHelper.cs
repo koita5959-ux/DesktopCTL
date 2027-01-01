@@ -150,6 +150,16 @@ internal sealed class AdminHelper : IDisposable
         return reply != null && reply.StartsWith("OK ", StringComparison.Ordinal) ? JsonSerializer.Deserialize<List<string>>(reply[3..]) : null;
     }
 
+    /// <summary>管理者のアカウントだけに登録された起動項目（「スタートアップ」で知らせるだけ）。分からなければ null。</summary>
+    public (string Account, List<SignInItems.Item> Items)? AdminStartupItems()
+    {
+        string? reply = Send("ADMINSTARTUP");
+        return reply?.StartsWith("OK ", StringComparison.Ordinal) != true ? null
+            : JsonSerializer.Deserialize<AdminStartup>(reply[3..]) is { } found ? (found.Account, found.Items) : null;
+    }
+
+    private sealed record AdminStartup(string Account, List<SignInItems.Item> Items);
+
     /// <summary>補助役との通信がまだ生きているか。</summary>
     public bool IsAlive => !_disposed && _pipe.IsConnected;
 
@@ -251,6 +261,8 @@ internal sealed class AdminHelper : IDisposable
                     return "OK";
                 case "LISTFOLDERS":
                     return "OK " + JsonSerializer.Serialize(VisibleFolders(JsonSerializer.Deserialize<string>(body)!));
+                case "ADMINSTARTUP":
+                    return "OK " + JsonSerializer.Serialize(new AdminStartup(AccountRole.CurrentAccountName, SignInItems.Read().Where(i => !i.Everyone).ToList()));
                 case "EXIT":
                     exit = true;
                     return "OK";

@@ -146,14 +146,15 @@ internal static class ChangeLog
             changed(KindApp, o.Name, Word(true), "使えない（一覧からなくなった）", o.Key);
     }
 
+    internal static string StrengthWord(RangeBuilder.Strength s) => s switch
+    {
+        RangeBuilder.Strength.Weak => "弱い", RangeBuilder.Strength.Medium => "中", RangeBuilder.Strength.Strong => "強い", _ => "なし"
+    };
+
     private static void CompareRange(WorkRange before, WorkRange after, Changed changed)
     {
-        static string Strength(RangeBuilder.Strength s) => s switch
-        {
-            RangeBuilder.Strength.Weak => "弱い", RangeBuilder.Strength.Medium => "中", RangeBuilder.Strength.Strong => "強い", _ => "なし"
-        };
         static string Can(bool can) => can ? "使える" : "使えない";
-        changed(KindRange, "「ほか」の場所の守り", Strength(before.Strength), Strength(after.Strength));
+        changed(KindRange, "「ほか」の場所の守り", StrengthWord(before.Strength), StrengthWord(after.Strength));
         foreach (var path in before.Places.Concat(after.Places).Select(p => p.Path).Distinct(StringComparer.OrdinalIgnoreCase))
             changed(KindRange, path, Place(before, path), Place(after, path), path);
         foreach (var site in after.AddedSites.Except(before.AddedSites, StringComparer.OrdinalIgnoreCase))

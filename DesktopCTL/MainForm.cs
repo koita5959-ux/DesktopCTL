@@ -1092,6 +1092,11 @@ public partial class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        if (e.CloseReason == CloseReason.UserClosing && !ConfirmLosingNotes())
+        {
+            e.Cancel = true;
+            return;
+        }
         // 記録・復元の途中で画面を閉じると、進行中の処理が途中で切れるため止める。
         if (_isBusy && !_startupMode && e.CloseReason == CloseReason.UserClosing)
         {

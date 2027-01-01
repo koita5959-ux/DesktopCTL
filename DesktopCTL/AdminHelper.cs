@@ -126,6 +126,9 @@ internal sealed class AdminHelper : IDisposable
     /// <summary>設定の保存を伴わない変更（画面の記録）を、変更履歴に残す。</summary>
     public bool NoteChange(ChangeLog.Entry entry) => Send("NOTECHANGE " + ChangeLog.EntriesToJson(new[] { entry })) == "OK";
 
+    /// <summary>アカウントごとのメモを保存する。</summary>
+    public bool SaveNote(AccountNote note) => Send("SAVENOTE " + note.ToJson()) == "OK";
+
     /// <summary>
     /// フォルダーの中のフォルダーの名前（「試して直す」で、利用者のアカウントからは開けない場所を選ぶため）。読めなければ null。
     /// </summary>
@@ -225,6 +228,11 @@ internal sealed class AdminHelper : IDisposable
                 case "NOTECHANGE":
                     AdminPolicy.EnsureProtectedDirectory();
                     ChangeLog.Add(ChangeLog.EntriesFromJson(body));
+                    return "OK";
+                case "SAVENOTE":
+                    if (AccountNote.FromJson(body) is not { Account.Length: > 0 } note)
+                        return "NG invalid-note";
+                    note.Save();
                     return "OK";
                 case "LISTFOLDERS":
                     return "OK " + JsonSerializer.Serialize(VisibleFolders(JsonSerializer.Deserialize<string>(body)!));

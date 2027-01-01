@@ -118,6 +118,7 @@ public partial class MainForm
             _pages.Add(("仕事の範囲", BuildWorkRangePage));
             _pages.Add(("起動の固定", BuildFixPage));
             _pages.Add((TryFixTitle, BuildTryFixPage));
+            _pages.Add((NotePageTitle, BuildNotePage));
             string? designated = DesignatedAccount.Read();
             _lblAccount.Text = string.Equals(designated, account, StringComparison.OrdinalIgnoreCase)
                 ? $"利用者のアカウント（{account}）　管理者指定起動中"

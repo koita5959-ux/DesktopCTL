@@ -127,6 +127,7 @@ Inno Setup: C:\Program Files (x86)\Inno Setup 6\ISCC.exe（build-test-installer.
 画面状況記録:         C:\MyApps\DesktopCTL\data\window_snapshot\window_snapshot_*.json
 再現進行記録:         C:\MyApps\DesktopCTL\data\reproduction_progress\reproduction_progress_*.json
 設定の変更履歴:       C:\MyApps\DesktopCTL\admin\changes.jsonl（新しい2000件）
+管理者のメモ:         C:\MyApps\DesktopCTL\admin\notes\{アカウント}.jsonl（最後の1行が今のメモ）
 動きの控え:           C:\MyApps\DesktopCTL\data\support_{アカウント}.jsonl（1人につき新しい500件。版の控えは support_{アカウント}_versions.json）
 お知らせの記録:       C:\MyApps\DesktopCTL\data\notices.jsonl（見守り役。1人につき新しい500件）
 流れの記録:           C:\Program Files\DesktopCTL\flow\flow.jsonl（止まったものと呼び出し元。固定中だけ。解除で消える。current.log にも「流れ」の行で残る）

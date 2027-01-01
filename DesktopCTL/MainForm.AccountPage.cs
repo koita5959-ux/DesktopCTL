@@ -36,14 +36,14 @@ public partial class MainForm
             ?? accounts.FirstOrDefault(a => Same(a, designated))
             ?? accounts.FirstOrDefault();
 
-        var cmbAccount = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, Margin = new Padding(0, 0, 0, 0) };
+        var cmbAccount = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 400, Margin = new Padding(0, 0, 0, 0) };
         foreach (string name in accounts)
-            cmbAccount.Items.Add(name);
+            cmbAccount.Items.Add(AccountNote.Load(name)?.Title is { Length: > 0 } title ? $"{name}（{title}）" : name);
         cmbAccount.SelectedIndex = viewed == null ? -1 : accounts.IndexOf(viewed);
         cmbAccount.Enabled = accounts.Count > 0;
         cmbAccount.SelectedIndexChanged += (s, e) =>
         {
-            _viewedAccount = cmbAccount.SelectedItem as string;
+            _viewedAccount = cmbAccount.SelectedIndex >= 0 ? accounts[cmbAccount.SelectedIndex] : null;
             ExecutionLogger.Info($"MainForm: 状況を見るアカウントを切り替え account={_viewedAccount}");
             // 画面を作り直すとこの一覧も作り直されるため、選び終わってから行う。
             BeginInvoke(RefreshPage);
@@ -207,6 +207,8 @@ public partial class MainForm
         AddRow(page, lblBusy);
         AddRow(page, Note("※プロファイルの初期化は、固定する予定のアカウントだけに、固定を解除してから行えます。" +
                           "固定する予定のアカウントを変えるのも、固定を解除してから行えます。"));
+
+        if (viewed != null) AddNoteRows(page, viewed);
 
         // 共有フォルダーと共有用のアカウント（2026-12-20利用者合意）。
         AddRow(page, Heading(viewed == null ? "共有" : $"{viewed} の共有"));

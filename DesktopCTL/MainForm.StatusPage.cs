@@ -60,6 +60,16 @@ public partial class MainForm
 
         var tabs = new TabControl { Margin = new Padding(0, 0, 0, 8) };
         AddRow(page, tabs, fill: true);
+        // 一覧の高さは、ほかを置いた残り。説明が長くて足りないときもつぶさず、画面全体を下へ送って見る。
+        var tabStyle = page.RowStyles[page.GetRow(tabs)];
+        void FitTabs()
+        {
+            int others = page.Controls.Cast<Control>().Where(c => c != tabs).Sum(c => c.Height + c.Margin.Vertical);
+            int height = Math.Max(340, page.ClientSize.Height - others - 2);
+            if (tabStyle.SizeType == SizeType.Absolute && tabStyle.Height == height) return;
+            (tabStyle.SizeType, tabStyle.Height) = (SizeType.Absolute, height);
+        }
+        page.Layout += (_, _) => FitTabs();
 
         var changes = ChangeLog.Read().Where(c => string.Equals(c.Account, account, StringComparison.OrdinalIgnoreCase)).ToList();
         var trials = TrialLog.Read().Where(t => string.Equals(t.Account, account, StringComparison.OrdinalIgnoreCase)).ToList();

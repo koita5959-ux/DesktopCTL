@@ -71,7 +71,10 @@ public partial class MainForm
         static bool Same(string? a, string? b) => a != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
         string? viewed = AddAccountPicker(page, policy?.SettingsOf ?? DesignatedAccount.Read(), fixedAccount, out var cmbAccount);
-        var folder = SharedFolderFixer.ReadyFolders(policy).FirstOrDefault(f => Same(f.Account, viewed));
+        var folder = SharedFolderFixer.ReadyFolders(policy).FirstOrDefault(f => Same(f.Account, viewed))
+            // 固定する前に用意した分（ほかのパソコンからは、まだつなげない）。
+            ?? (viewed != null && Directory.Exists(SharedFolderFixer.FolderPath(viewed))
+                ? new AdminPolicy.SharedFolderEntry { Account = viewed, Path = SharedFolderFixer.FolderPath(viewed) } : null);
 
         if (viewed == null)
         {
@@ -92,7 +95,7 @@ public partial class MainForm
                 "アプリの許可：" + (own?.AppsSavedAt is { } appsAt ? $"{appsAt:yyyy/MM/dd HH:mm:ss} に保存　{allowed} 件を許可" : "まだありません"),
                 "仕事の範囲：" + (own?.RangeSavedAt is { } rangeAt ? $"{rangeAt:yyyy/MM/dd HH:mm:ss} に保存" : "決めていません"),
                 "Windowsの制限：" + (isTarget ? AppLockerRestriction.ModeLabel(policy) : "制限なし"),
-                "共有フォルダー：" + (folder?.Path ?? "なし（固定したときに作ります）")
+                "共有フォルダー：" + (folder?.Path ?? "なし（「管理者指定起動」をしたときに用意します）")
             }), gray: false));
         }
         // 初期化できるのは、DesktopCTL で使ったことのあるアカウントだけ（関係のない人のアカウントを間違って消さないため）。
@@ -179,7 +182,7 @@ public partial class MainForm
         // 共有フォルダーと共有用のアカウント（2026-12-20利用者合意）。
         AddRow(page, Heading(viewed == null ? "共有" : $"{viewed} の共有"));
         AddRow(page, Note((folder == null
-                ? (viewed == null || policy?.SharedFolder == null ? string.Empty : $"・{viewed} の共有フォルダーは、まだありません（固定したときに作ります）。\n")
+                ? (viewed == null || policy?.SharedFolder == null ? string.Empty : $"・{viewed} の共有フォルダーは、まだありません（「管理者指定起動」をしたときに用意します）。\n")
                 : $"・このパソコンの中では、{folder.Path} をそのまま開いて受け渡しできます（{folder.Account} がサインアウト中でも使えます）。\n") +
             SharedFolderFixer.Describe(policy, heading: false, account: viewed), gray: false));
         var btnShared = PageButton("共有用の名前とパスワードを変える", 260);

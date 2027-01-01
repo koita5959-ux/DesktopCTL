@@ -7,7 +7,7 @@ namespace DesktopCTL;
 internal static class SetupProgress
 {
     public const string Record = "画面の記録", LaunchTest = "起動テスト", Apps = "アプリの許可", Range = "仕事の範囲",
-        RangeTest = "範囲を効かせた起動テスト", Fix = "固定", Trial = "試し";
+        RangeTest = "範囲を効かせた起動テスト", SignIn = "自動で動くもの", Fix = "固定", Trial = "試し";
 
     public enum State { Done, Yet, Review, Wrong, NotNeeded, Notice }
 
@@ -77,6 +77,12 @@ internal static class SetupProgress
             list.Add(blocked == 0 ? new(RangeTest, State.Done, $"{rangeTest.TestedAt:MM/dd HH:mm}　範囲のために開けないものはありません")
                 : new(RangeTest, State.Wrong, $"範囲のために開けないものが {blocked} 件あります", Warn: true));
         }
+        // 再起動してから気づくのではなく、固定する前に分かるようにする（2027-01-01利用者合意）。許可するかは聞かない。
+        var stopped = SignInItems.Stopped(SignInItems.Read(), policy);
+        if (SignInItems.Risk(stopped, record) != null)
+            list.Add(new(SignIn, State.Notice, "固定すると、記録した画面が開けなくなるかもしれません（下の説明）", Warn: true));
+        else if (stopped.Count > 0)
+            list.Add(new(SignIn, State.Notice, $"{stopped.Count} 件が、固定すると止まります（下の説明。このまま固定できます）"));
         // 判断の材料として知らせるだけ。固定は止めず、権限も変えない（2026-12-28）。
         if (OpenProfiles() is { Count: > 0 } open)
             list.Add(new("ほかの人のフォルダー", State.Notice, $"{string.Join("、", open)} の中を開けます（固定では止まりません）"));

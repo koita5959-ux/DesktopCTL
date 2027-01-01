@@ -106,6 +106,33 @@ internal static class SharedFolderFixer
     }
 
     /// <summary>
+    /// 固定する前に、共有フォルダー・デスクトップの入口・エクスプローラーの左の一覧を用意する（2027-01-01利用者。画面の記録に、共有に
+    /// 入れたファイルや共有の窓を含められるようにするため）。「管理者指定起動」のあとに、管理者の権限で呼ぶ。何度呼んでもよい。
+    /// ほかのパソコンからつなぐための共有と、共有用のアカウントは、ここでは作らない（固定したときに作る。準備の途中で外から見えないように）。
+    /// 戻り値は、用意できなかった理由。用意できたか、用意しなくてよいときは null。
+    /// </summary>
+    public static string? Prepare(string account)
+    {
+        var active = AdminPolicy.LoadActive();
+        if (active?.StartupFixed == true || AdminPolicy.WhyBlocked(account, active) != null || AccountRole.IsAdministratorMember(account))
+        {
+            ExecutionLogger.Info($"SharedFolder: 固定の前の用意はしない account={account} 固定中={active?.StartupFixed}");
+            return null;
+        }
+        string path = FolderPath(account), name = ShareName(account);
+        var state = new AdminPolicy.SharedFolderState { Messages = new List<string>() };
+        // すでにそろっていれば、権限も入口も触らない（利用者が入口を消していることもある）。
+        if (!Directory.Exists(Path.Combine(path, ViewFolderName)))
+        {
+            if (!EnsureFolder(path, state)) return string.Join("\n", state.Messages);
+            EnsureDesktopShortcut(account, path, name, state);
+        }
+        ExplorerEntryFixer.ShowOnly(TaskbarLayoutFixer.ResolveSid(account), name, path);
+        ExecutionLogger.Info($"SharedFolder: 固定の前に用意した account={account} path={path} [{string.Join(" / ", state.Messages)}]");
+        return null;
+    }
+
+    /// <summary>
     /// 管理者の設定（保存後の policy.json）と画面の記録の写しを、起動アカウントの閲覧用のフォルダーへ置く。
     /// 保存（AdminPolicy.Save）の最後に呼ぶ。失敗しても保存は止めない。
     /// </summary>
@@ -177,7 +204,7 @@ internal static class SharedFolderFixer
             lines.Add("共有：");
         if (state == null)
         {
-            lines.Add("・まだ作っていません（固定したときに作ります）。");
+            lines.Add("・ほかのパソコンからは、まだつなげません（固定したときに使えるようになります）。");
         }
         else
         {

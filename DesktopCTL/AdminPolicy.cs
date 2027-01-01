@@ -618,8 +618,8 @@ internal sealed class AdminPolicy
             : WorkRangeFixer.Reconcile(this).Concat(UserRangeFixer.Reconcile(this)).ToList();
         // 「使わない」と決めたストアアプリが、裏で自動で動かないようにする（固定中だけ。ほかでは元へ戻す）。
         RangeMessages.AddRange(BackgroundAppFixer.Reconcile(this));
-        // エクスプローラーの左の一覧に、共有フォルダーを出す（固定中だけ。共有フォルダーができたあとに揃える）。
-        RangeMessages.AddRange(ExplorerEntryFixer.Reconcile(this));
+        // エクスプローラーの左の一覧に、共有フォルダーを出す（解除では消す。共有フォルダーができたあとに揃える）。
+        RangeMessages.AddRange(ExplorerEntryFixer.Reconcile(this, releasing: RestoreOriginals || saved?.StartupFixed == true && !StartupFixed));
         RangeOnly = false;
         RangeLater = false;
         RestoreOriginals = false;

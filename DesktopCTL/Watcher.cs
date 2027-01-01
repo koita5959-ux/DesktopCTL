@@ -128,6 +128,8 @@ internal sealed class Watcher
     private void RunCore()
     {
         ExecutionLogger.Info($"Watcher: === 見守り役の開始 version={Program.DisplayName} サインイン={_signedIn:HH:mm:ss} 拾い始め={_since:HH:mm:ss} ===");
+        _signInItems = SignInItems.Read();
+        SignInItems.Log("見守り役の開始", _signInItems, _policy, null);
         NoticeLog.Trim();
         SupportLog.Trim();
         // 途中で起動しなおしたとき、同じものを2回書かない。
@@ -460,9 +462,18 @@ internal sealed class Watcher
         if (_inputs.Count > 1200) _inputs.RemoveRange(0, 200);
     }
 
-    /// <summary>サインインのときの自動の起動か。サインインから1分以内で、開く直前に人が触っていないもの。</summary>
-    private bool IsAuto(FlowLine line) => line.Rooted && line.RootAt - _signedIn < TimeSpan.FromSeconds(60) &&
+    /// <summary>
+    /// サインインのときの自動の起動か。サインインから1分以内で、開く直前に人が触っていないもの。
+    /// 登録されたものは、そのとき人が別の所を触っていても、自動と見る（2027-01-01 標準_B 実機。台本を、人が開いたものと取り違えた）。
+    /// </summary>
+    private bool IsAuto(FlowLine line) => RegisteredOf(line) != null || line.Rooted && line.RootAt - _signedIn < TimeSpan.FromSeconds(60) &&
         !_inputs.Any(i => i >= line.RootAt.AddSeconds(-3) && i <= line.RootAt.AddSeconds(0.5));
+
+    private List<SignInItems.Item> _signInItems = new();
+
+    /// <summary>サインインから2分以内に動いた、登録されたもの（登録されたものは、少し遅れて順に動く）。</summary>
+    private SignInItems.Item? RegisteredOf(FlowLine line) =>
+        line.Rooted && line.RootAt - _signedIn < TimeSpan.FromMinutes(2) ? SignInItems.Match(_signInItems, line) : null;
 
     private void PollFlow()
     {
@@ -548,6 +559,11 @@ internal sealed class Watcher
                 Caller = source == Irregularity.ByApp ? AppNames.Of(caller, apps: _policy.Apps) : string.Empty,
                 Decided = reason.Kind != StopKind.AllowedButStopped && _policy.HasDecision(block.Target, Decision.Leave)
             };
+            if (RegisteredOf(line) is { } registered)
+            {
+                entry.SignIn = registered.Label;
+                entry.Reason += $"\nサインインのときに自動で動くように登録された「{registered.Label}」が動こうとして、止まりました。";
+            }
             if (line.Rooted) entry.OpenedAt = line.RootAt;
             if (source == Irregularity.ByPerson) entry.Opened = line.Opened.Length > 0 ? line.Opened : line.Chain.Count > 1 ? line.Chain[^1] : string.Empty;
             entry.Auto = source == Irregularity.ByWindows || source == Irregularity.ByApp && block.At - _signedIn < TimeSpan.FromSeconds(60);
@@ -581,7 +597,7 @@ internal sealed class Watcher
     {
         _written.Add((entry.At, entry.Target));
         NoticeLog.Add(entry);
-        ExecutionLogger.Info($"Watcher: 流れから {how} {entry.Name} target={entry.Target} だれのため={entry.Source} 開いたもの={entry.Opened} 使おうとしたアプリ={entry.Caller} 回数={entry.Times} そのあとの画面=[{string.Join(", ", entry.Windows)}] 画面が出ないまま終わった={entry.Vanished}");
+        ExecutionLogger.Info($"Watcher: 流れから {how} {entry.Name} target={entry.Target} だれのため={entry.Source} 開いたもの={entry.Opened} サインインの登録={entry.SignIn} 使おうとしたアプリ={entry.Caller} 回数={entry.Times} そのあとの画面=[{string.Join(", ", entry.Windows)}] 画面が出ないまま終わった={entry.Vanished}");
     }
 
     // ===== 知らせの窓 =====

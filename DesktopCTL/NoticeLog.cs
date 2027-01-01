@@ -57,6 +57,8 @@ internal static class NoticeLog
         public List<string> Windows { get; set; } = new();
         /// <summary>開いたアプリが、画面を出さないまま終わった。</summary>
         public bool Vanished { get; set; }
+        /// <summary>サインインのときに動くように登録されたものなら、その名前（SignInItems）。</summary>
+        public string SignIn { get; set; } = string.Empty;
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()

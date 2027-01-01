@@ -572,7 +572,12 @@ public partial class MainForm : Form
             RestoreStateStore.Save(recordPath, profile);
             await NoteRecordChangeAsync(previous, profile);
             ExecutionLogger.Info($"画面の記録を保存 path={recordPath} entries={profile.Entries.Count}");
-            ShowInFront($"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。", MessageBoxButtons.OK, MessageBoxIcon.Information, "record saved");
+            // 固定する前は台本も動くため、つながった状態で記録できてしまう。固定したあとに開けなくなりそうなら、ここで知らせる。
+            var signInItems = SignInItems.Read();
+            SignInItems.Log("画面の記録", signInItems, AdminPolicy.Load(), profile);
+            string signInRisk = SignInItems.Risk(SignInItems.Stopped(signInItems, AdminPolicy.Load()), profile) is { } risk
+                ? "\n\n※" + risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすことをおすすめします。" : string.Empty;
+            ShowInFront($"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。{signInRisk}", MessageBoxButtons.OK, MessageBoxIcon.Information, "record saved");
 
             // 固定中なら、タスクバーの並びも新しい記録から作り直す（段階A。次の起動から反映）。
             // 作り直しは管理者の権限が要るため、管理者の設定を保存しなおして行う。

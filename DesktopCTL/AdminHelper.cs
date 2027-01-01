@@ -126,6 +126,15 @@ internal sealed class AdminHelper : IDisposable
         return reply == "OK";
     }
 
+    /// <summary>固定する前に、共有フォルダーと入口を用意する。用意できなければ、その理由を返す。</summary>
+    public string? PrepareShare(string account)
+    {
+        string? reply = Send("PREPARESHARE " + JsonSerializer.Serialize(account));
+        return reply == "OK" ? null
+            : reply?.StartsWith("FAILED ", StringComparison.Ordinal) == true ? JsonSerializer.Deserialize<string>(reply[7..])
+            : "共有フォルダーを用意する途中で問題が起きました。";
+    }
+
     /// <summary>設定の保存を伴わない変更（画面の記録）を、変更履歴に残す。</summary>
     public bool NoteChange(ChangeLog.Entry entry) => Send("NOTECHANGE " + ChangeLog.EntriesToJson(new[] { entry })) == "OK";
 
@@ -228,6 +237,9 @@ internal sealed class AdminHelper : IDisposable
                     policy.Save();
                     ExecutionLogger.Info($"AdminHelper(補助役): 管理者の設定を保存 by={policy.UpdatedBy}");
                     return "OK";
+                case "PREPARESHARE":
+                    return SharedFolderFixer.Prepare(JsonSerializer.Deserialize<string>(body)!) is { } problem
+                        ? "FAILED " + JsonSerializer.Serialize(problem) : "OK";
                 case "NOTECHANGE":
                     AdminPolicy.EnsureProtectedDirectory();
                     ChangeLog.Add(ChangeLog.EntriesFromJson(body));

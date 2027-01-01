@@ -52,8 +52,11 @@ internal sealed record StopReason(StopKind Kind, string Name, string? Owner = nu
         return new(StopKind.NotAllowed, name);
     }
 
-    /// <summary>選ぶだけで「使える」にできるか。</summary>
-    public bool CanUse => Kind is StopKind.NotAllowed or StopKind.PartOfAllowed or StopKind.Denied or StopKind.Tool;
+    /// <summary>
+    /// 選ぶだけで「使える」にできるか。PCの設定を変えられる道具（PowerShell など）は、お知らせから許可させない（2027-01-01利用者合意）。
+    /// 台本が動こうとしただけで「使う」を選ばせ、意味の分からない許可を重ねさせていたため。要るときは、管理者が「アプリの許可」で選ぶ。
+    /// </summary>
+    public bool CanUse => Kind is StopKind.NotAllowed or StopKind.PartOfAllowed or StopKind.Denied;
 
     /// <summary>お知らせの窓に出す理由。</summary>
     public string Reason => Kind switch

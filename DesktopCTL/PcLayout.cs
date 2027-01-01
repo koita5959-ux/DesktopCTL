@@ -34,7 +34,7 @@ internal sealed class PcLayout
     public List<string> RootFolders { get; init; } = new();
     public Dictionary<string, string> Labels { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public string Desktop { get; init; } = string.Empty;
-    /// <summary>このアカウントの共有フォルダー（受け渡し場所）。まだなくても、固定したときに作る場所を入れる。</summary>
+    /// <summary>このアカウントの共有フォルダー（受け渡し場所）。まだなくても、作る場所を入れる。</summary>
     public string Shared { get; init; } = string.Empty;
     /// <summary>ドキュメント・ピクチャ。</summary>
     public List<string> Documents { get; init; } = new();

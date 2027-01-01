@@ -280,6 +280,7 @@ public partial class MainForm
             _adminUnlocked = true;
             ExecutionLogger.Info("MainForm: 管理者指定起動 許可あり → 全機能を表示");
             StartSystemLogIfNeeded();
+            await PrepareShareAsync(helper);
             RebuildNavigation();
         }
         finally
@@ -287,6 +288,28 @@ public partial class MainForm
             _btnUnlock.Enabled = true;
         }
     }
+
+    /// <summary>
+    /// 固定する前に、共有フォルダーと入口を用意する（2027-01-01利用者。共有を使う仕事も、一度の流れで記録できるようにするため）。
+    /// まだ画面を記録していなければ、共有を開いて見せる。用意できなくても、先へは進める。
+    /// </summary>
+    private async Task PrepareShareAsync(AdminHelper helper)
+    {
+        string account = AccountRole.CurrentAccountName, path = SharedFolderFixer.FolderPath(account);
+        if (_isAdminAccount || AdminPolicy.LoadActive()?.StartupFixed == true || AdminPolicy.WhyBlocked(account, AdminPolicy.LoadActive()) != null) return;
+        if (await Task.Run(() => helper.PrepareShare(account)) is { } problem)
+        {
+            MessageBox.Show(this, problem + "\n\n共有フォルダーは、固定したときに、もう一度用意します。",
+                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        // 左の一覧が変わったことを、エクスプローラーへ知らせる（SHCNE_ASSOCCHANGED）。
+        SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        if (LoadRecord() == null && Directory.Exists(path)) OpenSharedFolder(path);
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
 
     // ===== ページの部品 =====
 
@@ -465,7 +488,7 @@ public partial class MainForm
         {
             btnTest.Enabled = false;
             summary.Text = "記録はまだありません。";
-            next.Text = "起動時に出したい画面を整えて、「今の画面を記録する」を押してください。";
+            next.Text = $"「{SharedFolderFixer.ShareName(AccountRole.CurrentAccountName)}」に仕事のファイルを入れ、起動時に出したい画面を整えて、「今の画面を記録する」を押してください。";
         }
         return page;
     }
@@ -536,7 +559,9 @@ public partial class MainForm
             "共有フォルダー：" + (policy?.SharedFolder?.Folders.FirstOrDefault(f => f.Ready &&
                     string.Equals(f.Account, isFixed ? policy.ManagedAccount : currentAccount, StringComparison.OrdinalIgnoreCase)) is { } shared
                 ? $"{shared.Path}（外からは \\\\{Environment.MachineName}\\{shared.ShareName}）"
-                : "なし（固定したときに作ります）")
+                : Directory.Exists(SharedFolderFixer.FolderPath(currentAccount))
+                    ? $"{SharedFolderFixer.FolderPath(currentAccount)}（ほかのパソコンからは、固定したときにつなげるようになります）"
+                    : "なし（固定したときに作ります）")
         }), gray: false));
         AddRow(page, Note("※固定すると、起動アカウントのパスワードを空にして自動でサインインさせ、起動するOSをこのWindowsに決め、高速スタートアップをオフにし、ユーザーの切り替えを隠します。" +
                           "起動アカウントでは、Ctrl+Alt+Del の画面とスタートメニューから、サインアウト・ロック・パスワードの変更も隠します（シャットダウンと再起動は使えます）。" +
@@ -582,6 +607,7 @@ public partial class MainForm
                 RefreshPage();
                 return;
             }
+            SignInItems.Log("固定する前", SignInItems.Read(), AdminPolicy.Load(), LoadRecord());
             // 足りない所は止めずに知らせる（企画_仕事の範囲 4-3）。
             var missing = SetupProgress.BeforeFixing(AdminPolicy.Load(), LoadRecord()).Where(c => c.Warn).Select(c => $"・{c.Name}：{c.Word}（{c.Text}）").ToList();
             if (missing.Count > 0 && MessageBox.Show(this, "次の所が済んでいません。このまま固定できますが、記録した画面が開かないことがあります。\n\n" +
@@ -617,6 +643,15 @@ public partial class MainForm
         {
             fixArea.Controls.Add(Heading("固定する前の確認"));
             fixArea.Controls.Add(FixCheckList(SetupProgress.BeforeFixing(policy, record)));
+            var signIn = SignInItems.Stopped(SignInItems.Read(), policy);
+            if (SignInItems.Risk(signIn, record) is { } risk)
+            {
+                var warn = NoticeLabel();
+                warn.Text = risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすと、この心配はなくなります。";
+                warn.Visible = true;
+                fixArea.Controls.Add(warn);
+            }
+            if (SignInItems.Describe(signIn) is { Length: > 0 } stops) fixArea.Controls.Add(Note(stops, gray: false));
         }
         if (conflict != null)
         {

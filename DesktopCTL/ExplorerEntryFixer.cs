@@ -9,7 +9,7 @@ namespace DesktopCTL;
 /// ・場所の中身（名前・行き先）は HKLM。利用者は変えられず、外すときも確実に消せる
 /// ・起動アカウントのレジストリには「一覧に出す」と「デスクトップには絵を出さない」の印だけを書く
 /// ・どちらも DesktopCTL だけの番号（Id）の中なので、前の値を控えずに、消せば元へ戻る
-/// ・固定中だけ出し、固定の解除・初期化で消す。共有フォルダーと中身には触れない
+/// ・「管理者指定起動」をしたとき（固定の前の準備。2027-01-01利用者）と固定中に出し、固定の解除・初期化で消す。共有フォルダーと中身には触れない
 /// 管理者の権限で動く保存（AdminPolicy.Save）から呼ぶ。例外は投げず、結果に残す。
 /// </summary>
 internal static class ExplorerEntryFixer
@@ -28,7 +28,7 @@ internal static class ExplorerEntryFixer
     /// <summary>64ビットと32ビットのアプリで見る所が違うため、両方に書く。</summary>
     private static readonly RegistryView[] Views = { RegistryView.Registry64, RegistryView.Registry32 };
 
-    /// <summary>一覧に出しておく共有フォルダー。出さないときは null。</summary>
+    /// <summary>固定中に、一覧に出しておく共有フォルダー。固定していないときは null。</summary>
     internal static AdminPolicy.SharedFolderEntry? Wanted(AdminPolicy policy) =>
         !policy.StartupFixed || string.IsNullOrWhiteSpace(policy.ManagedAccount) ? null
             : policy.SharedFolder?.Folders.FirstOrDefault(f => f.Ready && string.Equals(f.Account, policy.ManagedAccount, StringComparison.OrdinalIgnoreCase));
@@ -48,10 +48,14 @@ internal static class ExplorerEntryFixer
         else key.DeleteValue(sid, throwOnMissingValue: false);
     }
 
-    /// <summary>保存のたびに、今の決まりへ揃える。うまくいかなかったことだけを、文で返す。</summary>
-    public static List<string> Reconcile(AdminPolicy policy)
+    /// <summary>
+    /// 保存のたびに、今の決まりへ揃える。うまくいかなかったことだけを、文で返す。
+    /// 固定する前の保存（releasing でも固定でもない）では、準備のために出したものを残す。
+    /// </summary>
+    public static List<string> Reconcile(AdminPolicy policy, bool releasing)
     {
         var messages = new List<string>();
+        if (!policy.StartupFixed && !releasing) return messages;
         try
         {
             var wanted = Wanted(policy);
@@ -89,6 +93,14 @@ internal static class ExplorerEntryFixer
         bool had = RemoveClass();
         return (failed.Count == 0, failed.Count > 0 ? string.Join(" ", failed.Distinct())
             : marks.Count > 0 || had ? "一覧から消しました（共有フォルダーは残っています）。" : "書いたものはありません。");
+    }
+
+    /// <summary>このアカウントにだけ出す。中身（名前・行き先）はPCに1組のため、ほかのアカウントに出ていれば先に消す。</summary>
+    internal static void ShowOnly(string sid, string name, string folder)
+    {
+        foreach (var other in ReadMarks().Where(s => !s.Equals(sid, StringComparison.OrdinalIgnoreCase)))
+            Hide(other);
+        Show(sid, name, folder);
     }
 
     internal static void Show(string sid, string name, string folder)

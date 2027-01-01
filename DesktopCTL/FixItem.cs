@@ -96,11 +96,13 @@ internal sealed class FixItem
             var entries = group.ToList();
             var (finding, why) = Irregularity.Judge(entries, reason);
             if (auto) (finding, why) = (Finding.Quiet, "人が開いたものではなく、裏で自動で動こうとしただけです。");
+            // サインインの台本が、道具を使おうとしただけのもの。固定する前に見せてあり、決めることはない（お知らせの記録には残る）。
+            bool script = auto && reason.Kind == StopKind.Tool && entries.All(e => e.SignIn.Length > 0);
             items.Add(new FixItem
             {
                 Kind = ItemKind.Stop, Key = group.Key, Target = first.Target, Name = reason.Name, Times = times, Reason = reason, Auto = auto, Finding = finding, Why = why, Story = StoryOf(entries), Cause = CauseOf(entries), Back = entries.All(e => e.Source == Irregularity.ByApp),
                 Known = auto ? "裏で自動で動こうとしたもの" : reason.Short,
-                Decided = first.Target.Length > 0 && reason.Kind != StopKind.AllowedButStopped && policy.HasDecision(first.Target, Decision.Leave)
+                Decided = script ? "止めたまま" : first.Target.Length > 0 && reason.Kind != StopKind.AllowedButStopped && policy.HasDecision(first.Target, Decision.Leave)
                     ? auto ? "このまま" : "使わない" : null
             });
         }
@@ -108,10 +110,10 @@ internal sealed class FixItem
     }
 
     private static string CauseOf(List<NoticeLog.Entry> entries) => entries.OrderByDescending(e => e.At).Select(e =>
-        e.Opened.Length > 0 ? Irregularity.Quote(e.Opened) + "を開いた" : e.Caller.Length > 0 ? e.Caller + "（裏で）" : e.Auto ? "自動" : "開こうとした").First();
+        e.SignIn.Length > 0 ? $"「{e.SignIn}」（自動）" : e.Opened.Length > 0 ? Irregularity.Quote(e.Opened) + "を開いた" : e.Caller.Length > 0 ? e.Caller + "（裏で）" : e.Auto ? "自動" : "開こうとした").First();
 
-    private static string StoryOf(List<NoticeLog.Entry> entries) => string.Join("\n", entries.Where(e => e.Opened.Length > 0 || e.Caller.Length > 0).OrderByDescending(e => e.At).Take(3).Select(e =>
-        (e.Opened.Length > 0 ? $"{e.OpenedAt ?? e.At:MM/dd HH:mm:ss} に {Irregularity.Quote(e.Opened)}を開いた → 止まった" : $"{e.At:MM/dd HH:mm:ss} に {e.Caller} が裏で使おうとした → 止まった") +
+    private static string StoryOf(List<NoticeLog.Entry> entries) => string.Join("\n", entries.Where(e => e.Opened.Length > 0 || e.Caller.Length > 0 || e.SignIn.Length > 0).OrderByDescending(e => e.At).Take(3).Select(e =>
+        (e.SignIn.Length > 0 ? $"{e.At:MM/dd HH:mm:ss} に「{e.SignIn}」がサインインのときに自動で動こうとした → 止まった" : e.Opened.Length > 0 ? $"{e.OpenedAt ?? e.At:MM/dd HH:mm:ss} に {Irregularity.Quote(e.Opened)}を開いた → 止まった" : $"{e.At:MM/dd HH:mm:ss} に {e.Caller} が裏で使おうとした → 止まった") +
         (e.Times > 1 ? $"（続けて{e.Times}回）" : "") +
         (e.Also.Count > 0 ? $"。一緒に止まったもの：{string.Join("、", e.Also)}" : "") +
         (e.Windows.Count > 0 && e.Opened.Length > 0 ? $"。そのあと開いた画面：{string.Join("、", e.Windows)}" : "")));

@@ -190,7 +190,7 @@ internal static class SettingsCheck
             Expected: BackgroundAppFixer.Wanted(policy).Count > 0 ? null : "ない", Note: "はじめから「なし」のものには印がない");
 
         yield return new Item("エクスプローラーの一覧の共有", () => ExplorerEntryFixer.State(sid.Value),
-            Expected: ExplorerEntryFixer.Wanted(policy) != null ? "ある" : "ない");
+            Expected: ExplorerEntryFixer.Wanted(policy) != null ? "ある" : null, Note: "固定の前の準備で出していることがある");
 
         // ----- Windows の制限（AppLocker） -----
         var restriction = policy.Restriction;

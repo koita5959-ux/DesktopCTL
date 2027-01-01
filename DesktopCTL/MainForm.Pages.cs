@@ -26,8 +26,8 @@ public partial class MainForm
     private void BuildWindow()
     {
         Text = Program.DisplayName;
-        // いちばん長い「利用アカウント」が、下へ送らずに収まる高さ。
-        Size = new Size(1040, 920);
+        // 中身の多い画面に合わせて広げない。広げるのは利用者の任意（2027-01-01利用者）。
+        Size = new Size(1040, 680);
         MinimumSize = new Size(860, 560);
         StartPosition = FormStartPosition.CenterScreen;
         // モニターが小さいときは、タスクバーに隠れない大きさにして中央へ置く。
@@ -128,10 +128,9 @@ public partial class MainForm
             _pages.Add(("起動の固定", BuildFixPage));
             _pages.Add((TryFixTitle, BuildTryFixPage));
             _pages.Add((NotePageTitle, BuildNotePage));
-            string? designated = DesignatedAccount.Read();
-            _lblAccount.Text = string.Equals(designated, account, StringComparison.OrdinalIgnoreCase)
-                ? $"利用者のアカウント（{account}）　管理者指定起動中"
-                : $"利用者のアカウント（{account}）　管理者指定起動中　※固定する予定のアカウントではありません";
+            var active = AdminPolicy.LoadActive();
+            _lblAccount.Text = $"利用者のアカウント（{account}）　管理者指定起動中" +
+                (AdminPolicy.WhyBlocked(account, active) == null ? string.Empty : $"　※{active!.ManagedAccount} で{(active.StartupFixed ? "固定中" : "試し中")}のため、変えられません");
         }
         else
         {
@@ -196,7 +195,11 @@ public partial class MainForm
         if (page is TableLayoutPanel { AutoScroll: true, VerticalScroll.Visible: true } table)
         {
             table.AutoScroll = false;
+            // 縦の棒が要る画面は、棒の分だけ狭い幅で並べる。そうしないと横の棒まで出る。
+            int bar = table.GetPreferredSize(new Size(table.Width, 0)).Height > table.Height ? SystemInformation.VerticalScrollBarWidth : 0;
+            table.Padding = new Padding(0, 0, bar, 0);
             table.AutoScroll = true;
+            table.Padding = Padding.Empty;
         }
         UpdateReviewMarks();
         if (SkipsLaunchTest(from, _pages[index].Title)) BeginInvoke(TellLaunchTestFirst);
@@ -411,14 +414,7 @@ public partial class MainForm
         var btnRecord = PageButton("今の画面を記録する", 200);
         btnRecord.Click += async (s, e) =>
         {
-            // 記録できるのは、固定する予定のアカウントだけ（2026-12-18利用者合意）。
-            string? designated = DesignatedAccount.Read();
-            if (!string.Equals(designated, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
-            {
-                MessageBox.Show(this, DesignatedAccount.Refusal(designated, "画面を記録できる"),
-                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            if (StopIfBlocked(AccountRole.CurrentAccountName)) { RefreshPage(); return; }
             btnRecord.Enabled = false;
             try { await RecordScreenAsync(); }
             finally { RefreshPage(); }
@@ -441,21 +437,16 @@ public partial class MainForm
 
         // 記録があれば記録を表示する。画面の読み取りは「今の画面を記録する」を押したときだけ行い、
         // 事前には行わない（2026-12-16利用者指示）。
-        // 記録はアカウントごと。今のアカウントの記録があれば出す。記録と起動テストは、固定する予定のアカウントのときだけ押せる。
-        string? recordOwner = DesignatedAccount.Read();
-        bool isRecordOwner = string.Equals(recordOwner, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
+        // 記録はアカウントごと。ほかのアカウントを固定している間は、見るだけ。
+        string? blocked = AdminPolicy.WhyBlocked(AccountRole.CurrentAccountName, AdminPolicy.LoadActive());
         var record = LoadRecord();
-        if (!isRecordOwner)
+        if (blocked != null)
         {
             if (record != null) FillEntryList(list, record.Entries);
             btnRecord.Enabled = btnTest.Enabled = false;
-            summary.Text = recordOwner == null
-                ? "固定する予定のアカウントが指定されていません。"
-                : record == null ? $"このアカウント（{AccountRole.CurrentAccountName}）の記録は、まだありません（固定する予定は {recordOwner}）。"
-                : $"記録日時 {record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件（固定する予定は {recordOwner}）";
-            next.Text = recordOwner == null
-                ? "管理者のアカウントで DesktopCTL を開き、「利用アカウント」で指定してください。"
-                : "ここで記録するには、管理者のアカウントで DesktopCTL を開き、「利用アカウント」でこのアカウントを指定してください。";
+            summary.Text = record == null ? "記録はまだありません。"
+                : $"記録日時 {record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件";
+            next.Text = blocked.Replace("\n\n", "\n");
         }
         else if (record != null)
         {
@@ -514,9 +505,8 @@ public partial class MainForm
         // 固定中は固定したアカウントを見せる。
         string currentAccount = AccountRole.CurrentAccountName;
         bool currentIsAdmin = AccountRole.IsAdministratorMember(currentAccount);
-        // 固定できるのは、「固定する予定のアカウント」だけ（2026-12-18利用者合意）。
-        string? designated = DesignatedAccount.Read();
-        bool currentIsDesignated = designated != null && string.Equals(designated, currentAccount, StringComparison.OrdinalIgnoreCase);
+        // だれを固定するかは、ここで「固定する」を押して決める。ほかの人を固定している間は断る（2027-01-01利用者）。
+        bool leftover = AdminPolicy.HasLeftover(AdminPolicy.LoadActive());
 
         var fixArea = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Margin = new Padding(0) };
         AddRow(page, fixArea);
@@ -524,14 +514,11 @@ public partial class MainForm
         AddRow(page, Heading(isFixed ? "現在：固定中" : "現在：解除中"));
         AddRow(page, Note(string.Join("\n", new[]
         {
-            "固定する予定のアカウント：" + (designated ?? "（未指定。管理者のアカウントの「利用アカウント」で指定してください）"),
             "起動アカウント：" + (isFixed
                 ? policy!.ManagedAccount
                 : currentIsAdmin
                     ? "（管理者のアカウントでは固定できません。利用者のアカウントで「管理者指定起動」して行ってください）"
-                    : currentIsDesignated
-                        ? $"{currentAccount}（このアカウントで固定します）"
-                        : $"（このアカウント {currentAccount} は固定する予定のアカウントではないため、固定できません）"),
+                    : $"{currentAccount}（このアカウントで固定します）"),
             "記録した画面：" + (record == null ? "なし" : $"{record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件"),
             "アプリの許可：" + (policy == null || policy.Apps.Count == 0 ? "未設定" : $"{allowedCount} 件を許可"),
             "仕事の範囲：" + (policy?.RangeSavedAt == null ? "未設定（今までどおり）"
@@ -581,12 +568,7 @@ public partial class MainForm
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            if (!currentIsDesignated)
-            {
-                MessageBox.Show(this, DesignatedAccount.Refusal(designated, "固定できる"),
-                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            if (StopIfBlocked(currentAccount, enforcing: true)) { RefreshPage(); return; }
             if (record == null)
             {
                 MessageBox.Show(this, "固定するには、画面の記録が必要です。",
@@ -625,7 +607,7 @@ public partial class MainForm
             await SetStartupFixedAsync(true, setBusy);
         };
         var btnRelease = PageButton("解除する", 150);
-        btnRelease.Enabled = isFixed;
+        btnRelease.Enabled = isFixed || leftover;
         btnRelease.Click += async (s, e) => await SetStartupFixedAsync(false, setBusy);
         // 固定の仕上がりを、開いているアプリを丁寧に閉じてから再起動して確かめる（MainForm.Restart.cs）。
         var btnRestart = PageButton("再起動(確認)", 150);
@@ -659,7 +641,7 @@ public partial class MainForm
             bool busy = message != null;
             btnFix.Enabled = !busy && !isFixed && conflict == null;
             btnRestart.Enabled = !busy;
-            btnRelease.Enabled = !busy && isFixed;
+            btnRelease.Enabled = !busy && (isFixed || leftover);
             _nav.Enabled = !busy;
             UseWaitCursor = busy;
             lblBusy.Text = message ?? string.Empty;
@@ -732,6 +714,8 @@ public partial class MainForm
     /// <summary>保存できたら結果のお知らせの文を、できなければ null を返す。</summary>
     private async Task<string?> SetStartupFixedCoreAsync(bool startupFixed)
     {
+        // 保存の前にエクスプローラーを終わらせるため、断るときはその前に止める。
+        if (startupFixed && StopIfBlocked(AccountRole.CurrentAccountName, enforcing: true)) return null;
         // 解除は、どのアカウントの画面からでも、今固定しているアカウントの設定に対して行う。
         var current = (startupFixed ? AdminPolicy.Load() : AdminPolicy.LoadActive()) ?? new AdminPolicy();
         if (startupFixed)

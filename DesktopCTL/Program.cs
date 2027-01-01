@@ -145,10 +145,10 @@ static class Program
             return;
         }
 
-        // 管理者のアカウントの画面から、固定する予定のアカウントを変える（DesignatedAccount 参照）。
-        if (args.Length >= 2 && args[1] == DesignatedAccount.ChangeArgument)
+        // インストーラーが、メモの置き場所を用意する（AccountNote 参照）。
+        if (args.Length >= 2 && args[1] == AccountNote.PrepareArgument)
         {
-            Environment.ExitCode = DesignatedAccount.RunChange(args);
+            Environment.ExitCode = AccountNote.RunPrepare();
             return;
         }
 

@@ -369,7 +369,8 @@ internal static class SharedFolderFixer
         if (string.Equals(name, Environment.MachineName, StringComparison.OrdinalIgnoreCase))
             return $"共有用のアカウントの名前が、このパソコンの名前（{Environment.MachineName}）と同じです。つながらない原因になるため、別の名前にしてください。";
         if (string.Equals(name, policy?.ManagedAccount, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(name, DesignatedAccount.Read(), StringComparison.OrdinalIgnoreCase))
+            (!string.Equals(name, AccountNameOf(policy), StringComparison.OrdinalIgnoreCase) &&
+             AccountRole.ListSignInAccounts().Any(a => string.Equals(name, a.Name, StringComparison.OrdinalIgnoreCase))))
             return $"共有用のアカウントの名前が、利用者のアカウント（{name}）と同じです。別の名前にしてください。";
         if (AccountRole.IsAdministratorMember(name))
             return $"{name} は管理者のアカウントのため、共有用には使えません。別の名前にしてください。";

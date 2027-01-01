@@ -496,14 +496,7 @@ public partial class MainForm
     private async Task<bool> SaveWorkRangeAsync(WorkRange range, WorkRangePlan plan, WorkRangeApps rangeApps)
     {
         if (_isBusy || StopWhileRestoring()) return false;
-        // 保存できるのは、固定する予定のアカウントだけ（ほかのアカウントで計算すると、場所が違ってしまうため）。
-        string? designated = DesignatedAccount.Read();
-        if (!string.Equals(designated, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
-        {
-            MessageBox.Show(this, DesignatedAccount.Refusal(designated, "仕事の範囲を保存できる"),
-                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return false;
-        }
+        if (StopIfBlocked(AccountRole.CurrentAccountName)) return false;
         // 読みなおしてから、範囲の項目だけを差しかえる。
         var policy = AdminPolicy.Load() ?? new AdminPolicy();
         string appText = string.Empty;

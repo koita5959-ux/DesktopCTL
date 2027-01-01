@@ -451,7 +451,7 @@ internal sealed class AdminPolicy
     public static AdminPolicy? LoadActive()
     {
         var policy = ReadFile(PolicyPath);
-        // 以前の版で「仕事の範囲」だけを先に保存したときは、名前が入っていない。保存できたのは、固定する予定のアカウントだけ。
+        // 以前の版で「仕事の範囲」だけを先に保存したときは、名前が入っていない。保存できたのは、インストーラーで選んだアカウントだけ。
         if (policy != null) policy.SettingsOf = policy.ManagedAccount ?? DesignatedAccount.Read();
         return policy;
     }
@@ -480,14 +480,42 @@ internal sealed class AdminPolicy
     }
 
     /// <summary>
-    /// 固定する予定のアカウントを変える前に、名前の入っていない設定へ持ち主の名前を入れる（変えたあとは、だれの分か分からなくなるため）。
+    /// そのアカウントの記録・保存・固定を止める理由。してよければ null（2027-01-01利用者：固定できるのは1人だけ。だれかを固定している間は、
+    /// ほかの人の固定も、許可の保存も断る。だれを固定するかは、そのアカウントで「固定する」を押して決める）。
+    /// enforcing は、固定や範囲の試しのように、Windows へ制限を効かせるとき。前の人の制限が外れきっていなければ、それも断る。
+    /// 画面で押す前と、管理者の権限で書く直前（Save）の両方で見る。
     /// </summary>
-    internal static void NameOwner()
+    public static string? WhyBlocked(string account, AdminPolicy? active, bool enforcing = false)
     {
-        if (ReadFile(PolicyPath) is not { ManagedAccount: null } policy || DesignatedAccount.Read() is not { } owner) return;
-        policy.ManagedAccount = policy.SettingsOf = owner;
-        WriteFile(PolicyPath, policy);
-        ExecutionLogger.Info($"AdminPolicy: 設定に持ち主の名前を入れた account={owner}");
+        if (active == null || SameAccount(active.ManagedAccount ?? active.SettingsOf, account)) return null;
+        string other = active.ManagedAccount ?? active.SettingsOf ?? "ほかのアカウント";
+        return active.StartupFixed ? $"今は {other} で固定しています。\n固定できるアカウントは1つだけのため、{account} の記録・保存・固定はできません。\n\n先に {other} の固定を解除してください。"
+            : active.RangeTrial ? $"{other} で「範囲を効かせて起動テスト」の範囲が残っています。\n\n先に {other} でサインインし、DesktopCTL を開いて外してください。"
+            : enforcing && HasLeftover(active) ? $"{other} の制限が、まだ外れきっていません。\n\n「起動の固定」の「解除する」を押してから、もう一度行ってください。"
+            : null;
+    }
+
+    /// <summary>固定も試しもしていないのに、Windows へ効かせた制限が残っているか。</summary>
+    public static bool HasLeftover(AdminPolicy? active) =>
+        active is { StartupFixed: false, RangeTrial: false } &&
+        (!AppLockerRestriction.IsReleased(active) || WorkRangeFixer.ReadMarks().Count > 0);
+
+    /// <summary>
+    /// 保存を1つずつにする（ユーザーの切り替えで、2人の画面が同時に開いていることがあるため）。
+    /// 確かめてから書き終わるまでの間に、ほかの保存が入らない。プログラムが途中で終わっても、印は残らない。
+    /// </summary>
+    private static FileStream TakeTurn()
+    {
+        string path = Path.Combine(Directory, "save.lock");
+        for (int i = 0; ; i++)
+        {
+            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (i >= 40) throw new PolicyBlockedException("ほかの画面で設定を保存しています。終わってから、もう一度行ってください。");
+                Thread.Sleep(250);
+            }
+        }
     }
 
     private static AdminPolicy? ReadFile(string path)
@@ -518,7 +546,7 @@ internal sealed class AdminPolicy
     /// </summary>
     private static void Park(AdminPolicy active)
     {
-        string account = active.ManagedAccount!, path = ParkedPath(account);
+        string account = active.SettingsOf!, path = ParkedPath(account);
         var parked = new AdminPolicy { ManagedAccount = account, UpdatedAt = active.UpdatedAt, UpdatedBy = active.UpdatedBy };
         parked.TakePersonal(active, account);
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -535,9 +563,20 @@ internal sealed class AdminPolicy
     public void Save()
     {
         EnsureProtectedDirectory();
+        using var turn = TakeTurn();
         // 前回の識別子や、固定する前の値は、受け取った内容ではなく保存済みのファイルから取る。
         var saved = LoadActive();
         ManagedAccount ??= SettingsOf;
+        bool enforcing = StartupFixed || RangeTrial;
+        // ほかの人を固定している間は、ここで必ず止める。画面が古いまま押されても、固定の相手が入れ替わらない。
+        string? blocked = ManagedAccount == null ? null : WhyBlocked(ManagedAccount, saved, enforcing);
+        if (blocked == null && enforcing && SettingsOf != null && !SameAccount(SettingsOf, ManagedAccount))
+            blocked = WhyBlocked(SettingsOf, saved, enforcing) ?? "設定の持ち主と、固定するアカウントが違います。画面を開きなおしてください。";
+        if (blocked != null)
+        {
+            ExecutionLogger.Warn($"AdminPolicy: 保存を断った account={ManagedAccount} of={SettingsOf} 固定中={saved?.ManagedAccount} fixed={StartupFixed} trial={RangeTrial}");
+            throw new PolicyBlockedException(blocked);
+        }
         if (SettingsOf != null && !SameAccount(SettingsOf, ManagedAccount))
         {
             // ほかの人の画面から、固定の解除などをしたとき。人ごとの分は、固定しているアカウントの今の分のままにする。
@@ -547,8 +586,12 @@ internal sealed class AdminPolicy
         SettingsOf = ManagedAccount;
         // 変更履歴は、同じ人の前の分と比べる。
         var mine = ManagedAccount == null ? saved : LoadFor(ManagedAccount);
-        if (saved?.ManagedAccount is { Length: > 0 } last && !SameAccount(last, ManagedAccount))
+        if (saved?.SettingsOf is { Length: > 0 } last && !SameAccount(last, ManagedAccount))
+        {
+            // 以前の形の画面の記録は、持ち主が分かるうちに、その人の分にしておく。
+            if (!AccountStore.TakeOver()) throw new IOException($"{last} の前の画面の記録を、その人の分として残せませんでした。");
             Park(saved);
+        }
         else if (saved == null && File.Exists(PolicyPath))
             File.Copy(PolicyPath, $"{PolicyPath}.unreadable_{DateTime.Now:yyyyMMdd_HHmmss}");
         OpenedSteps.Reconcile(this);
@@ -627,6 +670,9 @@ internal sealed class AdminPolicy
         info.SetAccessControl(security);
     }
 }
+
+/// <summary>ほかのアカウントを固定しているなどの理由で、保存を断ったとき。Message はそのまま画面に出す。</summary>
+internal sealed class PolicyBlockedException(string message) : Exception(message);
 
 /// <summary>「試して直す」で管理者が決めた答え。</summary>
 internal sealed class Decision

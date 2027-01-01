@@ -72,6 +72,12 @@ public partial class MainForm
                 note.Save();
                 return true;
             }
+            if (_isAdminAccount)
+            {
+                // 管理者のアカウントでは、許可の画面を出さずに書く。置き場所の用意がまだのときだけ、下で許可を求める。
+                try { note.Save(); return true; }
+                catch (UnauthorizedAccessException) { ExecutionLogger.Info("AccountNote: 直接は書けないため、許可を求める"); }
+            }
             var helper = await GetSessionHelperAsync("メモの保存");
             if (helper == null)
             {

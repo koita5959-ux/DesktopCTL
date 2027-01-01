@@ -447,7 +447,7 @@ internal static class InstallerCleanup
         foreach (var account in accounts)
             allOk &= Step(lines, $"{account.Name} の設定", () => CleanAccount(account));
         if (accounts.Count > 0)
-            lines.Add("－ タスクバーとスタートメニュー：元の並びには戻していません。元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントで、DesktopCTL の「利用アカウント」の画面か、このインストーラーの「固定する予定のアカウント」から行えます）。");
+            lines.Add("－ タスクバーとスタートメニュー：元の並びには戻していません。元の状態で使うときは、プロファイルの初期化をおすすめします（管理者のアカウントで、DesktopCTL の「利用アカウント」の画面か、このインストーラーの「はじめに設定するアカウント」から行えます）。");
 
         return allOk ? ExitOk : ExitPartial;
     }

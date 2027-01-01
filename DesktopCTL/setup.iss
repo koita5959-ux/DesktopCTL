@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.24.35"
+#define MyAppVersion "1.24.36"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -115,7 +115,7 @@ var
   InstallLogLines: TArrayOfString;
   UninstallerDirectory: String;
   UninstallerDirectoryVerified: Boolean;
-  { 固定する予定のアカウント（2026-12-18利用者合意） }
+  { はじめに設定するアカウント（2026-12-18利用者合意） }
   AccountPage: TWizardPage;
   CmbAccount: TNewComboBox;
   LblAccountNote: TLabel;
@@ -794,8 +794,8 @@ begin
     Result := JoinLines(Lines);
 end;
 
-{ ===== 固定する予定のアカウント（2026-12-18利用者合意） =====
-  インストール時に1つ指定し、アプリはこのアカウント以外での固定を止める。プロファイルを削除して真っさらから始めるか、
+{ ===== はじめに設定するアカウント（2026-12-18利用者合意） =====
+  インストール時に1つ指定する。だれを固定するかは、アプリの「固定する」で決める（2027-01-01利用者）。プロファイルを削除して真っさらから始めるか、
   そのまま使うかを選ばせる。削除は Windows の正式な仕組み（システムのプロパティの「ユーザー プロファイル」の削除と同じ）で行う。 }
 
 function DesignatedAccountName: String;
@@ -901,7 +901,7 @@ end;
 procedure SaveDesignatedAccount(Name: String);
 begin
   RegWriteStringValue(HKLM64, 'SOFTWARE\MediaHouse\DesktopCTL', 'DesignatedAccount', Name);
-  InstallLog('固定する予定のアカウントを保存 name=' + Name + ' readBack=' + DesignatedAccountName);
+  InstallLog('はじめに設定するアカウントを保存 name=' + Name + ' readBack=' + DesignatedAccountName);
 end;
 
 function PrepareUpdate(ResetData: Boolean): Boolean;
@@ -955,7 +955,7 @@ begin
   RegDeleteKeyIncludingSubkeys(HKLM, UNINSTALL_REG_KEY_STANDARD);
   RegDeleteKeyIncludingSubkeys(HKCU, UNINSTALL_REG_KEY_STANDARD);
   RegDeleteKeyIncludingSubkeys(HKCU, TRACKING_REG_KEY);
-  { 固定する予定のアカウントの指定（新規インストールでは、このあと選んだものを書き直す） }
+  { はじめに設定するアカウントの指定（新規インストールでは、このあと選んだものを書き直す） }
   RegDeleteValue(HKLM64, 'SOFTWARE\MediaHouse\DesktopCTL', 'DesignatedAccount');
 
   DeleteFile(ExpandConstant('{commonprograms}\{#MyAppName}.lnk'));
@@ -1591,9 +1591,9 @@ begin
   UpdateResetDataEnabled;
   ChkResetData.OnClick := @ModeRadioClicked;
 
-  { 固定する予定のアカウント（2026-12-18利用者合意） }
-  AccountPage := CreateCustomPage(ModePage.ID, '固定する予定のアカウント',
-    'DesktopCTL で起動を固定する予定の、利用者のアカウントを1つ選んでください。');
+  { はじめに設定するアカウント（2026-12-18利用者合意） }
+  AccountPage := CreateCustomPage(ModePage.ID, 'はじめに設定するアカウント',
+    'DesktopCTL ではじめに設定する、利用者のアカウントを1つ選んでください（ほかのアカウントも、あとから同じように設定できます）。');
   PageWidth := AccountPage.SurfaceWidth;
   Y := 4;
 
@@ -1626,7 +1626,7 @@ begin
 
   RuntimeLabel := TLabel.Create(WizardForm);
   RuntimeLabel.Parent := AccountPage.Surface;
-  RuntimeLabel.Caption := '今のファイルや設定を残したまま、このアカウントを固定する予定にします。';
+  RuntimeLabel.Caption := '今のファイルや設定を残したまま、このアカウントを使います。';
   RuntimeLabel.Left := 20;
   RuntimeLabel.Top := Y;
   RuntimeLabel.Width := PageWidth - 20;
@@ -1712,7 +1712,7 @@ begin
       Result := False;
       Exit;
     end;
-    InstallLog('固定する予定のアカウント name=' + AccountNames[SelectedAccountIndex] + ' deleteProfile=' +
+    InstallLog('はじめに設定するアカウント name=' + AccountNames[SelectedAccountIndex] + ' deleteProfile=' +
       BoolText(RadioDeleteProfile.Enabled and RadioDeleteProfile.Checked));
     Result := RunSelectedAction(AccountNames[SelectedAccountIndex],
       RadioDeleteProfile.Enabled and RadioDeleteProfile.Checked);
@@ -1771,6 +1771,10 @@ begin
       '--install-recorder "' + ExpandConstant('{app}') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
       Code := -1;
     InstallLog('記録役の登録 code=' + IntToStr(Code));
+    { 管理者のメモの置き場所。失敗しても、はじめの保存で許可を求めるだけ。 }
+    if not Exec(ExpandConstant('{app}\DesktopCTL.exe'), '--prepare-notes', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Code := -1;
+    InstallLog('メモの置き場所 code=' + IntToStr(Code));
     InstallLog('インストール完了 action=' + SelectedAction + ' app=' + ExpandConstant('{app}') +
       ' dataExists=' + BoolText(DirExists(ExpandConstant('{app}\data'))) +
       ' snapshot=' + BoolText(FileExists(ExpandConstant('{app}\data\snapshot.json'))) +

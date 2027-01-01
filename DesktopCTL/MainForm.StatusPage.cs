@@ -15,7 +15,7 @@ public partial class MainForm
         // 設定と記録は、見ているアカウントの分を読む。
         var active = AdminPolicy.LoadActive();
         string? fixedAccount = active?.StartupFixed == true ? active.ManagedAccount : null;
-        string? account = AddAccountPicker(page, DesignatedAccount.Read(), fixedAccount, out _);
+        string? account = AddAccountPicker(page, active?.SettingsOf ?? DesignatedAccount.Read(), fixedAccount, out _);
         var policy = account == null ? null : AdminPolicy.LoadFor(account);
         var record = account == null ? null : LoadRecord(account);
         // ほかの人で固定していても、このアカウントには効いていない。

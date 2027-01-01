@@ -119,6 +119,9 @@ internal sealed class AdminHelper : IDisposable
     public bool SavePolicy(AdminPolicy policy)
     {
         string? reply = Send("SAVEPOLICY " + policy.ToSingleLineJson());
+        // 断られた理由は、そのまま画面に出せるよう例外で返す。
+        if (reply?.StartsWith("BLOCKED ", StringComparison.Ordinal) == true)
+            throw new PolicyBlockedException(JsonSerializer.Deserialize<string>(reply[8..])!);
         ExecutionLogger.Info($"AdminHelper: 管理者の設定を保存 reply={reply ?? "(なし)"}");
         return reply == "OK";
     }
@@ -242,6 +245,10 @@ internal sealed class AdminHelper : IDisposable
                 default:
                     return "NG unknown-command";
             }
+        }
+        catch (PolicyBlockedException ex)
+        {
+            return "BLOCKED " + JsonSerializer.Serialize(ex.Message);
         }
         catch (Exception ex)
         {

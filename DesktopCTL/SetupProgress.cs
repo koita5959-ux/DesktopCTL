@@ -84,7 +84,7 @@ internal static class SetupProgress
     }
 
     /// <summary>
-    /// 固定する予定のアカウントが開ける、ほかの人の個人フォルダー（C:\Users の中）。「仕事の範囲」はここを守らない。
+    /// 今のアカウントが開ける、ほかの人の個人フォルダー（C:\Users の中）。「仕事の範囲」はここを守らない。
     /// アクセス権の決まりを読むだけで、中は見ない。決まりを読めない所は、ふつうの状態（開けない）なので数えない。
     /// </summary>
     private static List<string> OpenProfiles()
@@ -93,7 +93,7 @@ internal static class SetupProgress
         try
         {
             string account = AccountRole.CurrentAccountName;
-            if (!string.Equals(DesignatedAccount.Read(), account, StringComparison.OrdinalIgnoreCase)) return open;
+            if (AccountRole.IsAdministratorAccount()) return open;
             string sid = TaskbarLayoutFixer.ResolveSid(account);
             using var machine = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
             using var profiles = machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList");

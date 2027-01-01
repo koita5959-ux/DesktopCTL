@@ -271,10 +271,21 @@ public partial class MainForm : Form
             MessageBoxButtons.OK, MessageBoxIcon.Warning, "fix undone");
     }
 
+    /// <summary>ほかのアカウントを固定しているなどの理由で進めないとき、知らせて true。</summary>
+    private bool StopIfBlocked(string account, bool enforcing = false)
+    {
+        if (AdminPolicy.WhyBlocked(account, AdminPolicy.LoadActive(), enforcing) is not { } why) return false;
+        ExecutionLogger.Info($"MainForm: 断った account={account} [{why.Replace("\n", " / ")}]");
+        ShowInFront(why, MessageBoxButtons.OK, MessageBoxIcon.Information, "blocked by other account");
+        return true;
+    }
+
     private async Task<bool> SavePolicyCoreAsync(AdminPolicy policy, string purpose)
     {
         try
         {
+            // 自分の分を保存するときは、許可の画面を出す前に確かめる（書く側でも、もう一度確かめる）。
+            if (!_isAdminAccount && StopIfBlocked(policy.SettingsOf ?? AccountRole.CurrentAccountName, policy.StartupFixed || policy.RangeTrial)) return false;
             // 範囲の行は、起動アカウントのフォルダーの場所を使って作るため、管理者のアカウントの画面では作りなおさない。
             // ほかの人の分を保存するとき（ほかの人の画面からの解除）も、場所が違ってしまうため作りなおさない。
             if (!_isAdminAccount)
@@ -305,6 +316,11 @@ public partial class MainForm : Form
                     MessageBoxButtons.OK, MessageBoxIcon.Error, "policy not saved");
             }
             return ok;
+        }
+        catch (PolicyBlockedException ex)
+        {
+            ShowInFront(ex.Message, MessageBoxButtons.OK, MessageBoxIcon.Warning, "policy blocked");
+            return false;
         }
         catch (Exception ex)
         {

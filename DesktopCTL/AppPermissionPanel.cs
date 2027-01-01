@@ -1080,12 +1080,10 @@ internal sealed class AppPermissionPanel : UserControl
                 Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        // 許可範囲を保存できるのは、固定する予定のアカウントだけ（2026-12-18利用者合意。
-        // ほかのアカウントで保存すると、固定の対象が書き換わってしまうため）。
-        string? designated = DesignatedAccount.Read();
-        if (!string.Equals(designated, _currentAccount, StringComparison.OrdinalIgnoreCase))
+        // ほかのアカウントを固定している間は、保存しない（固定の対象と制限が書き換わってしまうため）。
+        if (AdminPolicy.WhyBlocked(_currentAccount, AdminPolicy.LoadActive()) is { } blocked)
         {
-            MessageBox.Show(FindForm(), DesignatedAccount.Refusal(designated, "アプリの許可を保存できる"),
+            MessageBox.Show(FindForm(), blocked,
                 Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }

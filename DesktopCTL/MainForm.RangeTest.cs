@@ -23,13 +23,7 @@ public partial class MainForm
         var record = LoadRecord();
         var baseline = LaunchTestRecord.LoadFor(record);
         if (policy == null || record == null || baseline is not { Entries.Count: > 0 } || policy.StartupFixed || !CanTestRange(policy)) return;
-        string? designated = DesignatedAccount.Read();
-        if (!string.Equals(designated, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
-        {
-            MessageBox.Show(this, DesignatedAccount.Refusal(designated, "範囲を試せる"),
-                Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
+        if (StopIfBlocked(AccountRole.CurrentAccountName, enforcing: true)) return;
         if (MessageBox.Show(this,
                 "保存した「仕事の範囲」を本当に効かせて、記録した画面を開きなおします。\n\n" +
                 "・開いているウィンドウをすべて閉じます。保存の確認が出たら、内容を確かめて答えてください。\n" +

@@ -31,7 +31,7 @@ internal static class AccountStore
         return !File.Exists(own) && File.Exists(old) && string.Equals(OldOwner(), account, StringComparison.OrdinalIgnoreCase) ? old : own;
     }
 
-    /// <summary>以前の場所にある1組の持ち主。最後に設定を保存した人、なければ固定する予定のアカウント（どちらも、その人しか記録できなかった）。</summary>
+    /// <summary>以前の場所にある1組の持ち主。最後に設定を保存した人、なければインストーラーで選んだアカウント（どちらも、その人しか記録できなかった）。</summary>
     private static string? OldOwner() => AdminPolicy.LoadActive()?.ManagedAccount is { Length: > 0 } managed ? managed : DesignatedAccount.Read();
 
     /// <summary>

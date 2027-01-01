@@ -6,7 +6,7 @@ namespace DesktopCTL;
 /// <summary>
 /// 標準アプリ（メモ帳・ペイント・Snipping Tool など）が英語で表示される件の手当て（2026-12-24利用者合意）。
 /// プロファイルを作りなおしたアカウントでは、初回サインインで Windows がアプリの本体だけを登録し、
-/// PCに入っている日本語の表示部品を付けないことがある。固定する予定のアカウントで画面を開いたときに
+/// PCに入っている日本語の表示部品を付けないことがある。利用者のアカウントで画面を開いたときに
 /// 調べ、足りないアプリと、部品はあるのに英語で表示されるアプリを、サインイン中のアカウントの権限で登録しなおす。
 /// ・言語の一覧・地域・入力方式は変えない（読んで記録に残すだけ）
 /// ・開いているアプリは閉じない（使用中で登録できなければ、次に開いたときにまた行う）
@@ -37,17 +37,11 @@ internal static class StandardAppLanguageFixer
         });
     }
 
-    /// <summary>登録しなおしてよいアカウントと状態か（固定する予定のアカウントで、固定していないとき）。</summary>
+    /// <summary>登録しなおしてよいアカウントと状態か（利用者のアカウントで、だれも固定していないとき）。</summary>
     internal static bool CanRun(bool isAdminAccount, string tag)
     {
         if (isAdminAccount)
             return false;
-        string account = AccountRole.CurrentAccountName;
-        if (!string.Equals(DesignatedAccount.Read(), account, StringComparison.OrdinalIgnoreCase))
-        {
-            ExecutionLogger.Info($"{tag}: 固定する予定のアカウントではない account={account} → 行わない");
-            return false;
-        }
         if (AdminPolicy.Load()?.StartupFixed == true)
         {
             ExecutionLogger.Info($"{tag}: 固定中 → 行わない");

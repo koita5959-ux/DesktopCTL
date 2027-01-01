@@ -80,7 +80,7 @@ internal static class SettingsCheck
 
     /// <summary>
     /// タスクバーに残る「元の画面に戻す」「すべて閉じる」の絵があるか。割れるのは管理者の設定が消えたあと（新規インストール）なので、
-    /// 設定がないときも、固定する予定のアカウントについて見る。
+    /// 設定がないときも、インストーラーで選んだアカウントについて見る。
     /// </summary>
     private static void LogOwnIcon(string when, AdminPolicy? policy, TaskbarLayoutFixer.OwnButton button)
     {

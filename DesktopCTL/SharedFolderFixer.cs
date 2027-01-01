@@ -124,7 +124,7 @@ internal static class SharedFolderFixer
             File.WriteAllText(Path.Combine(viewDir, "管理者の設定.json"), WithoutPasswords(File.ReadAllText(policyPath)));
             // 画面の記録はアプリのフォルダーの data にある（admin と同じ親。インストーラーの一時フォルダーから動くときも同じ）。
             string appDir = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(AdminPolicy.Directory)) ?? AppPaths.ApplicationDirectory;
-            string snapshot = Path.Combine(appDir, "data", "snapshot.json");
+            string snapshot = AccountStore.ReadPath(policy.ManagedAccount!, AccountStore.RecordFile, Path.Combine(appDir, "data"));
             if (File.Exists(snapshot))
                 File.Copy(snapshot, Path.Combine(viewDir, "画面の記録.json"), overwrite: true);
             ExecutionLogger.Info($"SharedFolder: 閲覧用の写しを置いた dir={viewDir} snapshot={File.Exists(snapshot)}");

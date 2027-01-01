@@ -2,7 +2,7 @@
 ; 便利アプリシリーズ
 
 #define MyAppName "DesktopCTL"
-#define MyAppVersion "1.24.32"
+#define MyAppVersion "1.24.33"
 #define MyAppPublisher "便利アプリシリーズ"
 #define MyAppExeName "DesktopCTL.exe"
 #define MyAppDescription "指定したアカウントを、管理者が記録した画面と許可した範囲で起動させるアプリ"
@@ -1078,7 +1078,7 @@ begin
     begin
       if ChkResetData.Checked then
       begin
-        Gone := Gone + '・DesktopCTL の保存された画面配置・設定' + NL;
+        Gone := Gone + '・DesktopCTL の画面の記録と設定（すべてのアカウントの分）' + NL;
         Kept := Kept + '・DesktopCTL のログ' + NL;
       end
       else
@@ -1773,7 +1773,8 @@ begin
     InstallLog('記録役の登録 code=' + IntToStr(Code));
     InstallLog('インストール完了 action=' + SelectedAction + ' app=' + ExpandConstant('{app}') +
       ' dataExists=' + BoolText(DirExists(ExpandConstant('{app}\data'))) +
-      ' snapshot=' + BoolText(FileExists(ExpandConstant('{app}\data\snapshot.json'))));
+      ' snapshot=' + BoolText(FileExists(ExpandConstant('{app}\data\snapshot.json'))) +
+      ' accounts=' + BoolText(DirExists(ExpandConstant('{app}\data\accounts'))));
     SaveInstallLog;
   end;
 end;

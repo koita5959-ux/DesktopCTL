@@ -668,7 +668,7 @@ internal sealed class AppPermissionPanel : UserControl
         // 1. 記録した画面にあるアプリ。これが最初からチェックの入る側。
         foreach (var (path, name) in new[]
                  {
-                     (AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName)
+                     (AccountStore.ReadPath(_currentAccount, AccountStore.RecordFile), RestoreStateStore.SnapshotProfileName)
                  })
         {
             var profile = RestoreStateStore.Load(path, name);
@@ -1080,15 +1080,12 @@ internal sealed class AppPermissionPanel : UserControl
                 Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        // 許可範囲を保存できるのは、インストーラーで指定した固定する予定のアカウントだけ（2026-12-18利用者合意。
+        // 許可範囲を保存できるのは、固定する予定のアカウントだけ（2026-12-18利用者合意。
         // ほかのアカウントで保存すると、固定の対象が書き換わってしまうため）。
         string? designated = DesignatedAccount.Read();
         if (!string.Equals(designated, _currentAccount, StringComparison.OrdinalIgnoreCase))
         {
-            MessageBox.Show(FindForm(),
-                designated == null
-                    ? "固定する予定のアカウントが指定されていません。\n管理者のアカウントで DesktopCTL のインストーラーを実行し、固定する予定のアカウントを指定してください。"
-                    : $"このアカウント（{_currentAccount}）は、固定する予定のアカウントではありません。\nアプリの許可を保存できるのは、インストール時に指定した {designated} だけです。",
+            MessageBox.Show(FindForm(), DesignatedAccount.Refusal(designated, "アプリの許可を保存できる"),
                 Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }

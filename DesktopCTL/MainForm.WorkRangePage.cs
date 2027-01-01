@@ -500,9 +500,7 @@ public partial class MainForm
         string? designated = DesignatedAccount.Read();
         if (!string.Equals(designated, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
         {
-            MessageBox.Show(this, designated == null
-                    ? "固定する予定のアカウントが指定されていません。\n管理者のアカウントで DesktopCTL のインストーラーを実行し、固定する予定のアカウントを指定してください。"
-                    : $"仕事の範囲を保存できるのは、インストール時に指定した {designated} だけです。",
+            MessageBox.Show(this, DesignatedAccount.Refusal(designated, "仕事の範囲を保存できる"),
                 Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return false;
         }

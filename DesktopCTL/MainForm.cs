@@ -254,7 +254,7 @@ public partial class MainForm : Form
     {
         ExplorerRestarter.Stage = "安定しないため、固定を取り消しています";
         ExecutionLogger.Warn($"{purpose}: タスクバーが戻らないため、固定を取り消す");
-        var policy = AdminPolicy.Load() ?? new AdminPolicy();
+        var policy = AdminPolicy.LoadActive() ?? new AdminPolicy();
         policy.StartupFixed = false;
         policy.RestrictionEnforced = false;
         policy.PasswordClearApprovedFor = null;
@@ -276,8 +276,13 @@ public partial class MainForm : Form
         try
         {
             // 範囲の行は、起動アカウントのフォルダーの場所を使って作るため、管理者のアカウントの画面では作りなおさない。
+            // ほかの人の分を保存するとき（ほかの人の画面からの解除）も、場所が違ってしまうため作りなおさない。
             if (!_isAdminAccount)
-                await Task.Run(() => WorkRangePlan.Refresh(policy, LoadRecord()));
+            {
+                policy.SettingsOf ??= AccountRole.CurrentAccountName;
+                if (string.Equals(policy.SettingsOf, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
+                    await Task.Run(() => WorkRangePlan.Refresh(policy, LoadRecord()));
+            }
             if (AccountRole.IsElevated())
             {
                 policy.Save();
@@ -321,7 +326,7 @@ public partial class MainForm : Form
     private async Task RestoreOnStartupAsync()
     {
         var policy = AdminPolicy.Load();
-        await Task.Run(() => SettingsCheck.Log("再現の前", policy));
+        await Task.Run(() => SettingsCheck.Log("再現の前", AdminPolicy.LoadActive()));
         if (policy == null || !policy.StartupFixed)
         {
             ExecutionLogger.Info("RestoreOnStartup: 起動の固定なし → 復元スキップ");
@@ -336,7 +341,7 @@ public partial class MainForm : Form
             return;
         }
 
-        var profile = RestoreStateStore.Load(AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName);
+        var profile = RestoreStateStore.Load(RecordPath(AccountRole.CurrentAccountName), RestoreStateStore.SnapshotProfileName);
         if (profile == null || profile.Entries.Count == 0)
         {
             ExecutionLogger.Info("RestoreOnStartup: 記録なし → 復元スキップ");
@@ -442,7 +447,7 @@ public partial class MainForm : Form
     /// </summary>
     private async Task RestoreOnDemandAsync()
     {
-        var profile = RestoreStateStore.Load(AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName);
+        var profile = RestoreStateStore.Load(RecordPath(AccountRole.CurrentAccountName), RestoreStateStore.SnapshotProfileName);
         if (profile == null || profile.Entries.Count == 0)
         {
             ExecutionLogger.Info("RestoreOnDemand: 記録なし → 知らせて終わる");
@@ -528,7 +533,7 @@ public partial class MainForm : Form
     }
 
     /// <summary>
-    /// 「画面の記録」。今の画面を記録し、唯一の記録（snapshot.json）として保存する。
+    /// 「画面の記録」。今の画面を記録し、このアカウントの唯一の記録（snapshot.json）として保存する。
     /// 記録しなおすと前の記録は置き換わる。
     /// </summary>
     private async Task RecordScreenAsync()
@@ -547,9 +552,10 @@ public partial class MainForm : Form
                 return;
 
             var previous = LoadRecord();
-            RestoreStateStore.Save(AppPaths.SnapshotPath, profile);
+            string recordPath = AccountStore.PathFor(AccountRole.CurrentAccountName, AccountStore.RecordFile);
+            RestoreStateStore.Save(recordPath, profile);
             await NoteRecordChangeAsync(previous, profile);
-            ExecutionLogger.Info($"画面の記録を保存 path={AppPaths.SnapshotPath} entries={profile.Entries.Count}");
+            ExecutionLogger.Info($"画面の記録を保存 path={recordPath} entries={profile.Entries.Count}");
             ShowInFront($"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。", MessageBoxButtons.OK, MessageBoxIcon.Information, "record saved");
 
             // 固定中なら、タスクバーの並びも新しい記録から作り直す（段階A。次の起動から反映）。

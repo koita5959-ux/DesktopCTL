@@ -36,9 +36,7 @@ namespace DesktopCTL
 
         // DesktopCTL固有の保存データ。アプリフォルダー内のdataへ置き、
         // アプリフォルダーを移動しても一緒に付いて行くようにする。
-        // snapshot.json: 管理者が記録した画面（記録はこの1種類だけ）
-        public static string SnapshotPath { get; } =
-            Path.Combine(DataDirectory, "snapshot.json");
+        // 画面の記録と起動テストの結果は、アカウントごとに分けて置く（AccountStore）。
 
         public static string AppLaunchProfilesPath { get; } =
             Path.Combine(DataDirectory, "app_launch_profiles.json");

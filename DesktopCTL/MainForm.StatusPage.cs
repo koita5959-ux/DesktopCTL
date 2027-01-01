@@ -5,43 +5,41 @@ namespace DesktopCTL;
 /// <summary>
 /// 管理者のアカウントで開いたときの画面「設定状況」（2026-12-21利用者合意。v1.24）。見るだけで、何も変えない。
 /// 変わったこと・直したこと・固定した画面・使えるアプリ・使えないアプリ・実際に止まったものを、1人分ずつ見せ、まとめて文章でコピーできる。
-/// 設定（許可・範囲・固定・画面の記録）は1組だけなので、ほかの人を選ぶと「まだない」と出す（2026-12-29利用者合意）。
+/// 設定と画面の記録はアカウントごとにあり、選んだ人の分を出す（2027-01-01利用者の依頼）。
 /// </summary>
 public partial class MainForm
 {
     private Control BuildStatusPage()
     {
         var page = NewPage("設定状況");
-        var policy = AdminPolicy.Load();
-        var record = LoadRecord();
-        string? designated = DesignatedAccount.Read();
-        string? owner = (policy?.StartupFixed == true ? policy.ManagedAccount : null) ?? designated ?? policy?.ManagedAccount;
-        string? account = AddAccountPicker(page, designated, policy?.StartupFixed == true ? policy.ManagedAccount : null, out _);
-        bool isOwner = account == null || owner == null || string.Equals(account, owner, StringComparison.OrdinalIgnoreCase);
-        if (!isOwner)
-            (policy, record) = (null, null);
-        bool isFixed = policy?.StartupFixed == true;
+        // 設定と記録は、見ているアカウントの分を読む。
+        var active = AdminPolicy.LoadActive();
+        string? fixedAccount = active?.StartupFixed == true ? active.ManagedAccount : null;
+        string? account = AddAccountPicker(page, DesignatedAccount.Read(), fixedAccount, out _);
+        var policy = account == null ? null : AdminPolicy.LoadFor(account);
+        var record = account == null ? null : LoadRecord(account);
+        // ほかの人で固定していても、このアカウントには効いていない。
+        bool isFixed = fixedAccount != null && string.Equals(fixedAccount, account, StringComparison.OrdinalIgnoreCase);
+        if (policy != null && !isFixed)
+            policy.StartupFixed = false;
 
-        var summary = !isOwner ? new List<string>
+        var summary = new List<string>
         {
-            $"{account} の設定は、まだありません。",
-            $"（画面の記録・アプリの許可・仕事の範囲・固定は1組だけで、今は {owner} の分です。止まったものとお知らせは、{account} の分を見られます）"
-        } : new List<string>
-        {
-            "起動の固定：" + (isFixed ? "固定中" : "解除中（今は制限がかかっていません。「使える・使えない」は、固定したときのものです）"),
-            "Windowsの制限：" + AppLockerRestriction.ModeLabel(policy),
+            "起動の固定：" + (isFixed ? "固定中" : "解除中（今は制限がかかっていません。「使える・使えない」は、固定したときのものです）" +
+                (fixedAccount != null ? $"　※固定しているのは {fixedAccount}" : string.Empty)),
+            "Windowsの制限：" + (isFixed ? AppLockerRestriction.ModeLabel(policy) : "制限なし"),
             "アプリの許可：" + (policy == null || policy.Apps.Count == 0
                 ? "まだ保存していません（利用者のアカウントで「管理者指定起動」し、「アプリの許可」で保存してください）"
                 : policy.AppsSavedAt is { } at ? $"{at:yyyy/MM/dd HH:mm:ss} に保存" : "保存済み")
         };
         if (record != null && policy?.AppsSavedAt is { } savedAt && record.UpdatedAt > savedAt)
             summary.Add("※アプリの許可を保存したあとに画面を記録しなおしています。アプリの許可を確かめて保存しなおしてください。");
-        if (isOwner) summary.Add("仕事の範囲：" + (policy?.RangeSavedAt == null ? "決めていません（今までどおり）"
+        summary.Add("仕事の範囲：" + (policy?.RangeSavedAt == null ? "決めていません（今までどおり）"
             : !policy.HasRange ? "止めているものはありません"
             : $"{policy.RangeSavedAt:yyyy/MM/dd HH:mm:ss} に保存" + (policy.IsRangeActive ? "" : "（固定したときに効きます）") + "\n" + policy.RangeSentence));
         if (policy?.RangeTrial == true)
             summary.Add("※試しの範囲が残っています。DesktopCTL を開きなおすと外せます。");
-        foreach (var warning in policy?.Restriction?.Warnings ?? new List<string>())
+        foreach (var warning in (isFixed ? policy?.Restriction?.Warnings : null) ?? new List<string>())
             summary.Add("※" + warning);
         // 動きの控えは画面に出さず、結果だけを見せる（2026-12-29利用者の決定）。
         var support = account == null ? new List<SupportLog.Entry>() : SupportLog.Read(account);

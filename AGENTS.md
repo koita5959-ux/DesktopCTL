@@ -123,15 +123,15 @@ Inno Setup: C:\Program Files (x86)\Inno Setup 6\ISCC.exe（build-test-installer.
 ~~~text
 実行ファイル:         C:\MyApps\DesktopCTL\DesktopCTL.exe
 実行ログ:             C:\MyApps\DesktopCTL\data\logs\current.log（過去分は desktopctl_{日時}.log）
-画面の記録:           C:\MyApps\DesktopCTL\data\snapshot.json
+画面の記録:           C:\MyApps\DesktopCTL\data\accounts\{アカウント}\snapshot.json（起動テストの結果も同じ所。v1.24.32 までは data の直下に1組）
 画面状況記録:         C:\MyApps\DesktopCTL\data\window_snapshot\window_snapshot_*.json
 再現進行記録:         C:\MyApps\DesktopCTL\data\reproduction_progress\reproduction_progress_*.json
 設定の変更履歴:       C:\MyApps\DesktopCTL\admin\changes.jsonl（新しい2000件）
 動きの控え:           C:\MyApps\DesktopCTL\data\support_{アカウント}.jsonl（1人につき新しい500件。版の控えは support_{アカウント}_versions.json）
-お知らせの記録:       C:\MyApps\DesktopCTL\data\notices.jsonl（見守り役。新しい500件）
+お知らせの記録:       C:\MyApps\DesktopCTL\data\notices.jsonl（見守り役。1人につき新しい500件）
 流れの記録:           C:\Program Files\DesktopCTL\flow\flow.jsonl（止まったものと呼び出し元。固定中だけ。解除で消える。current.log にも「流れ」の行で残る）
-試しの記録:           C:\MyApps\DesktopCTL\data\trials.jsonl（試して直す。新しい20回）
-管理者の設定:         C:\MyApps\DesktopCTL\admin\policy.json（起動アカウント・アプリの許可・起動の固定）
+試しの記録:           C:\MyApps\DesktopCTL\data\trials.jsonl（試して直す。1人につき新しい20回）
+管理者の設定:         C:\MyApps\DesktopCTL\admin\policy.json（PC全体の分と、最後に保存した人のアプリの許可・仕事の範囲。ほかの人の分は admin\accounts\{アカウント}.json）
 自動起動:             %ProgramData%\Microsoft\Windows\Start Menu\Programs\StartUp\DesktopCTL.lnk（--startup 付き。固定中だけ置く）
 テスト用セットアップ: \\192.168.0.123\home\adminterml1\app\DesktopCTL_app\builds\DesktopCTL_v{version}_setup.exe
 ~~~
@@ -163,7 +163,7 @@ StartFormは公開済みで独自に更新が進むため、StartForm側の改�
 ## 9. DesktopCTL固有の流れ
 
 - 画面（`MainForm`）: 普通のアプリの画面として開く（時計の横のアイコンは出さない。裏で動き続けるのは、固定中の見守り役と、記録中の記録役だけ）。管理者のアカウントでは「利用アカウント」と「設定状況」（見るだけ。アカウントを選び、変わったこと・直したこと・固定した画面・使えるアプリ・使えないアプリ・実際に止まったもの・お知らせの記録、報告用のコピー。v1.24）。利用者のアカウントでは「記録の状況」（お知らせの記録を含む）だけで、上部の「管理者指定起動」で管理者のパスワードが通れば、同じ画面のまま「画面の記録」「アプリの許可」「仕事の範囲」「起動の固定」「試して直す」の5メニューを使える（固定中は「試して直す」を最初に開く。v1.24.22）。二重起動はせず、2つ目の起動は開いている画面を前に出す。
-- 画面の記録: 今の画面を記録し、唯一の記録 `snapshot.json` として保存する（記録しなおすと置き換わる）。記録の開始時にログをアーカイブする。
+- 画面の記録: 今の画面を記録し、そのアカウントの唯一の記録 `snapshot.json` として保存する（記録しなおすと置き換わる）。記録の開始時にログをアーカイブする。
 - アプリの許可: 上部で起動アカウントを1つ選び、そのアカウントが使ってよいアプリを指定して、アカウントと一緒に保存する。起動アカウントの候補はサインイン画面に出るアカウント（無効でない・AdministratorsかUsersに属する・サインイン画面で隠されていない）。アプリの候補は、記録にあるアプリ、スタートメニューのアプリ、ストアアプリ、Windowsのシステム機能。分け方は `AppCatalog` に集め、基本の道具（画面の切り取り・メモ帳・電卓・フォト・文字入力の部品）は最初から許可、止めるもの（設定・ストア・コマンドなど）は記録にあっても最初は許可しない。業務アプリは補助部品も一緒に通す（v1.24）。カテゴリー別の表示と、列見出しでの並べ替えができる。アプリの許可を保存したあとに画面を記録しなおすと、次に開いたとき見直しとして出し、保存で確定する（`appsSavedAt` と記録の日時で判定）。人がチェックを変えたアプリはそのまま残し、記録した画面とぶつかるものだけを直して知らせる。記録した画面に必要なアプリは外せない（`RecordConsistency`。v1.24.19）。起動テストがまだのときは保存できないが、前に保存した許可にアプリを足すだけなら、固定中でも保存できる（v1.24.23）。許可しないアプリは、起動の固定中に AppLocker で実際に止める。
 - 設定の手順（鉄則。2026-12-16利用者決定、`ご利用にあたって.txt` に記載）: 1 ユーザーの切り替えで利用者のアカウントにサインインし画面を準備 → 2 その場で管理者指定起動して画面を記録 → 3 アプリの許可で起動アカウントとアプリを保存 → 4 起動の固定。画面の準備と記録は必ず利用者のアカウントで行う（ブラウザーのプロフィール・サインイン状態・ファイルの場所はWindowsのアカウントごとに別で、管理者のアカウントで記録すると利用者のアカウントでは同じように開けない。プロフィールの移植はサインイン状態が移らないため採らない）。
 - 仕事の範囲（2026-12-27利用者合意。`docs/企画_仕事の範囲` の全部。v1.24.19）: 仕事で使う場所の「ほか」を、なし・弱い・中・強いで守る。人が決めたことだけを `policy.json` に覚え、記録とアプリから分かる場所は毎回計算しなおす（`WorkRangePlan`）。固定で起動アカウントを相手にした Windows のアクセス権を書き、解除・初期化・アンインストールで自分が書いた行だけを外す（`WorkRangeFixer`・`FolderAcl`。印は HKLM の `Marks\Places`）。例外の中では持ち主のふつうの権利を戻す（ないと置きかえ方式の保存が拒まれる）。別の Windows のドライブには、中へ受け継ぐ行を決して書かない。記録した画面が開けなくなる変更は、変えた瞬間に拒む。記録にないサイト・ダウンロード・USBメモリーは、起動アカウントの管理の設定に書いて止める（`UserRangeFixer`。印は HKLM の `Marks\UserRange`。会社などの管理の設定がすでにあれば、その組には触れない）。許可がなくても動く Windows の道具は、AppLocker の拒否の行で止める（スタートメニューなどを支えるストアアプリの部品は、止めると Windows が使えなくなるため対象にしない）。「範囲を効かせて起動テスト」は、固定する前に範囲だけを効かせて記録した画面を開きなおし、「試しを終える」で外す（`MainForm.RangeTest`。残っている間は記録・固定を始めない）。

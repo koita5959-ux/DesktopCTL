@@ -94,6 +94,7 @@ internal sealed class FixChange
 
 internal static class TrialLog
 {
+    /// <summary>残す回数（アカウントごと。ほかの人の試しで、前の人の分が消えないように）。</summary>
     private const int MaxTrials = 20;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -131,7 +132,8 @@ internal static class TrialLog
             all.RemoveAll(t => t.StartedAt == trial.StartedAt);
             all.Add(trial);
             string temp = FilePath + ".tmp";
-            File.WriteAllLines(temp, all.OrderBy(t => t.StartedAt).TakeLast(MaxTrials).Select(t => JsonSerializer.Serialize(t, JsonOptions)), new UTF8Encoding(false));
+            File.WriteAllLines(temp, all.GroupBy(t => t.Account, StringComparer.OrdinalIgnoreCase)
+                .SelectMany(g => g.OrderBy(t => t.StartedAt).TakeLast(MaxTrials)).OrderBy(t => t.StartedAt).Select(t => JsonSerializer.Serialize(t, JsonOptions)), new UTF8Encoding(false));
             File.Move(temp, FilePath, overwrite: true);
         }
         catch (Exception ex)
@@ -140,6 +142,6 @@ internal static class TrialLog
         }
     }
 
-    /// <summary>これより古いお知らせは、答えの控えが残っていないことがあるため、新しいものとして出さない。</summary>
+    /// <summary>trials は1つのアカウントの分。これより古いお知らせは、答えの控えが残っていないことがあるため、新しいものとして出さない。</summary>
     public static DateTime Oldest(List<TrialRecord> trials) => trials.Count >= MaxTrials ? trials[0].StartedAt : DateTime.MinValue;
 }

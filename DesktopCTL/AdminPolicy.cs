@@ -19,6 +19,11 @@ namespace DesktopCTL;
 internal sealed class AdminPolicy
 {
     public int Version { get; set; } = 1;
+    /// <summary>
+    /// 人ごとの分（PersonalNames）が、だれのものか。読むときに付ける。ほかの人の分を、固定しているアカウントの設定として
+    /// 保存しないための目印（Save で確かめる）。
+    /// </summary>
+    public string? SettingsOf { get; set; }
     public DateTime? UpdatedAt { get; set; }
     public string? UpdatedBy { get; set; }
     public List<AllowedApp> Apps { get; set; } = new();
@@ -321,7 +326,7 @@ internal sealed class AdminPolicy
             return 2;
         }
 
-        var policy = Load();
+        var policy = LoadActive();
         if (policy == null)
         {
             ExecutionLogger.Info("Release: 管理者の設定なし → 自動起動の登録だけ消す");
@@ -409,20 +414,118 @@ internal sealed class AdminPolicy
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    /// <summary>読む。無ければnull（管理版として未設定）。読めない場合もnullでログへ残す。</summary>
-    public static AdminPolicy? Load()
+    // ----- アカウントごとに分ける（2027-01-01利用者の依頼。日ごとに、使うアカウントを切り替えるため） -----
+    // policy.json には、PC全体の分（固定・サインイン・タスクバー・共有・Windows の制限の結果）と、最後に保存した人
+    // （ManagedAccount）の分が入る。Windows へ効かせるのは、いつもこの人の分。別の人が保存するときは、前の人の分を
+    // accounts\{アカウント名}.json へ預けてから入れ替える。預けた分は、その人の画面と、管理者が状況を見るときに読む。
+
+    /// <summary>人ごとの分。ここにない項目は、PC全体で1組。</summary>
+    private static readonly System.Reflection.PropertyInfo[] Personal = new[]
     {
-        if (!File.Exists(PolicyPath))
+        nameof(Apps), nameof(AppsSavedAt), nameof(AppsTriedAt),
+        nameof(Range), nameof(RangeSavedAt), nameof(RangeRows), nameof(RangeEntrances), nameof(RangeAutoPlaces), nameof(RangeSentence),
+        nameof(Decisions), nameof(Before), nameof(Opened)
+    }.Select(n => typeof(AdminPolicy).GetProperty(n)!).ToArray();
+
+    /// <summary>人ごとの分を、from のものに置きかえる（null は、まだ何も決めていない状態）。</summary>
+    private void TakePersonal(AdminPolicy? from, string? account)
+    {
+        from ??= new AdminPolicy();
+        foreach (var p in Personal) p.SetValue(this, p.GetValue(from));
+        SettingsOf = account;
+    }
+
+    private static bool SameAccount(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static string ParkedPath(string account) => Path.Combine(Directory, AccountStore.FolderName, AccountStore.SafeName(account) + ".json");
+
+    /// <summary>
+    /// 読む。利用者のアカウントの画面では、そのアカウントの分。管理者のアカウントと、管理者の権限で動く処理では、
+    /// 今 Windows へ効かせている分（LoadActive）。無い・読めないときは null。
+    /// </summary>
+    public static AdminPolicy? Load() => ReadsActive.Value ? LoadActive() : LoadFor(AccountRole.CurrentAccountName);
+
+    private static readonly Lazy<bool> ReadsActive = new(AccountRole.IsAdministratorAccount);
+
+    /// <summary>今 Windows へ効かせている設定（最後に保存した人の分）。固定・解除の土台と、Windows の設定との照合に使う。</summary>
+    public static AdminPolicy? LoadActive()
+    {
+        var policy = ReadFile(PolicyPath);
+        // 以前の版で「仕事の範囲」だけを先に保存したときは、名前が入っていない。保存できたのは、固定する予定のアカウントだけ。
+        if (policy != null) policy.SettingsOf = policy.ManagedAccount ?? DesignatedAccount.Read();
+        return policy;
+    }
+
+    /// <summary>
+    /// そのアカウントの分として読む。まだ何も決めていなければ、人ごとの分は空で返す（ほかの人の分は返さない）。
+    /// ほかの人で固定している間は、ManagedAccount はその人のまま（画面が「このアカウントは対象外」と分かるように）。
+    /// </summary>
+    public static AdminPolicy? LoadFor(string account)
+    {
+        var policy = LoadActive();
+        if (policy == null || SameAccount(policy.SettingsOf, account)) return policy;
+        var own = ReadFile(ParkedPath(account));
+        policy.TakePersonal(own, account);
+        if (!policy.StartupFixed && !policy.RangeTrial)
+            policy.ManagedAccount = own == null ? null : account;
+        return policy;
+    }
+
+    /// <summary>預けてあるアカウントの名前。</summary>
+    public static List<string> ParkedAccounts(string adminDirectory)
+    {
+        string dir = Path.Combine(adminDirectory, AccountStore.FolderName);
+        return !System.IO.Directory.Exists(dir) ? new()
+            : System.IO.Directory.GetFiles(dir, "*.json").Select(f => ReadFile(f)?.ManagedAccount).OfType<string>().ToList();
+    }
+
+    /// <summary>
+    /// 固定する予定のアカウントを変える前に、名前の入っていない設定へ持ち主の名前を入れる（変えたあとは、だれの分か分からなくなるため）。
+    /// </summary>
+    internal static void NameOwner()
+    {
+        if (ReadFile(PolicyPath) is not { ManagedAccount: null } policy || DesignatedAccount.Read() is not { } owner) return;
+        policy.ManagedAccount = policy.SettingsOf = owner;
+        WriteFile(PolicyPath, policy);
+        ExecutionLogger.Info($"AdminPolicy: 設定に持ち主の名前を入れた account={owner}");
+    }
+
+    private static AdminPolicy? ReadFile(string path)
+    {
+        if (!File.Exists(path))
             return null;
         try
         {
-            return JsonSerializer.Deserialize<AdminPolicy>(File.ReadAllText(PolicyPath), JsonOptions);
+            return JsonSerializer.Deserialize<AdminPolicy>(File.ReadAllText(path), JsonOptions);
         }
         catch (Exception ex)
         {
-            ExecutionLogger.Error($"AdminPolicy: 読み込みに失敗 path={PolicyPath}", ex);
+            ExecutionLogger.Error($"AdminPolicy: 読み込みに失敗 path={path}", ex);
             return null;
         }
+    }
+
+    private static void WriteFile(string path, AdminPolicy policy)
+    {
+        string temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(policy, JsonOptions));
+        File.Move(temp, path, overwrite: true);
+    }
+
+    /// <summary>
+    /// 保存する人が変わるとき、前の人の分を預ける。預けた分を読みなおして同じことを確かめ、違えば例外にして保存そのものを止める
+    /// （前の人の設定を失わないため）。
+    /// </summary>
+    private static void Park(AdminPolicy active)
+    {
+        string account = active.ManagedAccount!, path = ParkedPath(account);
+        var parked = new AdminPolicy { ManagedAccount = account, UpdatedAt = active.UpdatedAt, UpdatedBy = active.UpdatedBy };
+        parked.TakePersonal(active, account);
+        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        WriteFile(path, parked);
+        if (ReadFile(path)?.ToSingleLineJson() != parked.ToSingleLineJson())
+            throw new IOException($"{account} の設定を預けられませんでした。");
+        ExecutionLogger.Info($"AdminPolicy: 前の人の設定を預けた account={account} アプリ={parked.Apps.Count} path={path}");
     }
 
     /// <summary>
@@ -432,9 +535,23 @@ internal sealed class AdminPolicy
     public void Save()
     {
         EnsureProtectedDirectory();
+        // 前回の識別子や、固定する前の値は、受け取った内容ではなく保存済みのファイルから取る。
+        var saved = LoadActive();
+        ManagedAccount ??= SettingsOf;
+        if (SettingsOf != null && !SameAccount(SettingsOf, ManagedAccount))
+        {
+            // ほかの人の画面から、固定の解除などをしたとき。人ごとの分は、固定しているアカウントの今の分のままにする。
+            ExecutionLogger.Warn($"AdminPolicy: {SettingsOf} の分を {ManagedAccount} の設定にしない");
+            TakePersonal(LoadFor(ManagedAccount!), ManagedAccount);
+        }
+        SettingsOf = ManagedAccount;
+        // 変更履歴は、同じ人の前の分と比べる。
+        var mine = ManagedAccount == null ? saved : LoadFor(ManagedAccount);
+        if (saved?.ManagedAccount is { Length: > 0 } last && !SameAccount(last, ManagedAccount))
+            Park(saved);
+        else if (saved == null && File.Exists(PolicyPath))
+            File.Copy(PolicyPath, $"{PolicyPath}.unreadable_{DateTime.Now:yyyyMMdd_HHmmss}");
         OpenedSteps.Reconcile(this);
-        // 許可範囲を AppLocker へ揃える。前回の識別子は、受け取った内容ではなく保存済みのファイルから取る。
-        var saved = Load();
         // 試しは、範囲だけの保存（試しの始めと終わり）でしか続けない。固定・解除では必ず終わる。
         if (!RangeOnly || StartupFixed)
             RangeTrial = false;
@@ -465,10 +582,11 @@ internal sealed class AdminPolicy
         RestoreOriginals = false;
         UpdatedAt = DateTime.Now;
         UpdatedBy = WindowsIdentity.GetCurrent().Name;
-        var tempPath = PolicyPath + ".tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(this, JsonOptions));
-        File.Move(tempPath, PolicyPath, overwrite: true);
-        ChangeLog.Add(ChangeLog.Compare(saved, this, UpdatedAt.Value));
+        WriteFile(PolicyPath, this);
+        // 預けていた自分の分は、policy.json に入ったので消す（古い分を残さない）。
+        if (ManagedAccount != null && ReadFile(ParkedPath(ManagedAccount)) != null)
+            File.Delete(ParkedPath(ManagedAccount));
+        ChangeLog.Add(ChangeLog.Compare(mine, this, UpdatedAt.Value, saved?.ManagedAccount));
         StartupRegistration.ApplyCommon(StartupFixed);
         // 閲覧用のフォルダーへ、保存した設定と画面の記録の写しを置く。
         SharedFolderFixer.WriteCopies(this, PolicyPath);

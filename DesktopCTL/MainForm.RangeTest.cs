@@ -23,9 +23,10 @@ public partial class MainForm
         var record = LoadRecord();
         var baseline = LaunchTestRecord.LoadFor(record);
         if (policy == null || record == null || baseline is not { Entries.Count: > 0 } || policy.StartupFixed || !CanTestRange(policy)) return;
-        if (!string.Equals(DesignatedAccount.Read(), AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
+        string? designated = DesignatedAccount.Read();
+        if (!string.Equals(designated, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
         {
-            MessageBox.Show(this, "範囲を試せるのは、インストール時に指定した、固定する予定のアカウントだけです。",
+            MessageBox.Show(this, DesignatedAccount.Refusal(designated, "範囲を試せる"),
                 Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }

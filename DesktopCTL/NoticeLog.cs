@@ -103,7 +103,7 @@ internal static class NoticeLog
         return result.OrderByDescending(e => e.At).ToList();
     }
 
-    /// <summary>古い分を消し、新しい500件までにする。</summary>
+    /// <summary>古い分を消し、アカウントごとに新しい500件までにする。</summary>
     public static void Trim()
     {
         try
@@ -113,8 +113,16 @@ internal static class NoticeLog
             {
                 var lines = File.ReadAllLines(FilePath);
                 if (lines.Length <= MaxEntries) return;
+                static string AccountOf(string line)
+                {
+                    try { return JsonSerializer.Deserialize<Entry>(line, JsonOptions)?.Account ?? string.Empty; }
+                    catch (JsonException) { return string.Empty; }
+                }
+                var kept = lines.Select((line, index) => (line, index)).GroupBy(x => AccountOf(x.line), StringComparer.OrdinalIgnoreCase)
+                    .SelectMany(g => g.TakeLast(MaxEntries)).OrderBy(x => x.index).Select(x => x.line).ToList();
+                if (kept.Count == lines.Length) return;
                 string temp = FilePath + ".tmp";
-                File.WriteAllLines(temp, lines[^MaxEntries..], new UTF8Encoding(false));
+                File.WriteAllLines(temp, kept, new UTF8Encoding(false));
                 File.Move(temp, FilePath, overwrite: true);
             });
         }

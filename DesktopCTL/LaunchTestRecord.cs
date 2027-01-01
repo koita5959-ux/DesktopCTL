@@ -51,9 +51,8 @@ internal sealed class LaunchTestRecord
         public string? Summary { get; set; }
     }
 
-    private static string FilePath => Path.Combine(AppPaths.DataDirectory, "launch_test.json");
-    // 範囲を効かせた結果は分ける（launch_test.json は関連チェックが使うため、上書きしない）。
-    private static string RangeFilePath => Path.Combine(AppPaths.DataDirectory, "launch_test_range.json");
+    // 置き場所はアカウントごと（AccountStore）。範囲を効かせた結果は分ける（launch_test.json は関連チェックが使うため、上書きしない）。
+    private static string ReadPath(string file) => AccountStore.ReadPath(AccountRole.CurrentAccountName, file);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -64,17 +63,18 @@ internal sealed class LaunchTestRecord
 
     public void Save()
     {
-        string path = RangeSavedAt == null ? FilePath : RangeFilePath;
+        string path = AccountStore.PathFor(AccountRole.CurrentAccountName, RangeSavedAt == null ? AccountStore.TestFile : AccountStore.RangeTestFile);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(this, JsonOptions));
         File.Move(temp, path, overwrite: true);
     }
 
     /// <summary>今の記録で行ったテストの結果。無い・古い・読めないときは null。</summary>
-    public static LaunchTestRecord? LoadFor(Profile? record) => LoadFor(record, FilePath);
+    public static LaunchTestRecord? LoadFor(Profile? record) => LoadFor(record, ReadPath(AccountStore.TestFile));
 
     /// <summary>今の記録で、範囲を効かせて行ったテストの結果。</summary>
-    public static LaunchTestRecord? LoadRangeFor(Profile? record) => LoadFor(record, RangeFilePath);
+    public static LaunchTestRecord? LoadRangeFor(Profile? record) => LoadFor(record, ReadPath(AccountStore.RangeTestFile));
 
     private static LaunchTestRecord? LoadFor(Profile? record, string path)
     {

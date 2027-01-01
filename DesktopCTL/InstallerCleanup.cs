@@ -579,6 +579,8 @@ internal static class InstallerCleanup
         {
             try
             {
+                // 預けてあるほかのアカウントの分（以前に固定していた人も、初期化の候補にする）。
+                names.AddRange(AdminPolicy.ParkedAccounts(Path.Combine(dir, "admin")));
                 string path = Path.Combine(dir, "admin", "policy.json");
                 if (!File.Exists(path))
                     continue;

@@ -371,18 +371,21 @@ public partial class MainForm
         "Minimized" => "最小化",
         _ => "通常"
     };
-    private static Profile? LoadRecord()
+    /// <summary>画面の記録（アカウントごと）。何も渡さなければ、今のアカウントの分。</summary>
+    private static Profile? LoadRecord(string? account = null)
     {
-        var record = RestoreStateStore.Load(AppPaths.SnapshotPath, RestoreStateStore.SnapshotProfileName);
+        var record = RestoreStateStore.Load(RecordPath(account ?? AccountRole.CurrentAccountName), RestoreStateStore.SnapshotProfileName);
         return record != null && record.Entries.Count > 0 ? record : null;
     }
+
+    private static string RecordPath(string account) => AccountStore.ReadPath(account, AccountStore.RecordFile);
 
     // ===== 1. 画面の記録 =====
 
     private Control BuildRecordPage()
     {
         var page = NewPage("画面の記録");
-        AddRow(page, Note("今の画面を記録します。記録は1つだけで、記録しなおすと置き換わります。" +
+        AddRow(page, Note("今の画面を記録します。記録はアカウントごとに1つで、記録しなおすと置き換わります。" +
                           "起動を固定すると、起動アカウントでPCを起動するたびにこの画面を再現します。\n" +
                           "「起動テスト」は、開いているウィンドウを閉じて記録した画面を開きなおし、元どおりに戻るかを確かめます。\n" +
                           "画面を整える → 記録する → 起動テスト を、思いどおりに開くまで繰り返してください。", gray: false));
@@ -392,15 +395,11 @@ public partial class MainForm
         var btnRecord = PageButton("今の画面を記録する", 200);
         btnRecord.Click += async (s, e) =>
         {
-            // 記録できるのは、固定する予定のアカウントだけ（2026-12-18利用者合意。ほかのアカウントで記録すると、
-            // 固定する予定のアカウントの記録が置き換わってしまうため）。
+            // 記録できるのは、固定する予定のアカウントだけ（2026-12-18利用者合意）。
             string? designated = DesignatedAccount.Read();
             if (!string.Equals(designated, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase))
             {
-                MessageBox.Show(this,
-                    designated == null
-                        ? "固定する予定のアカウントが指定されていません。\n管理者のアカウントで DesktopCTL のインストーラーを実行し、固定する予定のアカウントを指定してください。"
-                        : $"このアカウント（{AccountRole.CurrentAccountName}）は、固定する予定のアカウントではありません。\n画面を記録できるのは、インストール時に指定した {designated} だけです。",
+                MessageBox.Show(this, DesignatedAccount.Refusal(designated, "画面を記録できる"),
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -426,20 +425,21 @@ public partial class MainForm
 
         // 記録があれば記録を表示する。画面の読み取りは「今の画面を記録する」を押したときだけ行い、
         // 事前には行わない（2026-12-16利用者指示）。
-        // 記録は1組だけで、固定する予定のアカウントのもの。ほかのアカウントでは一覧を出さず、起動テストも押せなくする
-        // （2026-12-29利用者合意。自分の記録と見まちがえ、起動テストで結果が書き換わるのを防ぐため）。
+        // 記録はアカウントごと。今のアカウントの記録があれば出す。記録と起動テストは、固定する予定のアカウントのときだけ押せる。
         string? recordOwner = DesignatedAccount.Read();
         bool isRecordOwner = string.Equals(recordOwner, AccountRole.CurrentAccountName, StringComparison.OrdinalIgnoreCase);
-        var record = isRecordOwner ? LoadRecord() : null;
+        var record = LoadRecord();
         if (!isRecordOwner)
         {
+            if (record != null) FillEntryList(list, record.Entries);
             btnRecord.Enabled = btnTest.Enabled = false;
             summary.Text = recordOwner == null
                 ? "固定する予定のアカウントが指定されていません。"
-                : $"このアカウント（{AccountRole.CurrentAccountName}）の記録はありません（固定する予定は {recordOwner}）。";
+                : record == null ? $"このアカウント（{AccountRole.CurrentAccountName}）の記録は、まだありません（固定する予定は {recordOwner}）。"
+                : $"記録日時 {record.UpdatedAt:yyyy/MM/dd HH:mm:ss}　ウィンドウ {record.Entries.Count} 件（固定する予定は {recordOwner}）";
             next.Text = recordOwner == null
-                ? "管理者のアカウントでインストーラーを実行し、固定する予定のアカウントを指定してください。"
-                : $"画面の記録と起動テストは、{recordOwner} で行ってください。";
+                ? "管理者のアカウントで DesktopCTL を開き、「利用アカウント」で指定してください。"
+                : "ここで記録するには、管理者のアカウントで DesktopCTL を開き、「利用アカウント」でこのアカウントを指定してください。";
         }
         else if (record != null)
         {
@@ -498,7 +498,7 @@ public partial class MainForm
         // 固定中は固定したアカウントを見せる。
         string currentAccount = AccountRole.CurrentAccountName;
         bool currentIsAdmin = AccountRole.IsAdministratorMember(currentAccount);
-        // 固定できるのは、インストーラーで指定した「固定する予定のアカウント」だけ（2026-12-18利用者合意）。
+        // 固定できるのは、「固定する予定のアカウント」だけ（2026-12-18利用者合意）。
         string? designated = DesignatedAccount.Read();
         bool currentIsDesignated = designated != null && string.Equals(designated, currentAccount, StringComparison.OrdinalIgnoreCase);
 
@@ -508,7 +508,7 @@ public partial class MainForm
         AddRow(page, Heading(isFixed ? "現在：固定中" : "現在：解除中"));
         AddRow(page, Note(string.Join("\n", new[]
         {
-            "固定する予定のアカウント：" + (designated ?? "（未指定。管理者のアカウントでインストーラーを実行し、指定してください）"),
+            "固定する予定のアカウント：" + (designated ?? "（未指定。管理者のアカウントの「利用アカウント」で指定してください）"),
             "起動アカウント：" + (isFixed
                 ? policy!.ManagedAccount
                 : currentIsAdmin
@@ -567,10 +567,7 @@ public partial class MainForm
             }
             if (!currentIsDesignated)
             {
-                MessageBox.Show(this,
-                    designated == null
-                        ? "固定する予定のアカウントが指定されていません。\n管理者のアカウントで DesktopCTL のインストーラーを実行し、固定する予定のアカウントを指定してください。"
-                        : $"このアカウント（{currentAccount}）は、固定する予定のアカウントではありません。\n固定できるのは、インストール時に指定した {designated} だけです。",
+                MessageBox.Show(this, DesignatedAccount.Refusal(designated, "固定できる"),
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -719,7 +716,8 @@ public partial class MainForm
     /// <summary>保存できたら結果のお知らせの文を、できなければ null を返す。</summary>
     private async Task<string?> SetStartupFixedCoreAsync(bool startupFixed)
     {
-        var current = AdminPolicy.Load() ?? new AdminPolicy();
+        // 解除は、どのアカウントの画面からでも、今固定しているアカウントの設定に対して行う。
+        var current = (startupFixed ? AdminPolicy.Load() : AdminPolicy.LoadActive()) ?? new AdminPolicy();
         if (startupFixed)
             current.ManagedAccount = AccountRole.CurrentAccountName;
         current.StartupFixed = startupFixed;

@@ -91,8 +91,8 @@ internal static class ChangeLog
 
     // ===== 前と後を比べる =====
 
-    /// <summary>保存の前と後で変わったもの。</summary>
-    public static List<Entry> Compare(AdminPolicy? before, AdminPolicy after, DateTime at)
+    /// <summary>保存の前と後で変わったもの。before は同じ人の前の分、lastAccount は直前に保存していた人。</summary>
+    public static List<Entry> Compare(AdminPolicy? before, AdminPolicy after, DateTime at, string? lastAccount)
     {
         var result = new List<Entry>();
         void Changed(string kind, string name, string from, string to, string target = "", string detail = "")
@@ -102,9 +102,8 @@ internal static class ChangeLog
         }
         before ??= new AdminPolicy();
 
-        bool otherAccount = !Same(before.ManagedAccount ?? "", after.ManagedAccount ?? "");
-        Changed(KindAccount, "起動アカウント", before.ManagedAccount ?? "未指定", after.ManagedAccount ?? "未指定");
-        CompareApps(before, after, otherAccount, Changed);
+        Changed(KindAccount, "起動アカウント", lastAccount ?? "未指定", after.ManagedAccount ?? "未指定");
+        CompareApps(before, after, Changed);
         CompareRange(before.Range, after.Range, Changed);
         CompareDecisions(before, after, Changed);
         Changed(KindFix, "起動の固定", before.StartupFixed ? "固定中" : "解除中", after.StartupFixed ? "固定中" : "解除中");
@@ -114,14 +113,14 @@ internal static class ChangeLog
     private static bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
     private delegate void Changed(string kind, string name, string from, string to, string target = "", string detail = "");
 
-    private static void CompareApps(AdminPolicy before, AdminPolicy after, bool otherAccount, Changed changed)
+    private static void CompareApps(AdminPolicy before, AdminPolicy after, Changed changed)
     {
         var allowed = after.Apps.Where(a => a.Allowed).ToList();
-        // 初めての保存や、別の人の設定に変わったときは、1つずつ比べても意味がないため、使えるものをまとめて残す。
-        if (before.Apps.Count == 0 || otherAccount)
+        // 初めての保存は、1つずつ比べても意味がないため、使えるものをまとめて残す。
+        if (before.Apps.Count == 0)
         {
-            if (after.Apps.Count > 0 && (before.Apps.Count == 0 || after.AppsSavedAt != before.AppsSavedAt))
-                changed(KindApp, "使えるアプリの一覧", before.Apps.Count == 0 ? "まだなし" : $"{before.ManagedAccount} の分", $"{allowed.Count} 件",
+            if (after.Apps.Count > 0)
+                changed(KindApp, "使えるアプリの一覧", "まだなし", $"{allowed.Count} 件",
                     detail: string.Join("、", allowed.Select(a => a.Name)));
             return;
         }

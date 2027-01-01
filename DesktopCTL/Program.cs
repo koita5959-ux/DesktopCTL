@@ -145,6 +145,13 @@ static class Program
             return;
         }
 
+        // 管理者のアカウントの画面から、固定する予定のアカウントを変える（DesignatedAccount 参照）。
+        if (args.Length >= 2 && args[1] == DesignatedAccount.ChangeArgument)
+        {
+            Environment.ExitCode = DesignatedAccount.RunChange(args);
+            return;
+        }
+
         // システムログ記録の記録役（SystemLog 参照）。画面は出さず、多重起動判定もしない。
         if (args.Length >= 2 && args[1] == SystemLog.Argument)
         {
@@ -165,6 +172,8 @@ static class Program
                                      $"PCの起動={DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64):yyyy-MM-dd HH:mm:ss} exe={Environment.ProcessPath}");
         foreach (var warning in AppPaths.MigrationWarnings)
             ExecutionLogger.Warn(warning);
+        // 以前の版の記録を、持ち主のアカウントの場所へ移す。
+        AccountStore.TakeOver();
 
         // 未捕捉例外はここで確実にログへ落とす。
         // 個別のtry-catchでログしている箇所の外側（イベントハンドラ内等）で例外が起きると、
@@ -212,7 +221,7 @@ static class Program
         ApplicationConfiguration.Initialize();
         // 解除のあとは自動起動がなく、PC起動時の再現を通らないため、画面を開いたときにも設定を比べて残す。
         if (!startup)
-            Task.Run(() => SettingsCheck.Log("DesktopCTL を開いたとき", AdminPolicy.Load()));
+            Task.Run(() => SettingsCheck.Log("DesktopCTL を開いたとき", AdminPolicy.LoadActive()));
         Application.Run(new MainForm());
 
         ExecutionLogger.Info("=== Main終了 ===");

@@ -225,7 +225,7 @@ internal static class SystemLog
     public static int Delete(string account)
     {
         if (Current(account) != null)
-            throw new InvalidOperationException("記録中のため削除できません。先に「記録を終了」を押してください。");
+            throw new InvalidOperationException("記録中のため削除できません。先に記録を終えてください。");
         var files = DeletableFiles(account);
         long bytes = files.Sum(f => f.Length);
         foreach (var file in files)

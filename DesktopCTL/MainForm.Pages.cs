@@ -26,9 +26,18 @@ public partial class MainForm
     private void BuildWindow()
     {
         Text = Program.DisplayName;
-        Size = new Size(1040, 680);
+        // いちばん長い「利用アカウント」が、下へ送らずに収まる高さ。
+        Size = new Size(1040, 920);
         MinimumSize = new Size(860, 560);
         StartPosition = FormStartPosition.CenterScreen;
+        // モニターが小さいときは、タスクバーに隠れない大きさにして中央へ置く。
+        Load += (_, _) =>
+        {
+            var area = Screen.FromControl(this).WorkingArea;
+            if (Width <= area.Width && Height <= area.Height) return;
+            Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+        };
         Font = new Font("Meiryo UI", 9F);
         try
         {
@@ -183,6 +192,12 @@ public partial class MainForm
         }
         page.Dock = DockStyle.Fill;
         _content.Controls.Add(page);
+        // 開いた直後の狭い幅で決まった高さが残り、収まる画面にもスクロール棒が出るため、今の幅で測りなおす。
+        if (page is TableLayoutPanel { AutoScroll: true, VerticalScroll.Visible: true } table)
+        {
+            table.AutoScroll = false;
+            table.AutoScroll = true;
+        }
         UpdateReviewMarks();
         if (SkipsLaunchTest(from, _pages[index].Title)) BeginInvoke(TellLaunchTestFirst);
     }

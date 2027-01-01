@@ -177,8 +177,6 @@ public partial class MainForm
                           "「お知らせの記録」は、固定中に利用者の画面へ出したお知らせの控えです。" +
                           "「実際に止まったもの」は Windows に残っている記録で、以前の設定で止まったものも含みます。" +
                           "コピーした文章には、開いていたファイルの場所や Web ページの題名も入ります。"));
-        // 開発の間だけ。公開する版では外す。
-        if (account != null) AddSystemLogRows(page, account);
 
         // 記録の読み取りは時間がかかることがあるため、画面を出してから行う。
         async void LoadBlocked()

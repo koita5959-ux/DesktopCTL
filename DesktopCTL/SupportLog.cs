@@ -48,6 +48,7 @@ internal static class SupportLog
         Path.Combine(AppPaths.DataDirectory, $"support_{string.Concat(account.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c))}{tail}");
     private static string FilePathOf(string account) => PathOf(account, ".jsonl");
     private static string VersionsPathOf(string account) => PathOf(account, "_versions.json");
+    public static string[] FilesOf(string account) => new[] { FilePathOf(account), VersionsPathOf(account) };
 
     /// <summary>今のアカウントの控えに書き足す。失敗してもログに残すだけにする。</summary>
     public static void Add(Entry entry)

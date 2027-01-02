@@ -162,6 +162,18 @@ internal static class SharedFolderFixer
         }
     }
 
+    /// <summary>プロファイルを初期化したとき、前の設定の写しを消す。次に保存したときに作りなおす。</summary>
+    public static void RemoveCopies(string account)
+    {
+        foreach (string name in new[] { "管理者の設定.json", "画面の記録.json" })
+            try
+            {
+                string path = Path.Combine(FolderPath(account), ViewFolderName, name);
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch (Exception ex) { ExecutionLogger.Warn($"SharedFolder: 閲覧用の写しを消せない name={name} error={ex.Message}"); }
+    }
+
     /// <summary>管理者の設定の写しから、共有用のパスワードを除く。</summary>
     internal static string WithoutPasswords(string policyJson)
     {

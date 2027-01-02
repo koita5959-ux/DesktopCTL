@@ -32,7 +32,7 @@ internal sealed class AccountNote
     };
 
     private static string Folder => Path.Combine(AdminPolicy.Directory, "notes");
-    private static string PathOf(string account) => Path.Combine(Folder, AccountStore.SafeName(account) + ".jsonl");
+    internal static string PathOf(string account) => Path.Combine(Folder, AccountStore.SafeName(account) + ".jsonl");
 
     public const string PrepareArgument = "--prepare-notes";
 

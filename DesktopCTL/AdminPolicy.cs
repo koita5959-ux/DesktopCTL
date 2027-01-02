@@ -563,6 +563,44 @@ internal sealed class AdminPolicy
     }
 
     /// <summary>
+    /// 人ごとの分を、一度も保存していない状態に戻す（プロファイルの初期化。AccountReset）。前の分は keptPath へ写して、読み戻せてから消す。
+    /// PC全体の分と、ほかの人の分は変えない。名前は残す（空にすると、インストーラーで選んだ別の人の分と取り違えるため）。
+    /// </summary>
+    internal static void ForgetPersonal(string account, string keptPath)
+    {
+        using var turn = TakeTurn();
+        var active = LoadActive();
+        if (active == null)
+        {
+            if (File.Exists(PolicyPath)) throw new IOException("管理者の設定を読めませんでした。");
+            return;
+        }
+        bool inActive = SameAccount(active.SettingsOf, account);
+        if (inActive && (active.StartupFixed || active.RangeTrial))
+            throw new PolicyBlockedException($"{account} は固定中か、範囲の試しが残っています。");
+        string parkedPath = ParkedPath(account);
+        bool parked = File.Exists(parkedPath);
+        if (!inActive && !parked) return;
+        if (inActive)
+        {
+            var kept = new AdminPolicy { ManagedAccount = account, UpdatedAt = active.UpdatedAt, UpdatedBy = active.UpdatedBy };
+            kept.TakePersonal(active, account);
+            WriteFile(keptPath, kept);
+            if (ReadFile(keptPath)?.ToSingleLineJson() != kept.ToSingleLineJson()) throw new IOException("前の設定を控えられませんでした。");
+            active.TakePersonal(null, account);
+            active.ManagedAccount = account;
+            active.UpdatedAt = DateTime.Now;
+            active.UpdatedBy = WindowsIdentity.GetCurrent().Name;
+            WriteFile(PolicyPath, active);
+        }
+        // 読めない形でも、前の許可として使われないように、必ずよける。
+        if (parked) File.Move(parkedPath, inActive ? keptPath + ".parked" : keptPath);
+        if (LoadFor(account) is { } now && (now.Apps.Count > 0 || now.AppsSavedAt != null || now.RangeSavedAt != null || now.Decisions.Count > 0 || now.Startup != null))
+            throw new IOException("前の設定が残っています。");
+        ExecutionLogger.Info($"AdminPolicy: 人ごとの分をはじめからにした account={account} policy.json={inActive} 預けた分={parked}");
+    }
+
+    /// <summary>
     /// 書く（管理者の権限が必要）。フォルダーの権限は毎回あるべき形に整え、起動の固定に合わせて
     /// 全アカウント共通のスタートアップへの登録も揃える。
     /// </summary>

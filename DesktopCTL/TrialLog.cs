@@ -105,8 +105,14 @@ internal static class TrialLog
 
     public static string FilePath => Path.Combine(AppPaths.DataDirectory, "trials.jsonl");
 
-    /// <summary>古い順。読めない行は飛ばす。</summary>
+    /// <summary>古い順。読めない行と、プロファイルを初期化する前の分は飛ばす。</summary>
     public static List<TrialRecord> Read()
+    {
+        var usable = AccountReset.Filter();
+        return ReadAll().Where(t => usable(t.Account, t.StartedAt)).ToList();
+    }
+
+    private static List<TrialRecord> ReadAll()
     {
         var result = new List<TrialRecord>();
         try
@@ -128,7 +134,7 @@ internal static class TrialLog
     {
         try
         {
-            var all = Read();
+            var all = ReadAll();
             all.RemoveAll(t => t.StartedAt == trial.StartedAt);
             all.Add(trial);
             string temp = FilePath + ".tmp";

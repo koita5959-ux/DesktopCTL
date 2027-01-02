@@ -101,7 +101,9 @@ public partial class MainForm
         // 初期化できるのは、DesktopCTL で使ったことのあるアカウントだけ（関係のない人のアカウントを間違って消さないため）。
         bool used = viewed != null && (Same(viewed, policy?.SettingsOf) || Same(viewed, DesignatedAccount.Read()) || LoadRecord(viewed) != null ||
             AdminPolicy.LoadFor(viewed) is { } mine && (mine.AppsSavedAt != null || mine.RangeSavedAt != null));
-        bool CanInitialize() => used && !isFixed && HasProfile(viewed!);
+        // プロファイルがなくても、前の記録や許可が残っていれば押せる（前の版で初期化したときや、途中で止まったときの残りを片付けるため）。
+        bool hasOld = viewed != null && (LoadRecord(viewed) != null || AdminPolicy.LoadFor(viewed) is { } old && (old.AppsSavedAt != null || old.RangeSavedAt != null || old.Startup != null));
+        bool CanInitialize() => used && !isFixed && (HasProfile(viewed!) || hasOld);
 
         // 固定の解除・初期化の間は「処理中」と出し、ボタンを止める。
         var lblBusy = Note(string.Empty, gray: false);
@@ -152,30 +154,43 @@ public partial class MainForm
                     "Windows の正式な仕組みでプロファイルを削除し、次のサインインで、新しいアカウントと同じ状態から始めます。\n" +
                     "このアカウントのファイル（デスクトップ・ドキュメントなど）、ブラウザーのデータ、設定はすべて消え、元に戻せません" +
                     "（アカウント自体とパスワードは残ります）。\n\n" +
+                    "DesktopCTL の画面の記録・起動テスト・アプリの許可・仕事の範囲・お知らせなどの履歴も、はじめからになります。" +
+                    "共有フォルダーの中身と、ほかのアカウントの分は変わりません。\n\n" +
                     (signedIn ? $"{viewed} はサインイン中です。続けると、サインアウトさせてから削除します（保存していない作業は失われます）。\n\n" : string.Empty) +
                     "初期化してよろしいですか？",
                     Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
+            bool clearNote = false;
+            if (AccountNote.Load(viewed) is { } note && note.Title.Length + note.Text.Length > 0)
+            {
+                var answer = MessageBox.Show(this,
+                    $"{viewed} のメモがあります。メモも消しますか？\n\n" +
+                    "「はい」…メモも消します\n「いいえ」…メモは残します\n「キャンセル」…初期化をやめます（何も変えません）",
+                    Program.DisplayName, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                if (answer == DialogResult.Cancel) return;
+                clearNote = answer == DialogResult.Yes;
+            }
 
             SetBusy("プロファイルを初期化しています。しばらくお待ちください（大きさによっては数分かかります）。");
             (int Code, string Text) result;
             try
             {
-                result = await RunElevatedToolAsync(InstallerAccounts.DeleteArgument, viewed, "signout");
+                result = await RunElevatedToolAsync(InstallerAccounts.DeleteArgument, clearNote ? new[] { viewed, "signout", AccountReset.ClearNoteArgument } : new[] { viewed, "signout" });
             }
             finally
             {
                 SetBusy(null);
             }
-            ExecutionLogger.Info($"AccountPage: プロファイルの初期化 account={viewed} exit={result.Code} [{result.Text.Replace("\n", " / ")}]");
+            ExecutionLogger.Info($"AccountPage: プロファイルの初期化 account={viewed} メモも={clearNote} exit={result.Code} [{result.Text.Replace("\n", " / ")}]");
             MessageBox.Show(this, result.Text, Program.DisplayName, MessageBoxButtons.OK,
                 result.Code == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            if (clearNote && result.Code == 0) _noteDrafts.Remove(viewed);
             RefreshPage();
         };
 
         AddRow(page, ButtonRow(new[] { isFixed ? btnRelease : null, btnOpen, btnInit }.OfType<Button>().ToArray()));
         AddRow(page, lblBusy);
-        AddRow(page, Note("※プロファイルの初期化は、DesktopCTL で使ったことのあるアカウントに、固定を解除してから行えます。"));
+        AddRow(page, Note("※プロファイルの初期化は、DesktopCTL で使ったことのあるアカウントに、固定を解除してから行えます。画面の記録とアプリの許可なども、はじめからになります。"));
 
         if (viewed != null) AddNoteRows(page, viewed);
 

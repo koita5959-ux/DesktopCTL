@@ -40,6 +40,8 @@ internal static class BlockedAppLog
             return new Result(new(), $"{account} の識別子を読めませんでした（{ex.Message}）。");
         }
 
+        // プロファイルを初期化する前の分は、今の状態の材料にしない。
+        var since = AccountReset.Since(account);
         var found = new Dictionary<(string, bool), Tally>();
         var errors = new List<string>();
         foreach (var (log, query) in new[]
@@ -55,7 +57,7 @@ internal static class BlockedAppLog
                 for (int n = 0; n < MaxEvents; n++)
                 {
                     using var record = reader.ReadEvent();
-                    if (record == null) break;
+                    if (record == null || record.TimeCreated <= since) break;
                     var data = XDocument.Parse(record.ToXml()).Descendants().ToLookup(e => e.Name.LocalName, e => e.Value);
                     if (!string.Equals(data["TargetUser"].FirstOrDefault(), sid, StringComparison.OrdinalIgnoreCase))
                         continue;

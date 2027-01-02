@@ -90,11 +90,34 @@ internal static class InstallerAccounts
         var lines = new List<string>();
         int code;
         // 4つ目に "signout" があれば、サインインしたままのときにサインアウトさせてから消す
-        // （管理者のアカウントのアプリから、利用者が確認したうえで呼ぶ。許可の画面を1回にするため）。
-        bool allowSignOut = string.Equals(Arg(args, 4), "signout", StringComparison.OrdinalIgnoreCase);
+        // （管理者のアカウントのアプリから、利用者が確認したうえで呼ぶ。許可の画面を1回にするため）。"clear-note" があれば、メモも消す。
+        bool allowSignOut = args.Skip(4).Contains("signout", StringComparer.OrdinalIgnoreCase);
         try
         {
-            code = Delete(name, allowSignOut, lines);
+            // 固定したまま消すと、制限だけが残る。画面でも押せないが、ここでも必ず止める。
+            if (AdminPolicy.LoadActive() is { } active && (active.StartupFixed || active.RangeTrial) &&
+                string.Equals(active.ManagedAccount, name, StringComparison.OrdinalIgnoreCase))
+            {
+                lines.Add($"{name} は固定中か、範囲の試しが残っているため、何も変えずに止めました。先に固定を解除してください。");
+                code = InstallerCleanup.ExitPartial;
+            }
+            else
+                code = Delete(name, allowSignOut, lines);
+            // Windows の側が新しくなったら、DesktopCTL の側もはじめからにする。インストーラーから呼ばれたときは、もう消してあるので何もない。
+            if (code == 0 && File.Exists(AdminPolicy.PolicyPath) | Directory.Exists(AppPaths.DataDirectory))
+                try
+                {
+                    bool clearNote = args.Skip(4).Contains(AccountReset.ClearNoteArgument);
+                    string kept = AccountReset.Run(name!, clearNote);
+                    lines.Add($"\nDesktopCTL の画面の記録・起動テスト・アプリの許可・仕事の範囲なども、はじめからにしました。メモは{(clearNote ? "消しました" : "残しています")}。");
+                    lines.Add($"前の分は、調べるとき用に {kept} に置いてあります。");
+                }
+                catch (Exception ex)
+                {
+                    ExecutionLogger.Error("InstallerAccounts: DesktopCTL の側をはじめからにできない", ex);
+                    lines.Add($"\n× DesktopCTL の前の記録と許可を、片付けきれませんでした（{ex.Message}）。\n固定する前に、もう一度「プロファイルを初期化する」を押してください。");
+                    code = InstallerCleanup.ExitPartial;
+                }
         }
         catch (Exception ex)
         {

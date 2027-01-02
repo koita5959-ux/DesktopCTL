@@ -68,15 +68,16 @@ internal static class ChangeLog
         }
     }
 
-    /// <summary>新しい順。同じ保存の中は、書いた順。読めない行は飛ばす。</summary>
+    /// <summary>新しい順。同じ保存の中は、書いた順。読めない行と、プロファイルを初期化する前の分は飛ばす。</summary>
     public static List<Entry> Read()
     {
         var result = new List<Entry>();
         try
         {
             if (!File.Exists(FilePath)) return result;
+            var usable = AccountReset.Filter();
             foreach (var line in File.ReadAllLines(FilePath).Where(l => l.Length > 0))
-                try { if (JsonSerializer.Deserialize<Entry>(line, JsonOptions) is { } e) result.Add(e); }
+                try { if (JsonSerializer.Deserialize<Entry>(line, JsonOptions) is { } e && usable(e.Account, e.At)) result.Add(e); }
                 catch (JsonException) { }
         }
         catch (Exception ex)

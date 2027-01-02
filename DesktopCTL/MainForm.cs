@@ -368,9 +368,16 @@ public partial class MainForm : Form
         }
 
         var profile = RestoreStateStore.Load(RecordPath(AccountRole.CurrentAccountName), RestoreStateStore.SnapshotProfileName);
-        if (profile == null || profile.Entries.Count == 0)
+        if (profile == null)
         {
             ExecutionLogger.Info("RestoreOnStartup: 記録なし → 復元スキップ");
+            return;
+        }
+        if (profile.Entries.Count == 0)
+        {
+            // 何も開かないことも、正しい記録（2027-01-02利用者の決定）。
+            ExecutionLogger.Info("RestoreOnStartup: 何も開かない記録 → 何も開かない");
+            SupportLog.Add(new SupportLog.Entry { At = DateTime.Now, Kind = SupportLog.KindStart, Name = "PCの起動", Screens = 0, Finished = true });
             return;
         }
 
@@ -474,7 +481,13 @@ public partial class MainForm : Form
     private async Task RestoreOnDemandAsync()
     {
         var profile = RestoreStateStore.Load(RecordPath(AccountRole.CurrentAccountName), RestoreStateStore.SnapshotProfileName);
-        if (profile == null || profile.Entries.Count == 0)
+        if (profile is { Entries.Count: 0 })
+        {
+            ExecutionLogger.Info("RestoreOnDemand: 何も開かない記録 → 知らせて終わる");
+            ShowInFront("「何も開かない」と記録してあるため、開く画面はありません。", MessageBoxButtons.OK, MessageBoxIcon.Information, "empty record", fromBackground: true);
+            return;
+        }
+        if (profile == null)
         {
             ExecutionLogger.Info("RestoreOnDemand: 記録なし → 知らせて終わる");
             ShowInFront("記録した画面がないため、元の画面に戻せません。\n先に、DesktopCTL の「管理者指定起動」から画面を記録してください。",
@@ -586,7 +599,7 @@ public partial class MainForm : Form
             var signInItems = SignInItems.Read();
             SignInItems.Log("画面の記録", signInItems, AdminPolicy.Load(), profile);
             string signInRisk = SignInItems.Risk(SignInItems.Stopped(signInItems, AdminPolicy.Load()), profile) is { } risk
-                ? "\n\n※" + risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすことをおすすめします。起動テストのあとに、左の「スタートアップ」でも確かめられます。" : string.Empty;
+                ? "\n\n※" + risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすことをおすすめします。" : string.Empty;
             ShowInFront($"今の画面を記録しました。\n（{profile.Entries.Count}件）\n\n続けて「起動テスト」で、元どおりに開くかを確かめてください。{signInRisk}", MessageBoxButtons.OK, MessageBoxIcon.Information, "record saved");
 
             // 固定中なら、タスクバーの並びも新しい記録から作り直す（段階A。次の起動から反映）。
@@ -636,7 +649,15 @@ public partial class MainForm : Form
             return null;
         }
 
-        if (captureResult.Entries.Count == 0)
+        // 何も開いていないことも記録できる（2027-01-02利用者の決定）。窓はあるのに読めなかったときは、取り違えないよう、これまでどおり止める。
+        if (captureResult.Entries.Count == 0 && captureResult.TargetWindowCount == 0 && captureResult.Failures.Count == 0)
+        {
+            var empty = ShowInFront("開いているアプリの画面がありません。\n\n「PCを起動したときに、何も開かない」と記録しますか？",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, $"{purpose} capture nothing");
+            ExecutionLogger.Info($"{purpose}: 何も開いていない answer={empty}");
+            if (empty != DialogResult.Yes) return null;
+        }
+        else if (captureResult.Entries.Count == 0)
         {
             ExecutionLogger.Warn($"{purpose}: 記録できた項目が0件 targetWindows={captureResult.TargetWindowCount}");
             ShowInFront(

@@ -213,11 +213,11 @@ internal sealed class Watcher
 
     private bool _resultNoted;
 
-    /// <summary>サインインから2分後に1回だけ、「スタートアップ」の○△を残す。途中から動き始めたとき（固定した直後など）は、起動の結果ではないため残さない。</summary>
+    /// <summary>サインインから2分後に1回だけ、「スタートアップ」の「前回の起動」を残す。途中から動き始めたとき（固定した直後など）は、起動の結果ではないため残さない。</summary>
     private void NoteStartup()
     {
         _resultNoted = true;
-        if (_startedAt - _signedIn < TimeSpan.FromSeconds(StartupCheck.Seconds)) StartupCheck.NoteResult(_policy);
+        if (_startedAt - _signedIn < TimeSpan.FromSeconds(StartupCheck.Seconds)) StartupCheck.NoteResult(_policy, _signedIn);
     }
 
     private readonly Dictionary<string, string> _lastErrors = new();
@@ -451,7 +451,7 @@ internal sealed class Watcher
             {
                 (entry.Auto, entry.Source, entry.Opened) = (true, Irregularity.ByWindows, string.Empty);
                 if (registered != null) NoteRegistered(entry, registered);
-                startup = registered != null ? !entry.NewItem : !StartupPlan.IsNewOther(_policy.Startup, block.Target);
+                startup = registered == null || !entry.NewItem;
             }
         }
         // 「試して直す」で「使わない」「このまま」に決めたもの。自動で動いただけなら窓を出さず、そうでなければ短い知らせにする。

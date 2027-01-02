@@ -69,7 +69,7 @@ internal static class TaskbarLayoutFixer
                 return state;
 
             var profile = RestoreStateStore.Load(AccountStore.ReadPath(account!, AccountStore.RecordFile), RestoreStateStore.SnapshotProfileName);
-            if (profile == null || profile.Entries.Count == 0)
+            if (profile == null)
             {
                 ExecutionLogger.Warn("TaskbarLayout: 記録がないためタスクバーは作り直さない");
                 state.Messages.Add("タスクバー：記録がないため、作り直していません。");

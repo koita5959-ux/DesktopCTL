@@ -29,7 +29,7 @@ internal static class SetupProgress
         _ => false
     };
 
-    public static bool LaunchTestDone(Profile? record) => LaunchTestRecord.LoadFor(record) is { Entries.Count: > 0 };
+    public static bool LaunchTestDone(Profile? record) => LaunchTestRecord.LoadFor(record) is { Done: true };
 
     /// <summary>このアカウントで固定中か（「試しを始める」が使える条件）。</summary>
     public static bool IsFixedHere(AdminPolicy? policy) =>
@@ -47,14 +47,14 @@ internal static class SetupProgress
     {
         var list = new List<Check>();
         list.Add(record == null ? new(Record, State.Yet, "先に「画面の記録」で記録してください")
-            : new(Record, State.Done, $"{record.UpdatedAt:MM/dd HH:mm}　{record.Entries.Count} 件"));
+            : new(Record, State.Done, $"{record.UpdatedAt:MM/dd HH:mm}　{(record.Entries.Count > 0 ? $"{record.Entries.Count} 件" : "何も開かない")}"));
 
         var test = LaunchTestRecord.LoadFor(record);
-        if (test is not { Entries.Count: > 0 }) list.Add(new(LaunchTest, State.Yet, "今の記録では行っていません", Warn: true));
+        if (test is not { Done: true }) list.Add(new(LaunchTest, State.Yet, "今の記録では行っていません（済むまで固定できません）", Warn: true));
         else
         {
             int ok = test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal), all = record!.Entries.Count;
-            list.Add(new(LaunchTest, State.Done, ok == all ? $"{all} 件すべて記録どおり" : $"{all} 件のうち {ok} 件が記録どおり"));
+            list.Add(new(LaunchTest, State.Done, all == 0 ? "何も開かないことを確かめました" : ok == all ? $"{all} 件すべて記録どおり" : $"{all} 件のうち {ok} 件が記録どおり"));
         }
 
         var notAllowed = RecordConsistency.NotAllowed(policy, record).Select(a => a.Name).Distinct().ToList();
@@ -69,7 +69,7 @@ internal static class SetupProgress
             : new(Range, State.Done, policy.HasRange ? $"{policy.RangeSavedAt:MM/dd HH:mm} に保存" : "止めているものはありません"));
 
         var rangeTest = LaunchTestRecord.LoadRangeFor(record);
-        if (policy == null || !MainForm.CanTestRange(policy)) list.Add(new(RangeTest, State.NotNeeded, "効かせる範囲がないため、要りません"));
+        if (policy == null || record is { Entries.Count: 0 } || !MainForm.CanTestRange(policy)) list.Add(new(RangeTest, State.NotNeeded, "効かせる範囲がないため、要りません"));
         else if (rangeTest == null) list.Add(new(RangeTest, State.Yet, "行わなくても固定できます"));
         else if (rangeTest.RangeSavedAt != policy.RangeSavedAt) list.Add(new(RangeTest, State.Yet, "範囲を変えたあとに行っていません（行わなくても固定できます）"));
         else

@@ -22,6 +22,10 @@ public partial class MainForm
     private int _currentPage = -1;
     /// <summary>「見直し」の印を付けるページの題。</summary>
     private HashSet<string> _reviewPages = new();
+    /// <summary>上の帯の「次にすること」（MainForm.NextStep.cs）。</summary>
+    private Label _lblNext = null!;
+    /// <summary>この画面で固定を解除して、まだ再起動していないか。</summary>
+    private bool _releasedNow;
 
     private void BuildWindow()
     {
@@ -88,7 +92,14 @@ public partial class MainForm
 
         _content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(20, 16, 20, 16) };
 
+        _lblNext = new Label
+        {
+            Dock = DockStyle.Top, Height = 44, Visible = false, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(20, 0, 12, 0), BackColor = Color.FromArgb(0xFF, 0xF4, 0xD6), Font = new Font(Font, FontStyle.Bold)
+        };
+
         Controls.Add(_content);
+        Controls.Add(_lblNext);
         Controls.Add(_nav);
         Controls.Add(header);
 
@@ -181,6 +192,8 @@ public partial class MainForm
         foreach (var control in old)
             control.Dispose();
 
+        // ボタンの色を「次にすること」に合わせるため、画面を作る前に決める。
+        UpdateReviewMarks();
         Control page;
         try
         {
@@ -203,7 +216,6 @@ public partial class MainForm
             table.AutoScroll = true;
             table.Padding = Padding.Empty;
         }
-        UpdateReviewMarks();
         if (SkipsLaunchTest(from, _pages[index].Title)) BeginInvoke(TellLaunchTestFirst);
     }
 
@@ -220,7 +232,7 @@ public partial class MainForm
         ExecutionLogger.Info("MainForm: 起動テストがまだだと知らせる");
         MessageBox.Show(this, "今の記録では、まだ「起動テスト」をしていません。\n\n" +
                               "左の「画面の記録」に戻り、「起動テスト」を済ませてください。\n" +
-                              "済むまでは、「アプリの許可」の「関連チェック」を押せません。\n前に保存した許可にアプリを足すことだけは、このままでもできます。",
+                              "PCの状況も、このときに確かめます。済むまで、固定はできません。\n「アプリの許可」の「関連チェック」も押せません。\n前に保存した許可にアプリを足すことだけは、このままでもできます。",
             Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
@@ -240,6 +252,7 @@ public partial class MainForm
         _reviewPages = _pages.Select(p => p.Title).Where(t => SetupProgress.NeedsReview(policy, record, t)).ToHashSet();
         _newStartup = CountNewStartup(policy);
         _newNotices = SetupProgress.CanFixHere(policy) ? NewNotices(policy!, TrialsHere()).Count(i => i.Finding <= Finding.Check) : 0;
+        UpdateNextStep(policy, record);
         _nav.Invalidate();
     }
 
@@ -420,7 +433,7 @@ public partial class MainForm
     private static Profile? LoadRecord(string? account = null)
     {
         var record = RestoreStateStore.Load(RecordPath(account ?? AccountRole.CurrentAccountName), RestoreStateStore.SnapshotProfileName);
-        return record != null && record.Entries.Count > 0 ? record : null;
+        return record;
     }
 
     private static string RecordPath(string account) => AccountStore.ReadPath(account, AccountStore.RecordFile);
@@ -433,11 +446,11 @@ public partial class MainForm
         AddRow(page, Note("今の画面を記録します。記録はアカウントごとに1つで、記録しなおすと置き換わります。" +
                           "起動を固定すると、起動アカウントでPCを起動するたびにこの画面を再現します。\n" +
                           "「起動テスト」は、開いているウィンドウを閉じて記録した画面を開きなおし、元どおりに戻るかを確かめます。\n" +
-                          "画面を整える → 記録する → 起動テスト を、思いどおりに開くまで繰り返してください。", gray: false));
+                          "画面を整える → 記録する → 起動テスト を、思いどおりに開くまで繰り返してください。起動のときに何も開かないPCでも、何も開いていない状態を記録して行います。", gray: false));
         var summary = AddRow(page, Note(string.Empty, gray: false));
         var list = AddRow(page, EntryList(), fill: true);
 
-        var btnRecord = PageButton("今の画面を記録する", 200);
+        var btnRecord = PageButton(RecordButton, 200);
         btnRecord.Click += async (s, e) =>
         {
             if (StopIfBlocked(AccountRole.CurrentAccountName)) { RefreshPage(); return; }
@@ -447,9 +460,10 @@ public partial class MainForm
         };
         var btnTest = PageButton(LaunchTestPurpose, 150);
         btnTest.Click += async (s, e) => await RunLaunchTestAsync();
-        // 次にすることは、押したあとに目に入るボタンの右に出す（2026-12-23利用者の指示）。
+        Guide(btnRecord, IsNext(SetupProgress.Record, RecordButton));
+        Guide(btnTest, IsNext(SetupProgress.Record, LaunchTestPurpose));
+        // 済んだかどうかは、押したあとに目に入るボタンの右に出す（2026-12-23利用者の指示）。
         var next = new Label { Dock = DockStyle.Fill, Height = 54, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(8, 0, 0, 0) };
-        next.Font = new Font(Font, FontStyle.Bold);
         var buttons = ButtonRow(btnRecord, btnTest);
         buttons.Anchor = AnchorStyles.Left;
         buttons.Margin = new Padding(0);
@@ -480,14 +494,12 @@ public partial class MainForm
             FillEntryList(list, record.Entries);
             // 結果が1件もないもの（許可範囲で確かめただけ）は、起動テストは未実施として出す。
             var test = LaunchTestRecord.LoadFor(record);
-            ShowTestResults(list, summary, test?.Entries.Count > 0 ? test : null);
-            next.Text = test is not { Entries.Count: > 0 }
-                ? "次は「起動テスト」を押して、元どおりに開くかを確かめてください。"
-                : test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal) == record.Entries.Count
-                    ? SignInItems.Risk(SignInItems.Stopped(SignInItems.Read(), AdminPolicy.Load()), record) != null
-                        ? "記録と起動テストが完了しました。起動のときに動くものを使う画面があるため、左の「スタートアップ」へ進んでください。"
-                        : "記録と起動テストが完了しました。左の「アプリの許可」へ進んでください。"
-                    : "記録どおりに開かないものがあります。画面を整えて記録しなおすか、問題なければ「アプリの許可」へ進んでください。";
+            ShowTestResults(list, summary, test?.Done == true ? test : null);
+            // 次にすることは、上の帯に1つだけ出す。ここでは、済んだかどうかだけを言う。
+            next.Text = test is not { Done: true } ? "記録しました。「起動テスト」がまだです。"
+                : record.Entries.Count == 0 ? "何も開かない記録です。起動テストも済んでいます。"
+                : test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal) == record.Entries.Count ? "記録と起動テストが完了しました。"
+                : "記録どおりに開かないものがあります。";
         }
         else
         {
@@ -511,7 +523,7 @@ public partial class MainForm
         }
         summary.Text += test == null
             ? "　起動テスト 未実施"
-            : $"　起動テスト {test.TestedAt:yyyy/MM/dd HH:mm}（{list.Items.Count} 件中 {test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal)} 件が記録どおり）";
+            : $"　起動テスト {test.TestedAt:yyyy/MM/dd HH:mm}（{(test.NothingOpened ? "何も開かないことを確かめました" : $"{list.Items.Count} 件中 {test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal)} 件が記録どおり")}）";
     }
 
     // ===== 2. 許可範囲は AppPermissionPanel（起動アカウントの選択を含む） =====
@@ -587,8 +599,12 @@ public partial class MainForm
         lblBusy.Visible = false;
         Action<string?> setBusy = _ => { };
 
-        var btnFix = PageButton("固定する", 150);
-        btnFix.Enabled = !isFixed;
+        // 押しても断るときは、押せない見た目にする。理由は「固定する前の確認」と、上の「次にすること」に出る。
+        string? conflict = isFixed ? null : DescribeRangeConflicts(policy, record);
+        bool canFix = !isFixed && !currentIsAdmin && conflict == null && SetupProgress.LaunchTestDone(record) && AdminPolicy.WhyBlocked(currentAccount, AdminPolicy.LoadActive(), enforcing: true) == null;
+        var btnFix = PageButton(FixButton, 150);
+        btnFix.Enabled = canFix;
+        Guide(btnFix, canFix && _next?.CanFix == true);
         btnFix.Click += async (s, e) =>
         {
             if (currentIsAdmin)
@@ -602,6 +618,14 @@ public partial class MainForm
             if (record == null)
             {
                 MessageBox.Show(this, "固定するには、画面の記録が必要です。",
+                    Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            // 「画面の記録 → 起動テスト」は、固定のための必須の手順（2027-01-02利用者の決定）。
+            if (!SetupProgress.LaunchTestDone(LoadRecord()))
+            {
+                ExecutionLogger.Info("MainForm: 起動テストがまだのため、固定を断った");
+                MessageBox.Show(this, "今の記録では、まだ「起動テスト」をしていないため、固定できません。\n\n左の「画面の記録」で「起動テスト」を済ませてください。",
                     Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -637,13 +661,17 @@ public partial class MainForm
                 return;
             await SetStartupFixedAsync(true, setBusy);
         };
-        var btnRelease = PageButton("解除する", 150);
+        var btnRelease = PageButton(ReleaseButton, 150);
         btnRelease.Enabled = isFixed || leftover;
+        Guide(btnRelease, IsNext("起動の固定", ReleaseButton));
         btnRelease.Click += async (s, e) => await SetStartupFixedAsync(false, setBusy);
         // 固定の仕上がりを、開いているアプリを丁寧に閉じてから再起動して確かめる（MainForm.Restart.cs）。
-        var btnRestart = PageButton("再起動(確認)", 150);
+        var btnRestart = PageButton(RestartButton, 150);
+        // 固定する前の再起動は手順にない（2027-01-02利用者）。解除したあとは、表示を戻すために使う。
+        bool canRestart = isFixed || _releasedNow;
+        btnRestart.Enabled = canRestart;
+        Guide(btnRestart, IsNext("起動の固定", RestartButton) || !isFixed && _releasedNow);
         btnRestart.Click += async (s, e) => await RestartWithConfirmationAsync(setBusy);
-        string? conflict = isFixed ? null : DescribeRangeConflicts(policy, record);
         if (!isFixed)
         {
             fixArea.Controls.Add(Heading("固定する前の確認"));
@@ -652,7 +680,7 @@ public partial class MainForm
             if (SignInItems.Risk(signIn, record) is { } risk)
             {
                 var warn = NoticeLabel();
-                warn.Text = risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすと、この心配はなくなります。起動のときに何が準備されているかは、左の「スタートアップ」で確かめられます。";
+                warn.Text = risk + "\n仕事のファイルを共有フォルダーに置いて記録しなおすと、この心配はなくなります。";
                 warn.Visible = true;
                 fixArea.Controls.Add(warn);
             }
@@ -660,11 +688,11 @@ public partial class MainForm
         }
         if (conflict != null)
         {
-            btnFix.Enabled = false;
             var notice = NoticeLabel();
             notice.Text = "記録と合わない所があるため、固定できません。\n\n" + conflict + "\n「記録に合わせる」を押すと、ぶつかっている決まりだけを外します。ほかの決まりは変わりません。";
             notice.Visible = true;
-            var btnFit = PageButton("記録に合わせる", 150);
+            var btnFit = PageButton(FitButton, 150);
+            Guide(btnFit, true);
             btnFit.Click += async (_, _) =>
             {
                 btnFit.Enabled = false;
@@ -680,8 +708,8 @@ public partial class MainForm
         setBusy = message =>
         {
             bool busy = message != null;
-            btnFix.Enabled = !busy && !isFixed && conflict == null;
-            btnRestart.Enabled = !busy;
+            btnFix.Enabled = !busy && canFix;
+            btnRestart.Enabled = !busy && canRestart;
             btnRelease.Enabled = !busy && (isFixed || leftover);
             _nav.Enabled = !busy;
             UseWaitCursor = busy;
@@ -765,7 +793,7 @@ public partial class MainForm
         if (startupFixed && current.Startup?.ByHand != true)
         {
             var pending = current.Startup?.Pending ?? new();
-            current.Startup = NewStartupChoice(StartupCheck.Load(), byHand: false);
+            current.Startup = NewStartupChoice(byHand: false);
             current.Startup.Pending = pending;
             current.Startup.Allowed = current.Apps.Where(a => a.Allowed).Select(a => StartupPlan.KeyOf(a.Key)).Distinct().ToList();
         }
@@ -776,6 +804,7 @@ public partial class MainForm
         if (await SavePolicyAsync(current, startupFixed ? "起動の固定" : "起動の固定の解除"))
         {
             ExecutionLogger.Info($"MainForm: 起動の固定 startupFixed={startupFixed} managed={current.ManagedAccount}");
+            _releasedNow = !startupFixed;
             if (startupFixed)
                 Watcher.EnsureRunning();
             var saved = AdminPolicy.Load();

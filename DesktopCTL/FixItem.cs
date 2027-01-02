@@ -102,8 +102,7 @@ internal sealed class FixItem
             var newer = entries.Where(e => e.NewItem && e.At > policy.Startup?.SavedAt).ToList();
             // 増えたものが出てくる前に決めた「使わない」は、その増えたものへの答えではない（同じ PowerShell で動く、別の台本など）。
             bool added = newer.Count > 0 && !(policy.LeftAt(t => t.Equals(first.Target, StringComparison.OrdinalIgnoreCase)) >= newer.GroupBy(e => e.SignIn).Max(g => g.Min(e => e.At)));
-            bool startup = auto && !added && (entries.All(e => e.SignIn.Length > 0) ||
-                entries.All(e => e.SignIn.Length > 0 || e.Source == Irregularity.ByWindows) && !StartupPlan.IsNewOther(policy.Startup, first.Target));
+            bool startup = auto && !added && entries.All(e => e.SignIn.Length > 0 || e.Source == Irregularity.ByWindows);
             if (added)
             {
                 auto = false;

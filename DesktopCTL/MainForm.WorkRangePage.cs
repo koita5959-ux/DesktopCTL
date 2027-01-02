@@ -231,18 +231,21 @@ public partial class MainForm
             notice.Text = string.Join("\n\n", lines);
             notice.Visible = lines.Count > 0;
             btnFit.Visible = conflicts.Count + denied.Count > 0;
+            Guide(btnFit, btnFit.Visible);
 
-            bool changed = policy.RangeSavedAt == null || range.ToJson() != policy.Range.ToJson() || _appChoice.Count > 0 || newDrives.Count > 0 || review;
+            bool edited = range.ToJson() != policy.Range.ToJson() || _appChoice.Count > 0 || newDrives.Count > 0;
+            bool changed = policy.RangeSavedAt == null || edited || review;
             btnSave.Enabled = changed && conflicts.Count + denied.Count == 0;
-            Guide(btnSave, btnSave.Enabled);
-            btnTest.Enabled = !changed && !policy.StartupFixed && CanTestRange(policy) && apps.Test?.Entries.Count > 0;
+            // まだ何も変えていなければ、ここが次にする所のときだけ薄青にする（起動テストなどより先に勧めない）。
+            Guide(btnSave, btnSave.Enabled && (edited || IsNext(SetupProgress.Range, SaveButton)));
+            btnTest.Enabled = !changed && !policy.StartupFixed && CanTestRange(policy) && record?.Entries.Count > 0 && apps.Test?.Done == true;
             lblState.Text = policy.RangeSavedAt == null ? "まだ保存していません。保存するまで、守りは効きません。"
                 : review && range.ToJson() == policy.Range.ToJson() && _appChoice.Count == 0 ? "記録しなおしたあとに、まだ保存していません。"
                 : changed ? "変更があります。「保存」を押すと決まります。"
                 : $"保存済み（{policy.RangeSavedAt:yyyy/MM/dd HH:mm}）。" + (policy.StartupFixed ? "固定中のため、もう効いています。"
-                    : !CanTestRange(policy) ? "次は左の「起動の固定」へ進んでください。"
-                    : apps.Test?.Entries.Count > 0 ? "固定する前に試すときは「範囲を効かせて起動テスト」、試さないときは左の「起動の固定」へ進んでください。"
-                    : "試すときは、先に「画面の記録」で「起動テスト」を済ませてください。試さないときは、左の「起動の固定」へ進んでください。");
+                    : !CanTestRange(policy) || record is { Entries.Count: 0 } ? ""
+                    : apps.Test?.Done == true ? "固定する前に試すときは「範囲を効かせて起動テスト」を押してください（試さなくても固定できます）。"
+                    : "試すときは、先に「画面の記録」で「起動テスト」を済ませてください（済むまで、固定もできません）。");
             UpdateButtons();
             filling = false;
         }
@@ -321,7 +324,7 @@ public partial class MainForm
         };
         btnApps.Click += (_, _) =>
         {
-            using var form = AppDecideForm(() => apps.Rows(_appChoice, range), ChangeApp, apps.Test?.Entries.Count > 0);
+            using var form = AppDecideForm(() => apps.Rows(_appChoice, range), ChangeApp, apps.Test?.Done == true);
             form.ShowDialog(this);
         };
         btnSites.Click += (_, _) =>
@@ -544,7 +547,7 @@ public partial class MainForm
         var saved = AdminPolicy.Load();
         MessageBox.Show(this, ("保存しました。\n\n" + (saved?.StartupFixed == true
                 ? WorkRangeFixer.Describe(saved) + (AppLockerRestriction.IsOrdinary(saved) ? "" : "\n\n" + AppLockerRestriction.Describe(saved))
-                : "固定する前に試すときは「範囲を効かせて起動テスト」、試さないときは「起動の固定」へ進んでください。")).TrimEnd(),
+                : saved != null && CanTestRange(saved) ? "固定する前に試すときは「範囲を効かせて起動テスト」を押してください（試さなくても固定できます）。" : "")).TrimEnd() + NextNote(),
             Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
         return true;
     }
@@ -572,7 +575,7 @@ public partial class MainForm
     /// <summary>新しく使えるようにしたアプリの関連チェック（アプリの許可の画面と同じもの）。やめたら false。</summary>
     private bool RunRelatedCheck(List<AdminPolicy.AllowedApp> apps, List<AdminPolicy.AllowedApp> added, AdminPolicy policy, LaunchTestRecord? test)
     {
-        if (test is not { Entries.Count: > 0 })
+        if (test is not { Done: true })
         {
             MessageBox.Show(this, "新しく使えるようにするアプリがあります。\n先に、左の「画面の記録」で「起動テスト」を済ませてから、もう一度保存してください。",
                 Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);

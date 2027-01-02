@@ -125,7 +125,7 @@ public partial class MainForm
             outer.Controls.Add(bar, 0, 1);
         }
 
-        var btnStart = PageButton("試しを始める", 150);
+        var btnStart = PageButton(TrialButton, 150);
         btnStart.Click += (_, _) => StartTrial();
         var ready = SetupProgress.AfterFixing(policy, trials)[0];
         bool isFixed = ready.State == SetupProgress.State.Done;
@@ -237,14 +237,16 @@ public partial class MainForm
             btnClose.Click += (_, _) => { _tryClosed = trial.StartedAt; RefreshPage(); };
             if (open.Count > 0)
             {
-                var btnDecide = PageButton("順に決める", 150);
+                var btnDecide = PageButton(DecideButton, 150);
                 Guide(btnDecide, true);
                 btnDecide.Click += async (_, _) => await DecideAsync(trial, open);
                 Bottom(btnUndo, btnClose, btnDecide);
             }
             else
             {
-                Guide(btnStart, isFixed);
+                // お知らせは、この結果を閉じた先にある。
+                Guide(btnClose, IsNext(TryFixTitle, NoticesButton));
+                Guide(btnStart, IsNext(TryFixTitle, TrialButton));
                 Bottom(btnUndo, btnClose, btnStart);
             }
         }
@@ -307,12 +309,12 @@ public partial class MainForm
                 btnResult.Click += (_, _) => { _tryClosed = null; _tryJustEnded = latest.StartedAt; RefreshPage(); };
                 buttons.Add(btnResult);
             }
-            var btnNotices = PageButton("お知らせから直す", 150);
+            var btnNotices = PageButton(NoticesButton, 150);
             btnNotices.Enabled = fresh.Count > 0;
-            Guide(btnNotices, !isFixed && fresh.Count > 0);
+            Guide(btnNotices, IsNext(TryFixTitle, NoticesButton));
             btnNotices.Click += async (_, _) => await DecideAsync(null, fresh);
             buttons.Add(btnNotices);
-            Guide(btnStart, isFixed);
+            Guide(btnStart, isFixed && IsNext(TryFixTitle, TrialButton));
             buttons.Add(btnStart);
             Bottom(btnUndo, buttons.ToArray());
         }

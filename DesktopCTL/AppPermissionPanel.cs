@@ -357,7 +357,7 @@ internal sealed class AppPermissionPanel : UserControl
     /// </summary>
     private bool CanAddUntested(List<AdminPolicy.AllowedApp> apps)
     {
-        if (_test is { Entries.Count: > 0 } || AdminPolicy.Load() is not { AppsSavedAt: not null } policy) return false;
+        if (_test is { Done: true } || AdminPolicy.Load() is not { AppsSavedAt: not null } policy) return false;
         var after = apps.Where(a => a.Allowed).ToList();
         var before = policy.Apps.Where(a => AllowedNow(policy, a)).ToList();
         return after.Any(a => !before.Any(b => b.Key.Equals(a.Key, StringComparison.OrdinalIgnoreCase))) &&
@@ -375,7 +375,7 @@ internal sealed class AppPermissionPanel : UserControl
         bool any = _list.CheckedItems.Count > 0;
         bool tried = any && content == _triedContent;
         bool saved = tried && content == _savedContent;
-        bool tested = _test is { Entries.Count: > 0 };
+        bool tested = _test is { Done: true };
         bool adds = CanAddUntested(CurrentApps());
         int current = !any ? 0 : adds ? 2 : !tried ? 1 : saved ? -1 : 2;
         // 開発中の記録：利用者がチェックをどう変え、どの段階へ移ったか。
@@ -396,18 +396,19 @@ internal sealed class AppPermissionPanel : UserControl
         }
         _lblNext.Text = current switch
         {
-            0 => "次にすること：使ってよいアプリにチェックを入れてください。",
-            1 when !tested => "次にすること：先に、左の「画面の記録」で「起動テスト」を済ませてください。済むと「関連チェック」を押せるようになります。",
-            1 => "次にすること：チェックを見直したら、「関連チェック」を押してください。",
-            2 when adds => "次にすること：アプリを足すだけなので、「保存」を押せます。「起動テスト」はまだなので、あとで済ませてください。",
-            2 => "次にすること：確かめました。「保存」を押してください。",
-            _ => "保存してあります。次は左の「仕事の範囲」へ進んでください。"
+            0 => "この画面で：使ってよいアプリにチェックを入れてください。",
+            1 when !tested => "この画面で：先に、左の「画面の記録」で「起動テスト」を済ませてください。済むと「関連チェック」を押せるようになります。",
+            1 => "この画面で：チェックを見直したら、「関連チェック」を押してください。",
+            2 when adds => "この画面で：アプリを足すだけなので、「保存」を押せます。「起動テスト」はまだなので、あとで済ませてください。",
+            2 => "この画面で：確かめました。「保存」を押してください。",
+            _ => "保存してあります。"
         };
         if (_reviewNote.Length > 0 && !saved) _lblNext.Text = _reviewNote + "\n" + _lblNext.Text;
         string unready = UnreadyNote();
         if (unready.Length > 0) _lblNext.Text += "\n" + unready;
         _btnTry.Enabled = any && tested && !_saving;
         _btnSave.Enabled = (tried && !saved || adds) && !_saving;
+        MainForm.Guide(_btnTry, _btnTry.Enabled && current == 1);
         // 関連チェックが済んだら「保存」を薄青にして、次に押すものを示す（2026-12-27利用者の依頼）。
         MainForm.Guide(_btnSave, _btnSave.Enabled);
     }

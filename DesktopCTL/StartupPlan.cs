@@ -12,12 +12,8 @@ internal sealed class StartupChoice
     public DateTime SavedAt { get; set; }
     /// <summary>管理者が画面で保存したか。false は、答えないまま固定したときに、そのときの登録を控えただけ。</summary>
     public bool ByHand { get; set; }
-    /// <summary>再起動して確かめた日時。確かめていなければ null。</summary>
-    public DateTime? CheckedAt { get; set; }
     /// <summary>控えたときに登録されていた起動項目（StartupPlan.IdOf）。ここにないものは「新しく増えた」。</summary>
     public List<string> Known { get; set; } = new();
-    /// <summary>確かめたときに、登録のほかに自分で動いていたもの（StartupPlan.KeyOf）。</summary>
-    public List<string> Seen { get; set; } = new();
     /// <summary>控えたときに許可してあったアプリ（StartupPlan.KeyOf）。あとから許可したものを「決めた」と見るため。以前の版の控えは null。</summary>
     public List<string>? Allowed { get; set; }
     /// <summary>アプリの許可を初めて保存するまで預かる、「続ける」にしたプログラム。</summary>
@@ -53,7 +49,7 @@ internal static class StartupPlan
         var reason = StopReason.Of(policy, program);
         if (reason.Kind == StopKind.AllowedButStopped) return null;
         if (reason.Kind == StopKind.Tool) return $"{reason.Name} で動く台本のため、今は「続ける」を選べません。";
-        if (reason.Kind == StopKind.Install) return $"{reason.Name} は、更新のためのものです。更新は管理者が行うため、「続ける」を選べません。止めたままで構いません。";
+        if (reason.Kind == StopKind.Install) return $"{reason.Name} は、更新のためのものです。更新は管理者が行うため、「続ける」を選べません。止めて構いません。";
         if (!reason.CanUse) return $"{reason.Name}：{reason.PlaceNote ?? reason.Short}。そのため「続ける」を選べません。";
         return ProhibitionJudge.ForPlace(program, rows) == ProhibitionJudge.Level.Forbid
             ? $"{reason.Name} は「仕事の範囲」で「開けない」にした場所にあるため、続けても動きません。先に「仕事の範囲」でその場所を変えてください。" : null;
@@ -85,9 +81,6 @@ internal static class StartupPlan
                policy.Startup?.Allowed is { } before && OwnerOf(policy, program) is { } owner && !before.Contains(KeyOf(owner.Key));
     }
 
-    /// <summary>登録にないのに自分で動いたものが、確かめたときにはなかったものか。確かめていなければ false。</summary>
-    public static bool IsNewOther(StartupChoice? choice, string target) => choice?.CheckedAt != null && !choice.Seen.Contains(KeyOf(target));
-
     /// <summary>
     /// 決まった間隔で始まっているか（自動で繰り返すもの）。人が続けて開きなおしたものと取り違えないよう、登録されたものは4回、
     /// そのほかは6回そろうまでは言わない。
@@ -112,7 +105,7 @@ internal static class StartupPlan
     public const string Unknown = "何をしているか分かりません";
 
     /// <summary>「していること」。言えるだけの手がかりがなければ、正直に「分かりません」と書く。</summary>
-    public static string Doing(SignInItems.Item item, IReadOnlyCollection<string> drives, string company, string description, bool? window)
+    public static string Doing(SignInItems.Item item, IReadOnlyCollection<string> drives, string company, string description)
     {
         if (drives.Count > 0) return string.Join("・", drives) + " ドライブをつなぐ";
         string names = $"{item.Name} {Path.GetFileName(item.Program)}";
@@ -121,11 +114,10 @@ internal static class StartupPlan
         // 会社が付けた説明のうち、日本語で書かれたものだけを使う。英語の製品名を「していること」と見せない。
         if (item.File.Length == 0 && description.Any(c => c is >= '\u3040' and <= '\u30FF' or >= '\u4E00' and <= '\u9FFF')) return description;
         if (item.File.Length == 0 && !item.IsScript && AppCatalog.IsUnder(item.Program, Environment.GetFolderPath(Environment.SpecialFolder.Windows))) return "Windows の機能を動かす";
-        return window == true ? "画面を開く" : Unknown;
+        return Unknown;
     }
 
-    /// <summary>固定したあとの起動が、控えたときと同じ結果になったか。控えで言えることがなければ null（動いたことだけでは、正常と言わない）。</summary>
-    public static bool? SameResult(StartupCheck.Seen? before, bool runningNow, Func<string, bool> driveNow) =>
-        before == null || !before.StillRunning && before.Drives.Count == 0 ? null
-            : (!before.StillRunning || runningNow) && before.Drives.All(driveNow);
+    /// <summary>固定したあとの起動の結果。止めた記録か、動いていることを確かめられたときだけ言う。すぐ終わるものなど、言えなければ null。</summary>
+    public static string? ResultOf(bool usable, bool blocked, bool running) =>
+        !usable && blocked ? StartupCheck.Stopped : usable && running ? StartupCheck.Ran : null;
 }

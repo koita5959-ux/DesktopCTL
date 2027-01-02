@@ -45,7 +45,7 @@ public partial class MainForm
         var support = account == null ? new List<SupportLog.Entry>() : SupportLog.Read(account);
         if (support.FirstOrDefault(e => e.Kind == SupportLog.KindStart) is { } start)
             summary.Add($"最後のPCの起動：{start.At:yyyy/MM/dd HH:mm}　" + (!start.Finished ? "画面を開く処理が最後まで終わりませんでした"
-                : start.Unopened.Count == 0 ? $"記録した画面はすべて開きました（{start.Screens} 件）"
+                : start.Screens == 0 && start.Finished ? "記録どおり、何も開いていません" : start.Unopened.Count == 0 ? $"記録した画面はすべて開きました（{start.Screens} 件）"
                 : $"{start.Screens} 件のうち {start.Unopened.Count} 件が開きませんでした（{string.Join("、", start.Unopened.Distinct())}）"));
         AddRow(page, Note(string.Join("\n", summary), gray: false));
 
@@ -175,7 +175,7 @@ public partial class MainForm
         AddRow(page, Note("※この画面は見るだけです。使えるアプリを変えるときは、利用者のアカウントで「管理者指定起動」し、「アプリの許可」で保存してください。" +
                           "「変わったこと・直したこと」の赤い字は、まだ使えないままのもの、グレーは、あとでまた変えたものです。" +
                           "「お知らせの記録」は、固定中に利用者の画面へ出したお知らせの控えです。" +
-                          "「実際に止まったもの」は Windows に残っている記録で、以前の設定で止まったものも含みます。" +
+                          "「実際に止まったもの」は Windows に残っている記録で、プロファイルを初期化する前の分は出しません。固定しなおす前の設定で止まったものは、含むことがあります。" +
                           "コピーした文章には、開いていたファイルの場所や Web ページの題名も入ります。"));
 
         // 記録の読み取りは時間がかかることがあるため、画面を出してから行う。

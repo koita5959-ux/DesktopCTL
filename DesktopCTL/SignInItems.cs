@@ -249,7 +249,7 @@ internal static class SignInItems
     /// <summary>「固定する前の確認」の下に出す説明。止まるものがなければ空。</summary>
     internal static string Describe(List<Item> stopped) => stopped.Count == 0 ? string.Empty
         : "サインインのときに自動で動くもののうち、固定すると止まるもの\n" + string.Join("\n", stopped.Select(i => $"・{i.Label}（{i.Owner}）")) +
-          "\n止めたままで固定します。分からないものは、このまま固定してかまいません。";
+          "\n分からないものは、このまま固定してかまいません。";
 
     /// <summary>いつ・何が登録されていたかを残す。指示の中身は残さない。</summary>
     public static void Log(string when, List<Item> items, AdminPolicy? policy, Profile? record)

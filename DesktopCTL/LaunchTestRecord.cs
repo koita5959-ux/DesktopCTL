@@ -16,6 +16,11 @@ internal sealed class LaunchTestRecord
     public DateTime RecordedAt { get; set; }
     public List<SeenProgram> Programs { get; set; } = new();
     public List<EntryResult> Entries { get; set; } = new();
+    /// <summary>何も開かない記録で、何も開いていないことを確かめたか。</summary>
+    public bool NothingOpened { get; set; }
+    /// <summary>起動テストが済んでいるか（アプリを自動で開いて確かめただけのときは false）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Done => Entries.Count > 0 || NothingOpened;
     /// <summary>「範囲を効かせて起動テスト」のとき、確かめた範囲を保存した日時（ふつうの起動テストでは null）。</summary>
     public DateTime? RangeSavedAt { get; set; }
     /// <summary>記録にないアプリを、1つずつ自動で開いて確かめた結果（AppProbe）。</summary>

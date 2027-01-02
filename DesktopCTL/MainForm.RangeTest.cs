@@ -22,7 +22,7 @@ public partial class MainForm
         var policy = AdminPolicy.Load();
         var record = LoadRecord();
         var baseline = LaunchTestRecord.LoadFor(record);
-        if (policy == null || record == null || baseline is not { Entries.Count: > 0 } || policy.StartupFixed || !CanTestRange(policy)) return;
+        if (policy == null || record is not { Entries.Count: > 0 } || baseline is not { Done: true } || policy.StartupFixed || !CanTestRange(policy)) return;
         if (StopIfBlocked(AccountRole.CurrentAccountName, enforcing: true)) return;
         if (MessageBox.Show(this,
                 "保存した「仕事の範囲」を本当に効かせて、記録した画面を開きなおします。\n\n" +

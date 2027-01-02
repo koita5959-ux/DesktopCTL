@@ -17,10 +17,12 @@ public partial class MainForm
         if (_isBusy || StopWhileRestoring()) return;
         var record = LoadRecord();
         if (record == null) return;
+        bool empty = record.Entries.Count == 0;
         if (MessageBox.Show(this,
-                "開いているウィンドウをすべて閉じてから、記録した画面を開きなおし、元どおりに戻るかを確かめます。\n\n" +
+                (empty ? "開いているウィンドウをすべて閉じ、何も開かない状態になるかを確かめます。PCの状況も読み取ります。\n\n"
+                    : "開いているウィンドウをすべて閉じてから、記録した画面を開きなおし、元どおりに戻るかを確かめます。PCの状況も読み取ります。\n\n") +
                 "・保存していないデータがあるアプリは、保存の確認を出します。内容を確かめて答えてください。\n" +
-                "・強制終了はしません。閉じられないものがあれば、開きなおさずに知らせます。\n" +
+                "・強制終了はしません。閉じられないものがあれば、先へ進まずに知らせます。\n" +
                 "・終わるまで、マウスやキーボードの操作は控えてください。\n\n始めますか？",
                 Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
             return;
@@ -34,14 +36,19 @@ public partial class MainForm
         {
             var before = OpenWindows();
             var processIds = before.Select(w => w.ProcessId).Distinct().ToList();
-            if (!await CloseEverythingAsync(LaunchTestPurpose, "開きなおしていません",
-                    "\n\n「キャンセル」でやめると、閉じたウィンドウを記録した画面から開きなおします。"))
+            if (!await CloseEverythingAsync(LaunchTestPurpose, empty ? "確かめていません" : "開きなおしていません",
+                    empty ? null : "\n\n「キャンセル」でやめると、閉じたウィンドウを記録した画面から開きなおします。"))
             {
                 // 途中でやめても、画面の準備をやりなおさなくて済むように戻す（2026-12-23利用者の要望）。
                 var open = OpenWindows().Select(w => w.Handle).ToHashSet();
                 int closed = before.Count(w => !open.Contains(w.Handle));
                 ExecutionLogger.Info($"{LaunchTestPurpose}: 途中でやめた closed={closed}");
                 if (closed == 0) return;
+                if (empty)
+                {
+                    message = "起動テストは途中でやめました。\n\n続けるときは、もう一度「起動テスト」を押してください。";
+                    return;
+                }
                 var reopenedAt = DateTime.Now;
                 WindowState = FormWindowState.Minimized;
                 await RunRestoreAsync(reopenedAt);
@@ -58,11 +65,18 @@ public partial class MainForm
             var startedAt = DateTime.Now;
             using var observer = new AppObserver();
             WindowState = FormWindowState.Minimized;
-            await RunRestoreAsync(startedAt);
+            if (!empty) await RunRestoreAsync(startedAt);
             // 窓が出たあとに遅れて動く部品も集める。
             await Task.Delay(5000);
 
-            if (!HasNewReproductionResult(startedAt))
+            if (empty && OpenWindows() is { Count: > 0 } left)
+            {
+                ExecutionLogger.Warn($"{LaunchTestPurpose}: 何も開かない記録なのに開いている [{string.Join(", ", left.Select(w => w.App))}] → 結果を残さない");
+                message = $"すべて閉じたあとに、自分で開いた画面があります（{string.Join("、", left.Select(w => w.App).Distinct())}）。\n\nこの画面も記録するか、閉じてから、もう一度「起動テスト」を行ってください。";
+                icon = MessageBoxIcon.Warning;
+                return;
+            }
+            if (!empty && !HasNewReproductionResult(startedAt))
             {
                 ExecutionLogger.Warn($"{LaunchTestPurpose}: 再現の結果がない → 結果を残さない");
                 message = "記録した画面を開きなおす処理が、最後まで終わりませんでした。\nもう一度「起動テスト」を行ってください。";
@@ -79,7 +93,8 @@ public partial class MainForm
                 RecordedAt = record.UpdatedAt,
                 Programs = LaunchTestRecord.Collect(observer).Concat(previous?.Programs.Where(p => p.DuringApp != null) ?? []).ToList(),
                 Probes = previous?.Probes ?? new(),
-                Entries = ReproductionProgressService.LoadLatestResults(RestoreStateStore.SnapshotProfileName)
+                NothingOpened = empty,
+                Entries = empty ? new() : ReproductionProgressService.LoadLatestResults(RestoreStateStore.SnapshotProfileName)
                     .Select(r => new LaunchTestRecord.EntryResult { Index = r.ProfileEntryIndex, Result = r.Result, Summary = r.Summary })
                     .ToList()
             };
@@ -96,13 +111,12 @@ public partial class MainForm
             int normal = test.Entries.Count(e => e.Result == ReproductionFinalResults.Normal);
             ExecutionLogger.Info($"{LaunchTestPurpose}: 終了 normal={normal}/{record.Entries.Count} programs={test.Programs.Count} " +
                                  $"alreadyRunning={test.Programs.Count(p => p.AlreadyRunning)}");
-            bool all = normal == record.Entries.Count;
-            message = all
-                ? $"{record.Entries.Count} 件すべて、記録したとおりに開きました。\n\n次は「アプリの許可」へ進んでください。"
-                : $"{record.Entries.Count} 件のうち {normal} 件が、記録したとおりに開きました。\n\n" +
-                  "残りは、一覧の「起動テスト」の欄で確かめてください。\n" +
-                  "画面を整えて「今の画面を記録する」からやりなおし、思いどおりに開くまで繰り返してください。";
-            if (!all) icon = MessageBoxIcon.Warning;
+            // PCの状況は、ここで最初に読む。ほかの画面の確認は、その結果から促す（2027-01-02利用者の決定）。
+            var items = SignInItems.ReadAll();
+            var policy = AdminPolicy.Load() ?? new AdminPolicy();
+            bool stateRead = await Task.Run(() => PcState.Update(policy, items, LaunchTestPurpose, launchTest: true));
+            message = DescribeLaunchTest(record, test, stateRead);
+            if (normal < record.Entries.Count || !stateRead) icon = MessageBoxIcon.Warning;
         }
         catch (Exception ex)
         {

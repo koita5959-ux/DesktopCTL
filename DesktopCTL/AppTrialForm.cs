@@ -244,7 +244,7 @@ internal sealed class AppTrialForm : Form
         var failed = (Test?.Probes ?? new()).Where(p => !p.Ok && unconfirmed.Any(a => a.Key == p.Key)).ToList();
         var notYet = unconfirmed.Where(a => failed.All(p => p.Key != a.Key)).Select(a => a.Name).Distinct().ToList();
         Unconfirmed = unconfirmed.Select(a => a.Name).Distinct().ToList();
-        bool launched = Test?.Entries.Count > 0;
+        bool launched = Test?.Done == true;
         // 意味が分からない利用者は、そのまま進む。それでよいときは、先頭にそう書く（2026-12-27利用者合意）。
         bool canGoOn = rows.Count > 0 && launched && notYet.Count == 0;
         string head = rows.Count > 0 ? (canGoOn ? "分からなければ、このまま「確認を終える」を押してください。\n\n" : "") +

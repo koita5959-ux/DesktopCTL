@@ -8,7 +8,8 @@ namespace DesktopCTL;
 /// <summary>
 /// PC状況の記録（2027-01-02利用者合意）。アプリは使ううちに動きが増えることがあるため、固定したときからの変化を知らせ、範囲に入れるかは管理者が決める。
 /// 公開する版にも入れる、アプリの機能（開発システムログとは別）。専用の画面は作らず、data\accounts\{アカウント} の「PC状況.txt」と「設定状況」に出す。
-/// ・固定したときの状態をもとにして比べ、もう一度固定したら、もとを置きかえる
+/// ・最初に読むのは「起動テスト」（2027-01-02利用者の決定）。固定するまでは、保存のたびに読みなおしてもとを置きかえ、固定したときの状態を確定する
+/// ・固定したあとは、そのもとと比べる。もう一度起動テストか固定をしたら、もとを置きかえる
 /// ・「決めた結果」はここで決めない。スタートアップ・アプリの許可・お知らせの扱いから、書くたびに読みなおす
 /// ・見るだけで、何も変えない。起動項目への指示の全文・窓の題名・ファイルの中身は残さない
 /// </summary>
@@ -44,6 +45,8 @@ internal static class PcState
     public sealed class Store
     {
         public DateTime BaseAt { get; set; }
+        /// <summary>もとが、固定したときの状態ならその日時。まだ固定していなければ null。</summary>
+        public DateTime? FixedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
         public Dictionary<string, List<Row>> Base { get; set; } = new();
         public List<Change> Changes { get; set; } = new();
@@ -72,10 +75,10 @@ internal static class PcState
         store?.Changes.Where(c => c.Section == Startup && c.What == Added).GroupBy(c => c.Key).ToDictionary(g => g.Key, g => g.First().At) ?? new();
 
     /// <summary>
-    /// 今の状態と、決めた結果で、記録を書きかえる（今のアカウントの分）。まだ一度も固定していなければ、比べるもとがないため何もしない。
+    /// 今の状態と、決めた結果で、記録を書きかえる（今のアカウントの分）。起動テストも固定もまだなら、何もしない。書けたら true。
     /// 起動項目の読み取りは、呼ぶ側で済ませて渡す。失敗しても、もとの処理は止めない。
     /// </summary>
-    public static void Update(AdminPolicy policy, List<SignInItems.Item> items, string when, bool justFixed = false)
+    public static bool Update(AdminPolicy policy, List<SignInItems.Item> items, string when, bool justFixed = false, bool launchTest = false)
     {
         try
         {
@@ -86,13 +89,16 @@ internal static class PcState
             {
                 try { owned = mutex.WaitOne(20000); }
                 catch (AbandonedMutexException) { owned = true; }
-                if (!owned) return;
+                if (!owned) return false;
                 var old = Load(account);
-                if (old == null && !SetupProgress.IsFixedHere(policy)) return;
+                bool isFixed = SetupProgress.IsFixedHere(policy);
+                if (old == null && !isFixed && !launchTest) return false;
+                bool rebase = Rebases(old, isFixed, justFixed, launchTest);
                 var record = RestoreStateStore.Load(AccountStore.ReadPath(account, AccountStore.RecordFile), RestoreStateStore.SnapshotProfileName);
                 var found = FoundIn(old);
                 var open = items.Where(i => StartupPlan.IsNewHere(policy, i, found)).Select(StartupPlan.IdOf).ToHashSet();
-                var store = Merge(old, Collect(items), DateTime.Now, justFixed, open);
+                var store = Merge(old, Collect(items), DateTime.Now, rebase, open);
+                store.FixedAt = isFixed && (rebase || old == null) ? store.BaseAt : rebase ? null : old?.FixedAt;
                 store.Changes.RemoveAll(c => !Explain(c, policy, record, items, FoundIn(store)));
                 foreach (var c in store.Changes.Where(c => old?.Changes.Any(o => o.Section == c.Section && o.Key == c.Key && o.What == c.What && o.Now == c.Now) != true))
                     ExecutionLogger.Info($"PcState: {c.Title} 今={c.Now} target={c.Target}");
@@ -100,12 +106,17 @@ internal static class PcState
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 Replace(path, JsonSerializer.Serialize(store, JsonOptions));
                 Replace(AccountStore.PathFor(account, ReportFile), Report(store, policy, account));
-                ExecutionLogger.Info($"PcState: 書いた 時点={when} もと={store.BaseAt:MM/dd HH:mm} 変化={store.Changes.Count} まだ決めていない={store.Changes.Count(c => c.Open)}");
+                ExecutionLogger.Info($"PcState: 書いた 時点={when} もと={store.BaseAt:MM/dd HH:mm} 固定={store.FixedAt:MM/dd HH:mm} 変化={store.Changes.Count} まだ決めていない={store.Changes.Count(c => c.Open)}");
+                return true;
             }
             finally { if (owned) mutex.ReleaseMutex(); }
         }
-        catch (Exception ex) { ExecutionLogger.Error("PcState: 書けなかった", ex); }
+        catch (Exception ex) { ExecutionLogger.Error("PcState: 書けなかった", ex); return false; }
     }
+
+    /// <summary>もとを、今の状態に置きかえるか。固定中は、固定した瞬間だけ。固定する前は、起動テストと、そのあとの保存のたび。</summary>
+    internal static bool Rebases(Store? old, bool isFixed, bool justFixed, bool launchTest) =>
+        justFixed || !isFixed && (launchTest || old is { FixedAt: null });
 
     private static void Replace(string path, string text)
     {
@@ -197,7 +208,7 @@ internal static class PcState
         var text = new StringBuilder();
         text.AppendLine($"PC状況（{account}）　{store.UpdatedAt:yyyy/MM/dd HH:mm} 現在").AppendLine();
         text.AppendLine(Announce);
-        text.AppendLine($"比べるもと：{store.BaseAt:yyyy/MM/dd HH:mm} の状態　／　今は{(SetupProgress.IsFixedHere(policy) ? "固定中" : "固定していません")}");
+        text.AppendLine($"{(store.FixedAt != null || SetupProgress.IsFixedHere(policy) ? $"比べるもと：{store.BaseAt:yyyy/MM/dd HH:mm} に固定したときの状態" : $"{store.BaseAt:yyyy/MM/dd HH:mm} に読んだ状態（固定すると、そのときの状態で確定します）")}　／　今は{(SetupProgress.IsFixedHere(policy) ? "固定中" : "固定していません")}");
         void Part(string title, IEnumerable<Change> changes)
         {
             text.AppendLine().AppendLine($"■ {title}");
